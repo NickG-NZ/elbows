@@ -53,8 +53,8 @@ def test_setup_paths(tmp_path):
     setup = Setup.load(setup_dir)
     assert Setup.load(setup_dir / "setup.toml") == setup
     assert setup.device("motor_bus")["usb_serial"] == "A"
-    assert setup.calibration_path("motor_bus", "joint_ranges") == setup_dir / "calibration/motor_bus/joint_ranges.toml"
-    assert setup.characterization_path("A", "motor") == tmp_path / "hardware/devices/A/motor.toml"
+    assert setup.calibration_path("motor_bus") == setup_dir / "calibration/motor_bus_calib.toml"
+    assert setup.characterization_path("A") == tmp_path / "hardware/devices/A_calib.toml"
     with pytest.raises(KeyError):
         setup.device("camera")
     with pytest.raises(FileNotFoundError):

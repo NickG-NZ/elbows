@@ -4,9 +4,9 @@
 //!
 //! ```text
 //! hardware/setups/<setup>/
-//!   setup.toml                     devices on this rig
-//!   calibration/<device>/<kind>.toml   this rig's in-situ calibration (see `calibration`)
-//! hardware/devices/<serial>/<kind>.toml  per-unit characterization, follows the hardware
+//!   setup.toml                       devices on this rig
+//!   calibration/<device>_calib.toml  this rig's in-situ calibration of each device (`calibration`)
+//! hardware/devices/<serial>_calib.toml  per-unit characterization, follows the hardware
 //! ```
 //!
 //! `setup.toml` has one table per device on the rig, keyed by a name you choose. `driver` says what
@@ -83,17 +83,17 @@ impl Setup {
         &self.dir
     }
 
-    /// Where this rig's in-situ calibration of `kind` for `device` lives (may not exist yet).
-    pub fn calibration_path(&self, device: &str, kind: &str) -> PathBuf {
+    /// Where this rig's in-situ calibration of `device` (its table name, e.g. `motor_bus` or
+    /// `wrist_camera`) lives (may not exist yet): `calibration/<device>_calib.toml`.
+    pub fn calibration_path(&self, device: &str) -> PathBuf {
         self.dir
             .join("calibration")
-            .join(device)
-            .join(format!("{kind}.toml"))
+            .join(format!("{device}_calib.toml"))
     }
 
-    /// Where the characterization of `kind` for the unit with this serial lives (may not exist
-    /// yet): `hardware/devices/<serial>/<kind>.toml`, two levels above the setup directory.
-    pub fn characterization_path(&self, serial: &str, kind: &str) -> PathBuf {
+    /// Where the characterization of the unit with this serial lives (may not exist yet):
+    /// `hardware/devices/<serial>_calib.toml`, two levels above the setup directory.
+    pub fn characterization_path(&self, serial: &str) -> PathBuf {
         let hardware = self
             .dir
             .parent()
@@ -101,8 +101,7 @@ impl Setup {
             .unwrap_or(Path::new("."));
         hardware
             .join("devices")
-            .join(serial)
-            .join(format!("{kind}.toml"))
+            .join(format!("{serial}_calib.toml"))
     }
 
     /// A device's table.
@@ -151,13 +150,13 @@ mod tests {
         let by_file = Setup::load(dir.join(SETUP_FILE)).unwrap();
         assert_eq!(by_dir.dir(), by_file.dir());
         assert_eq!(
-            by_dir.calibration_path("motor_bus", "joint_ranges"),
-            dir.join("calibration/motor_bus/joint_ranges.toml")
+            by_dir.calibration_path("motor_bus"),
+            dir.join("calibration/motor_bus_calib.toml")
         );
         let hardware = dir.parent().unwrap().parent().unwrap();
         assert_eq!(
-            by_dir.characterization_path("A", "motor"),
-            hardware.join("devices/A/motor.toml")
+            by_dir.characterization_path("A"),
+            hardware.join("devices/A_calib.toml")
         );
     }
 

@@ -53,7 +53,7 @@ Our own calibration, for `robotd` and its drivers. Two kinds, stored by what the
 | Describes | one physical unit | one rig, as assembled |
 | Examples | camera intrinsics, IMU bias and noise, motor parameters | joint offsets and ranges, camera mounting pose |
 | Valid until | the unit is changed or damaged | the rig is reassembled or bumped |
-| Stored in | `hardware/devices/<serial>/<kind>.toml` | `hardware/setups/<setup>/calibration/<device>/<kind>.toml` |
+| Stored in | `hardware/devices/<serial>_calib.toml` | `hardware/setups/<setup>/calibration/<device>_calib.toml` |
 
 Calibration data is local, never committed. Each file is a `[calibration]` header (kind, `[data]`
 layout version, device, optional serial, time, method, optional quality numbers) plus a `[data]` table

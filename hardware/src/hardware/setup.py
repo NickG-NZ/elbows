@@ -3,8 +3,8 @@ template `hardware/setups/example/`). Mirrors `rt-devices`' `setup` module.
 
     hardware/setups/<setup>/
       setup.toml                         devices on this rig, one table each
-      calibration/<device>/<kind>.toml   this rig's in-situ calibration
-    hardware/devices/<serial>/<kind>.toml  per-unit characterization, follows the hardware
+      calibration/<device>_calib.toml    this rig's in-situ calibration of each device
+    hardware/devices/<serial>_calib.toml  per-unit characterization, follows the hardware
 """
 
 from __future__ import annotations
@@ -40,10 +40,10 @@ class Setup:
             raise KeyError(f"no [{name}] in {self.dir / SETUP_FILE}; have {sorted(self.devices)}")
         return self.devices[name]
 
-    def calibration_path(self, device: str, kind: str) -> Path:
-        """Where this rig's in-situ calibration of `kind` for `device` lives (may not exist yet)."""
-        return self.dir / "calibration" / device / f"{kind}.toml"
+    def calibration_path(self, device: str) -> Path:
+        """Where this rig's in-situ calibration of `device` (its table name) lives (may not exist yet)."""
+        return self.dir / "calibration" / f"{device}_calib.toml"
 
-    def characterization_path(self, serial: str, kind: str) -> Path:
-        """Where the characterization of `kind` for the unit with this serial lives (may not exist yet)."""
-        return self.dir.parent.parent / "devices" / serial / f"{kind}.toml"
+    def characterization_path(self, serial: str) -> Path:
+        """Where the characterization of the unit with this serial lives (may not exist yet)."""
+        return self.dir.parent.parent / "devices" / f"{serial}_calib.toml"

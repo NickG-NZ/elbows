@@ -1,11 +1,13 @@
 //! Calibration files: the contract between calibration procedures (Python, in `hardware/`) and the
 //! drivers that use the results. Calibration data is local, never committed.
 //!
-//! Two kinds, stored by what they're tied to (paths from [`Setup`](crate::setup::Setup)):
+//! Two kinds, stored by what they're tied to (paths from [`Setup`](crate::setup::Setup)), one file
+//! each:
 //! - **in-situ**, tied to one rig (joint offsets and ranges, camera mounting pose):
-//!   `hardware/setups/<setup>/calibration/<device>/<kind>.toml`
+//!   `hardware/setups/<setup>/calibration/<device>_calib.toml`, named after the device's setup
+//!   table, so two cameras (`[wrist_camera]`, `[top_camera]`) get two files
 //! - **characterization**, tied to one physical unit (camera intrinsics, motor parameters):
-//!   `hardware/devices/<serial>/<kind>.toml`
+//!   `hardware/devices/<serial>_calib.toml`
 //!
 //! Every file is a `[calibration]` header plus a `[data]` table whose layout the `kind` defines:
 //!

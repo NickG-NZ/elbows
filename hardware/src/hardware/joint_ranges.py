@@ -15,7 +15,7 @@ as the servo's position limits. Without it nothing is written to the servos. Pos
 0..4095 values, so a range that crosses the wrap would make the servo turn the long way, through its end
 stop; centring prevents that.
 
-Saved as kind `joint_ranges`, version 3, at `<setup>/calibration/<device>/joint_ranges.toml`. `[data]`:
+Saved as kind `joint_ranges`, version 3, at `<setup>/calibration/<device>_calib.toml`. `[data]`:
 
     joints, ids        joint names and servo IDs, in order
     homing_offset      the servo's Homing_Offset register when calibrated
@@ -377,7 +377,7 @@ def main(argv: list[str] | None = None) -> None:
     if device.get("driver") != DRIVER:
         raise SystemExit(f"[{args.device}] has driver = {device.get('driver')!r}; this calibrates {DRIVER!r} servos")
     motors = device.get("motors", SO101_MOTORS)  # optional `motors = { name = id, … }` in setup.toml
-    path = setup.calibration_path(args.device, KIND)
+    path = setup.calibration_path(args.device)
     if args.align:
         _realign(path, stops, args.sim_stops)
         return

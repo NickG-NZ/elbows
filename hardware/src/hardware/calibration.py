@@ -2,10 +2,13 @@
 results (`rt-devices`' `calibration` module, which reads the same format). Calibration data is local,
 never committed.
 
+One file per device, named after its setup table (`<setup>/calibration/<device>_calib.toml`, so two
+cameras get two files) or, per unit, after its serial:
+
 - **in-situ**, tied to one rig (joint offsets and ranges, camera mounting pose):
-  `Setup.calibration_path(device, kind)`
+  `Setup.calibration_path(device)`
 - **characterization**, tied to one physical unit (camera intrinsics, motor parameters):
-  `Setup.characterization_path(serial, kind)`
+  `Setup.characterization_path(serial)`
 
 Every file is a `[calibration]` header plus a `[data]` table whose layout the `kind` defines. A reader
 states the kind and the `[data]` layout version it understands; anything else is refused.
