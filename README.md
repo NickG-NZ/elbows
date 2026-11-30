@@ -23,13 +23,13 @@
 
 Robot policies trained in simulation often fail on real hardware. The simulator's model of the
 robot and its world differs from reality: actuator dynamics, friction, contact, latency, sensing.
-It is rarely clear which of those differences impact a given task most.
-**elbows** has three components:
+It is rarely clear which of those differences impact a given task most.  
+**elbows** has three modules to tackle this problem:
 
 - **Model the gap.** Tools to measure where and why simulation and reality diverge, and which
   discrepancies change policy behaviour.
 - **Overcome it with learning.** Architecting and training learning-based methods that close the gap in both the simulation and policy. These include learned physics and world models, neural online system identification and RL policies.
-- **Deployment.** A clean modern middleware built on Rust with ultra low latency on-device IPC and cross device message passing.
+- **Deployment.** A clean runtime built on Rust for hard real-time deployment with ultra low latency on-device IPC and cross device message passing. Building the runtime software alongside the simulation and policy training accelerates iteration loops for closing the sim to real gap.
 
 To move quickly, much of the experimentation is run by autonomous research agents. They work in
 parallel against frozen evaluations, including held-out physics randomisation that acts as a proxy
