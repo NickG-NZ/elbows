@@ -668,11 +668,15 @@ name = "elbows-hardware"
 version = "0.1.0"
 source = { editable = "hardware" }
 dependencies = [
+    { name = "pyserial" },
     { name = "tomli-w" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "tomli-w", specifier = ">=1.0" }]
+requires-dist = [
+    { name = "pyserial", specifier = ">=3.5" },
+    { name = "tomli-w", specifier = ">=1.0" },
+]
 
 [[package]]
 name = "elbows-learn"

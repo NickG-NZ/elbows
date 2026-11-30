@@ -63,7 +63,27 @@ shows the format.
   arm will drive it through `robotd` once it has a Feetech driver.
 - Drivers read the same files with `rt-devices`' `calibration` module, and refuse a kind or layout
   version they don't understand. Both readers test against the example file above.
-- No procedures exist yet; joint offsets and ranges for the SO-101 come first.
+
+### Joint centring and ranges (`joint_ranges`)
+
+Talks to the servos directly over serial (`feetech.py`), so stop anything else using the port. Torque
+goes off: support the arm.
+
+```bash
+uv run calibrate-joints --setup hardware/setups/so101 --write-servos
+uv run calibrate-joints --setup hardware/setups/so101 --check    # live angles from the saved file
+```
+
+1. Hold the arm in its zero pose, with every joint in the middle of its range (the zero of
+   `so101_new_calib.urdf`), and press Enter.
+2. Move each joint slowly from end stop to end stop while the table updates, then press Enter.
+
+`--write-servos` centres the servos the way LeRobot does: it writes Homing_Offset to EEPROM so the
+zero pose reads 2048, then writes the measured range as the servo position limits. Without the flag,
+nothing is written to the servos, and the file alone records the centre and range (unwrapped across
+0/4095). Motor IDs default to the stock SO-101 (1–6); a different arm sets
+`motors = { shoulder_pan = 1, … }` in its `setup.toml` device table. The data layout is documented in
+`src/hardware/joint_ranges.py`. Joint direction (sign relative to the URDF) is not calibrated yet.
 
 ## Camera discovery
 

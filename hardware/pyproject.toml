@@ -3,7 +3,10 @@ name = "elbows-hardware"
 version = "0.1.0"
 description = "Calibration procedures and robot setups for physical hardware"
 requires-python = ">=3.11"
-dependencies = ["tomli-w>=1.0"]
+dependencies = ["tomli-w>=1.0", "pyserial>=3.5"]
+
+[project.scripts]
+calibrate-joints = "hardware.joint_ranges:main"
 
 [build-system]
 requires = ["hatchling"]
