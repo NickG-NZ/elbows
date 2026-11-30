@@ -153,7 +153,7 @@ def test_align_puts_the_cad_midpoint_at_the_real_midpoint(tmp_path):
     stops_file = tmp_path / "hard_stops.toml"
     stops_file.write_text('[wrist_roll]\nlower = -163.4\nupper = 170.4\nsource = "CAD"\n[elbow_flex]\nlower = -90.0\n')
     stops = joint_ranges.load_sim_stops(stops_file)
-    assert stops == {"wrist_roll": (-163.4, 170.4)}  # elbow_flex has no upper stop, so it isn't used
+    assert stops == {"wrist_roll": (-163.4, 170.4), "elbow_flex": (-90.0, None)}
     data = {
         "joints": ["wrist_roll", "wrist_roll_flipped", "elbow_flex"],
         "center": [2048, 2048, 2048],
@@ -162,6 +162,7 @@ def test_align_puts_the_cad_midpoint_at_the_real_midpoint(tmp_path):
         "direction": [1, -1, 1],
     }
     stops["wrist_roll_flipped"] = stops["wrist_roll"]
+    del stops["elbow_flex"]
     out = joint_ranges.align(data, stops)
     # CAD midpoint +3.5 deg = 40 ticks: the real midpoint (2048) must read +3.5 deg in sim coordinates.
     assert out["sim_center"] == [2008, 2088, 2048]
@@ -183,3 +184,14 @@ def test_realign_upgrades_a_version_2_file(tmp_path):
     cal = Calibration.load(path, "joint_ranges", joint_ranges.VERSION)
     assert joint_ranges.VERSION == 3 and cal.data["sim_center"] == [2048 - 579] and cal.data["sim_aligned"] == [True]
     assert cal.method.startswith("hand sweep; sim_center from ")
+
+
+def test_align_with_one_stop_puts_that_real_stop_at_the_cad_one():
+    data = {"joints": ["e", "e_flipped"], "center": [2048, 2048], "min": [939, 939], "max": [3158, 3158]}
+    data["direction"] = [1, -1]
+    stops = {"e": (-96.9, None), "e_flipped": (-96.9, None)}
+    out = joint_ranges.align(data, stops)
+    for t, sc, s in zip([939, 3158], out["sim_center"], [1, -1], strict=True):  # the real tick at the sim's lower
+        assert s * joint_ranges.deg(t - sc) == pytest.approx(-96.9, abs=0.1)
+    assert out["sim_aligned"] == [True, True]
+    assert "one stop" in joint_ranges.alignment_table(out, stops)

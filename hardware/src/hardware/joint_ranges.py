@@ -33,9 +33,10 @@ All positions are motor ticks. Joint angle (rad), matching the sim = direction *
 
 sim_center assumes the real range's midpoint is the CAD range's midpoint: with the CAD end stops at
 `lower`..`upper` deg in sim coordinates (`--sim-stops`, the robot's cad_stops.toml), the real midpoint
-`center` is at sim angle b = (lower + upper) / 2, so sim_center = center - direction * b (in ticks). This
-corrects where the URDF's zero sits in the joint's range; it can't see CAD-vs-reality errors that move
-one end stop and not the other. Version 1 had no `direction`, version 2 no `sim_center`.
+`center` is at sim angle b = (lower + upper) / 2, so sim_center = center - direction * b (in ticks). A
+joint with only one CAD stop (the other side's contact isn't its own) puts that real stop at the CAD one
+instead. This corrects where the URDF's zero sits in the joint's range; it can't see CAD-vs-reality errors
+that move one end stop and not the other. Version 1 had no `direction`, version 2 no `sim_center`.
 """
 
 from __future__ import annotations
@@ -198,29 +199,49 @@ def record(
     }
 
 
-def load_sim_stops(path: Path) -> dict[str, tuple[float, float]]:
-    """Joint -> (lower, upper) CAD end stops in sim degrees, from a cad_stops.toml."""
+Stops = dict[str, tuple[float | None, float | None]]
+
+
+def load_sim_stops(path: Path) -> Stops:
+    """Joint -> (lower, upper) CAD end stops in sim degrees, from a cad_stops.toml. A joint may have only one:
+    the other side's stop isn't the joint's own (another part collides first)."""
     with path.open("rb") as f:
         tables = tomllib.load(f)
     return {
-        j: (t["lower"], t["upper"]) for j, t in tables.items() if isinstance(t, dict) and {"lower", "upper"} <= set(t)
+        j: (t.get("lower"), t.get("upper"))
+        for j, t in tables.items()
+        if isinstance(t, dict) and ("lower" in t or "upper" in t)
     }
 
 
-def align(data: dict, stops: dict[str, tuple[float, float]]) -> dict:
-    """`data` with sim_center and sim_aligned set from the CAD end stops (see the module docstring)."""
+def _ticks(degrees: float) -> int:
+    return round(degrees * TICKS_PER_REV / 360)
+
+
+def align(data: dict, stops: Stops) -> dict:
+    """`data` with sim_center and sim_aligned set from the CAD end stops (see the module docstring).
+
+    With both stops, the real range's midpoint is put at the CAD midpoint. With one, that real end stop is
+    put at the CAD one: sim angle q at tick t is direction * (t - sim_center), and the real tick at the sim's
+    lower stop is `min` if direction is +1, else `max`."""
     sim_center, aligned = [], []
-    for n, c, s in zip(data["joints"], data["center"], data["direction"], strict=True):
-        if n in stops:
-            mid_deg = sum(stops[n]) / 2
-            sim_center.append(c - s * round(mid_deg * TICKS_PER_REV / 360))
+    for n, c, lo, hi, s in zip(
+        data["joints"], data["center"], data["min"], data["max"], data["direction"], strict=True
+    ):
+        cl, cu = stops.get(n, (None, None))
+        if cl is not None and cu is not None:
+            sim_center.append(c - s * _ticks((cl + cu) / 2))
+        elif cl is not None:
+            sim_center.append((lo if s > 0 else hi) - s * _ticks(cl))
+        elif cu is not None:
+            sim_center.append((hi if s > 0 else lo) - s * _ticks(cu))
         else:
             sim_center.append(c)
-        aligned.append(n in stops)
+        aligned.append(cl is not None or cu is not None)
     return {**data, "sim_center": sim_center, "sim_aligned": aligned}
 
 
-def alignment_table(data: dict, stops: dict[str, tuple[float, float]]) -> str:
+def alignment_table(data: dict, stops: Stops) -> str:
     """Each joint's real range in sim coordinates next to its CAD range."""
     rows = [f"{'joint':<15}{'real range':>17}{'CAD range':>17}{'width diff':>12}{'sim at mid':>12}   (deg)"]
     for n, c, sc, a, b, s in zip(
@@ -228,12 +249,13 @@ def alignment_table(data: dict, stops: dict[str, tuple[float, float]]) -> str:
     ):
         lo, hi = sorted((s * deg(a - sc), s * deg(b - sc)))
         real = f"{lo:+.1f} .. {hi:+.1f}"
-        if n in stops:
-            cl, cu = stops[n]
-            cad = f"{cl:+.1f} .. {cu:+.1f}"
-            rows.append(f"{n:<15}{real:>17}{cad:>17}{(hi - lo) - (cu - cl):>+12.1f}{s * deg(c - sc):>+12.1f}")
-        else:
+        if n not in stops:
             rows.append(f"{n:<15}{real:>17}   no CAD stops: sim zero = range midpoint")
+            continue
+        cl, cu = stops[n]
+        cad = f"{'?' if cl is None else f'{cl:+.1f}'} .. {'?' if cu is None else f'{cu:+.1f}'}"
+        width = f"{(hi - lo) - (cu - cl):+.1f}" if cl is not None and cu is not None else "one stop"
+        rows.append(f"{n:<15}{real:>17}{cad:>17}{width:>12}{s * deg(c - sc):>+12.1f}")
     return "\n".join(rows)
 
 
@@ -418,7 +440,7 @@ def _short(path: Path) -> str:
         return str(path)
 
 
-def _realign(path: Path, stops: dict[str, tuple[float, float]], stops_path: Path) -> None:
+def _realign(path: Path, stops: Stops, stops_path: Path) -> None:
     """Recompute sim_center in a saved calibration (version 2 or 3) from `stops`, and save it as version 3."""
     try:
         cal = Calibration.load(path, KIND, VERSION)
