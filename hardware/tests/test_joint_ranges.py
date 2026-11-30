@@ -100,7 +100,10 @@ def _sweep(servos: FakeServos, moves: dict[int, list[int]]):
 def test_record_without_writing_servos():
     servos = FakeServos({1: 100, 2: 3000})  # motor 1's range crosses the wrap
     arm = Arm(FeetechBus(servos), {"a": 1, "b": 2})
-    data = record(arm, False, lambda _: None, _sweep(servos, {1: [-600, 700], 2: [-1000, 900]}))
+    data, inverted = record(
+        arm, False, lambda _: None, _sweep(servos, {1: [-600, 700], 2: [-1000, 900]}), [200, -150].__getitem__
+    )
+    assert inverted == ["b"]
     assert data["center"] == [100, 3000]
     assert (data["min"], data["max"]) == ([-500, 2000], [800, 3900])
     assert data["homing_offset"] == [0, 0]
@@ -111,7 +114,10 @@ def test_record_without_writing_servos():
 def test_record_writing_servos_centres_and_limits():
     servos = FakeServos({1: 100, 2: 3000})
     arm = Arm(FeetechBus(servos), {"a": 1, "b": 2})
-    data = record(arm, True, lambda _: None, _sweep(servos, {1: [-600, 700], 2: [-1000, 900]}))
+    data, inverted = record(
+        arm, True, lambda _: None, _sweep(servos, {1: [-600, 700], 2: [-1000, 900]}), [200, 150].__getitem__
+    )
+    assert inverted == []
     assert data["center"] == [2048, 2048]
     assert data["homing_offset"] == [100 - 2048, 3000 - 2048]
     assert (data["min"], data["max"]) == ([1448, 1048], [2748, 2948])
@@ -131,4 +137,12 @@ def test_summarize_flags_unmoved_and_off_centre_joints():
 def test_refuses_a_device_that_is_not_a_feetech_bus(tmp_path):
     (tmp_path / "setup.toml").write_text('[motor_bus]\ndriver = "can"\ninterface = "can0"\n')
     with pytest.raises(SystemExit, match="feetech"):
+        joint_ranges.main(["--setup", str(tmp_path)])
+
+
+def test_refuses_inverted_joints_it_does_not_have(tmp_path):
+    (tmp_path / "setup.toml").write_text(
+        '[motor_bus]\ndriver = "feetech"\nusb_serial = "X"\ninverted = ["elbow_flex", "elbow_rotate"]\n'
+    )
+    with pytest.raises(SystemExit, match="elbow_rotate"):
         joint_ranges.main(["--setup", str(tmp_path)])

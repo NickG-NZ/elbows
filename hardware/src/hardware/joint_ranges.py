@@ -1,7 +1,8 @@
 """Joint centering and range calibration for a Feetech servo arm (SO-101), by hand.
 
 With torque off you hold the arm in its zero pose (each joint mid-range, the zero of
-`so101_new_calib.urdf`), then move every joint through its full range while positions stream.
+`so101_new_calib.urdf`), then move every joint through its full range while positions stream, then move
+each joint a little in its positive direction to check which motors turn the other way.
 
     uv run calibrate-joints --setup hardware/setups/so101                 # record, then save
     uv run calibrate-joints --setup hardware/setups/so101 --write-servos  # also centre the servos
@@ -20,8 +21,10 @@ Saved as kind `joint_ranges`, version 1, at `<setup>/calibration/<device>/joint_
                        crosses the wrap, which only happens without --write-servos)
     ticks_per_rev      4096
 
-Joint angle (rad) = wrap(position - center) * 2π / ticks_per_rev, wrap into [-ticks/2, ticks/2). Joint
-direction relative to the URDF isn't calibrated here.
+Everything above is in motor ticks. Joint direction is a setup parameter, not calibration: the device
+table's `inverted = [...]` lists joints whose motor turns opposite to the joint's positive direction
+(the URDF's), and the direction step checks it. Joint angle (rad) = s * wrap(position - center) * 2π /
+ticks_per_rev, with s = -1 for inverted joints, else +1, and wrap into [-ticks/2, ticks/2).
 """
 
 from __future__ import annotations
@@ -52,6 +55,17 @@ SO101_MOTORS = {
     "gripper": 6,
 }
 MIN_EXPECTED_RANGE_DEG = 20.0
+MIN_DIRECTION_MOVE_DEG = 10.0
+# Positive direction of each SO-101 joint (so101_new_calib.urdf), from its zero pose: upper arm vertical,
+# forearm pointing forward.
+SO101_POSITIVE = {
+    "shoulder_pan": "clockwise seen from above (gripper swings to the robot's right)",
+    "shoulder_lift": "tilting the upper arm forward",
+    "elbow_flex": "lowering the forearm",
+    "wrist_flex": "tipping the gripper down",
+    "wrist_roll": "counter-clockwise, looking along the forearm from the base toward the gripper",
+    "gripper": "opening",
+}
 
 
 def wrap(ticks: int) -> int:
@@ -121,9 +135,18 @@ class Arm:
         return [self.bus.homing_offset(i) for i in self.ids]
 
 
-def record(arm: Arm, write_servos: bool, wait: Callable[[str], None], sweep: Callable[[RangeTracker], None]) -> dict:
-    """Run the procedure and return the calibration `[data]`. `wait` blocks for the user; `sweep` streams
-    positions into the tracker until the user is done."""
+def record(
+    arm: Arm,
+    write_servos: bool,
+    wait: Callable[[str], None],
+    sweep: Callable[[RangeTracker], None],
+    direction: Callable[[int], int],
+) -> tuple[dict, list[str]]:
+    """Run the procedure; return the calibration `[data]` and the joints whose motor turns the other way.
+
+    `wait` blocks for the user; `sweep` streams positions into the tracker until the user is done;
+    `direction(i)` returns how far (ticks) joint i's motor turned as the user moved it in its positive
+    direction."""
     arm.torque_off()
     if write_servos:
         for i in arm.ids:
@@ -146,7 +169,8 @@ def record(arm: Arm, write_servos: bool, wait: Callable[[str], None], sweep: Cal
                 print(f"warning: {name} spans the 0/4095 wrap even after centring; position limits left open")
             arm.bus.write_eeprom(i, {feetech.MIN_POSITION_LIMIT: lo, feetech.MAX_POSITION_LIMIT: hi})
 
-    return {
+    moves = [direction(i) for i in range(len(arm.ids))]
+    data = {
         "joints": arm.names,
         "ids": arm.ids,
         "homing_offset": arm.homing_offsets(),
@@ -155,6 +179,7 @@ def record(arm: Arm, write_servos: bool, wait: Callable[[str], None], sweep: Cal
         "max": tracker.hi,
         "ticks_per_rev": TICKS_PER_REV,
     }
+    return data, [n for n, m in zip(arm.names, moves, strict=True) if m < 0]
 
 
 def range_table(names: list[str], center: list[int], pos: list[int], lo: list[int], hi: list[int]) -> str:
@@ -191,7 +216,31 @@ def _sweep_live(arm: Arm) -> Callable[[RangeTracker], None]:
     return sweep
 
 
-def check(arm: Arm, cal: Calibration) -> None:
+def _direction_live(arm: Arm) -> Callable[[int], int]:
+    def direction(i: int) -> int:
+        name = arm.names[i]
+        hint = SO101_POSITIVE.get(name, "in its positive direction (see the robot's URDF)")
+        while True:
+            t = RangeTracker(arm.positions())
+
+            def tick(t: RangeTracker = t) -> str:
+                t.update(arm.positions())
+                return f"  {name}: motor moved {deg(t.pos[i] - t.center[i]):+.1f} deg"
+
+            _until_enter(f"From near the zero pose, move {name} {hint}, by 20 deg or so. Enter when done.", tick)
+            moved = t.pos[i] - t.center[i]
+            if abs(deg(moved)) >= MIN_DIRECTION_MOVE_DEG:
+                return moved
+            print(f"  only {deg(moved):+.1f} deg; move it further.")
+
+    return direction
+
+
+def inverted_line(inverted: list[str]) -> str:
+    return "inverted = [" + ", ".join(f'"{n}"' for n in inverted) + "]"
+
+
+def check(arm: Arm, cal: Calibration, inverted: list[str]) -> None:
     d = cal.data
     if d["joints"] != arm.names:
         raise SystemExit(f"calibration is for joints {d['joints']}, arm has {arm.names}")
@@ -201,11 +250,12 @@ def check(arm: Arm, cal: Calibration) -> None:
     def tick() -> str:
         raw = arm.positions()
         tracker.update(raw)
-        rows = [f"{'joint':<15}{'angle':>9}{'min':>9}{'max':>9}   (deg)"]
+        rows = [f"{'joint':<15}{'angle':>9}{'min':>9}{'max':>9}   (deg, joint direction)"]
         for n, r, c, a, b in zip(d["joints"], raw, d["center"], d["min"], d["max"], strict=True):
-            angle = deg(wrap(r - c))
-            flag = "  <- outside calibrated range" if not deg(a - c) - 2 <= angle <= deg(b - c) + 2 else ""
-            rows.append(f"{n:<15}{angle:>9.1f}{deg(a - c):>9.1f}{deg(b - c):>9.1f}{flag}")
+            s = -1 if n in inverted else 1
+            angle, lo, hi = s * deg(wrap(r - c)), *sorted((s * deg(a - c), s * deg(b - c)))
+            flag = "  <- outside calibrated range" if not lo - 2 <= angle <= hi + 2 else ""
+            rows.append(f"{n:<15}{angle:>9.1f}{lo:>9.1f}{hi:>9.1f}{flag}")
         return "\n".join(rows)
 
     _until_enter(f"Live joint angles from {cal.created:%Y-%m-%d %H:%M} calibration. Enter to stop.", tick)
@@ -246,6 +296,9 @@ def main(argv: list[str] | None = None) -> None:
     if device.get("driver") != DRIVER:
         raise SystemExit(f"[{args.device}] has driver = {device.get('driver')!r}; this calibrates {DRIVER!r} servos")
     motors = device.get("motors", SO101_MOTORS)  # optional `motors = { name = id, … }` in setup.toml
+    inverted = device.get("inverted", [])
+    if unknown := set(inverted) - set(motors):
+        raise SystemExit(f"[{args.device}] inverted names unknown joints {sorted(unknown)}; joints are {list(motors)}")
     port = args.port or find_port(device["usb_serial"])
     path = setup.calibration_path(args.device, KIND)
 
@@ -253,15 +306,20 @@ def main(argv: list[str] | None = None) -> None:
     try:
         arm.check_connected()
         if args.check:
-            check(arm, Calibration.load(path, KIND, VERSION))
+            check(arm, Calibration.load(path, KIND, VERSION), inverted)
             return
         print(f"{len(motors)} servos on {port}; torque off, so support the arm.")
-        data = record(arm, args.write_servos, input, _sweep_live(arm))
+        data, measured_inverted = record(arm, args.write_servos, input, _sweep_live(arm), _direction_live(arm))
     finally:
         arm.bus.close()
 
     for warning in summarize(data):
         print("warning:", warning)
+    if set(measured_inverted) == set(inverted):
+        print(f"Joint directions match setup.toml ({inverted_line(inverted)}).")
+    else:
+        print(f"warning: joint directions differ from setup.toml. In its [{args.device}] table, set")
+        print(f"    {inverted_line(measured_inverted)}")
     if input(f"Save to {path}? [Y/n] ").strip().lower() not in ("", "y", "yes"):
         print("Not saved." + (" Servo EEPROM was already written." if args.write_servos else ""))
         return
