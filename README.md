@@ -23,14 +23,13 @@
 
 Robot policies trained in simulation often fail on real hardware. The simulator's model of the
 robot and its world differs from reality: actuator dynamics, friction, contact, latency, sensing.
-It is rarely clear which of those differences actually matter for a given task. **elbows** has two
-aims:
+It is rarely clear which of those differences impact a given task most.
+**elbows** has three components:
 
-- **Understand the gap.** Measure where and why simulation and reality diverge, and which
-  discrepancies change how a policy behaves.
-- **Overcome it with learning.** Develop learning-based methods that close the gap on the simulation
-  side, and remain robust on the policy side. These include neural system identification fitted online from
-  limited data samples, world models and neural simulators as well as robust adaptive policies.
+- **Model the gap.** Tools to measure where and why simulation and reality diverge, and which
+  discrepancies change policy behaviour.
+- **Overcome it with learning.** Architecting and training learning-based methods that close the gap in both the simulation and policy. These include learned physics and world models, neural online system identification and RL policies.
+- **Deployment.** A clean modern middleware built on Rust with ultra low latency on-device IPC and cross device message passing.
 
 To move quickly, much of the experimentation is run by autonomous research agents. They work in
 parallel against frozen evaluations, including held-out physics randomisation that acts as a proxy
@@ -44,9 +43,7 @@ for the real world.
 | [`elbows_learn/`](elbows_learn/README.md) | Training methods and per-task recipes on top of `elbows_sim`. PPO today; VLAs, world models and neural simulators planned. |
 | [`elbows_rt/`](elbows_rt/README.md) | Rust real-time runtime: `robotd` (supervisor + control loop), zero-copy topics over iceoryx2, device drivers and discovery, `robotctl`. |
 | [`autoresearch/`](autoresearch/README.md) | Parallel autonomous research loops, after [karpathy/autoresearch](https://github.com/karpathy/autoresearch). |
-| [`infra/`](infra/) | Cloud agent environment and secrets bootstrap. |
 | [`hardware/`](hardware/README.md) | Physical robot setup notes, camera diagnostics, robot setup files and calibration for SO101 experiments. |
-| [`docs/`](docs/) | [Agent infrastructure setup](docs/agent-infra.md), the [autoresearch landscape survey](docs/autoresearch-landscape.md), [real-time control design](docs/realtime-control.md) for running policies on hardware, and the [robot middleware design](docs/middleware.md). |
 
 ## Getting started
 
