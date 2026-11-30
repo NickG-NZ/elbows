@@ -16,9 +16,9 @@ use iceoryx2_bb_elementary_traits::zero_copy_send::ZeroCopySend;
 
 use crate::stats::CycleStats;
 
-/// Joint slots in every message: covers arms, bimanual rigs and mobile manipulators. A robot uses
-/// the first `n_joints`.
-pub const MAX_JOINTS: usize = 32;
+/// Joint slots in every message: covers arms, bimanual rigs, mobile manipulators and humanoids
+/// with dexterous hands. A robot uses the first `n_joints`.
+pub const MAX_JOINTS: usize = 64;
 /// Waypoints per plan.
 pub const MAX_WAYPOINTS: usize = 64;
 
@@ -29,7 +29,7 @@ pub type Joints = [f32; MAX_JOINTS];
 /// `CLOCK_MONOTONIC`. Plans are sampled at the current time, never consumed as a queue.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable, ZeroCopySend)]
-#[type_name("elbows.Plan/2")]
+#[type_name("elbows.Plan/3")]
 pub struct Plan {
     /// Set by the policy; increases with each plan.
     pub seq: u64,
@@ -180,7 +180,7 @@ impl Mode {
 /// Published by the RT thread every cycle.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable, ZeroCopySend)]
-#[type_name("elbows.JointState/1")]
+#[type_name("elbows.JointState/2")]
 pub struct JointState {
     /// `CLOCK_MONOTONIC` time of the cycle this state was measured in. Policies echo it as
     /// `Plan::obs_stamp_ns`.
@@ -203,7 +203,7 @@ pub struct JointState {
 /// What the RT thread reports about itself, ~10 Hz.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable, ZeroCopySend)]
-#[type_name("elbows.Status/2")]
+#[type_name("elbows.Status/3")]
 pub struct Status {
     pub stats: CycleStats,
     pub last: JointState,
@@ -295,8 +295,8 @@ mod tests {
         use crate::type_name;
         use std::mem::offset_of;
 
-        assert_eq!((MAX_JOINTS, MAX_WAYPOINTS), (32, 64));
-        assert_eq!(type_name::<Plan>(), "elbows.Plan/2");
+        assert_eq!((MAX_JOINTS, MAX_WAYPOINTS), (64, 64));
+        assert_eq!(type_name::<Plan>(), "elbows.Plan/3");
         assert_eq!(
             (
                 size_of::<Plan>(),
@@ -304,7 +304,7 @@ mod tests {
                 offset_of!(Plan, obs_stamp_ns),
                 offset_of!(Plan, dt_ns),
             ),
-            (8232, 8, 16, 24)
+            (16424, 8, 16, 24)
         );
         assert_eq!(
             (
@@ -315,7 +315,7 @@ mod tests {
             (28, 32, 40)
         );
 
-        assert_eq!(type_name::<JointState>(), "elbows.JointState/1");
+        assert_eq!(type_name::<JointState>(), "elbows.JointState/2");
         assert_eq!(
             (
                 size_of::<JointState>(),
@@ -323,18 +323,18 @@ mod tests {
                 offset_of!(JointState, plans_rejected),
                 offset_of!(JointState, n_joints),
             ),
-            (296, 24, 28, 32)
+            (552, 24, 28, 32)
         );
         assert_eq!(
             (
                 offset_of!(JointState, q_cmd),
                 offset_of!(JointState, q_meas)
             ),
-            (40, 168)
+            (40, 296)
         );
 
-        assert_eq!(type_name::<Status>(), "elbows.Status/2");
-        assert_eq!((size_of::<Status>(), offset_of!(Status, last)), (712, 416));
+        assert_eq!(type_name::<Status>(), "elbows.Status/3");
+        assert_eq!((size_of::<Status>(), offset_of!(Status, last)), (968, 416));
         assert_eq!(type_name::<CycleStats>(), "elbows.CycleStats/1");
         assert_eq!(
             (size_of::<CycleStats>(), offset_of!(CycleStats, exec)),

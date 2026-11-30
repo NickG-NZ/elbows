@@ -204,7 +204,7 @@ second, not both.
   (`n ≤ MAX_WAYPOINTS`, the robot's joint count, finite values, limits, jumps) before using it, as `realtime-control.md` describes.
 - Messages are `#[repr(C)]` with fixed-size arrays and no pointers, `Vec` or `String`, and
   implement iceoryx2's zero-copy marker trait.
-- **No robot is built in.** Joint arrays have a fixed capacity (`MAX_JOINTS` = 32) and each message
+- **No robot is built in.** Joint arrays have a fixed capacity (`MAX_JOINTS` = 64) and each message
   carries `n_joints`; unused slots are zero. The robot's joints, their order and limits come from
   its setup file (`[robotd] joints`), so another robot is a new setup, not new code.
 
