@@ -2,7 +2,7 @@
 
 With torque off you move every joint through its full range, end stop to end stop, while positions
 stream; each joint's zero is the midpoint of its range. Then you move each joint a little in its positive
-direction to check which motors turn the other way.
+direction, which records whether its motor turns the same way as the joint.
 
     uv run calibrate-joints --setup hardware/setups/so101                 # record, then save
     uv run calibrate-joints --setup hardware/setups/so101 --write-servos  # also centre the servos
@@ -14,19 +14,19 @@ as the servo's position limits. Without it nothing is written to the servos. Pos
 0..4095 values, so a range that crosses the wrap would make the servo turn the long way, through its end
 stop; centring prevents that.
 
-Saved as kind `joint_ranges`, version 1, at `<setup>/calibration/<device>/joint_ranges.toml`. `[data]`:
+Saved as kind `joint_ranges`, version 2, at `<setup>/calibration/<device>/joint_ranges.toml`. `[data]`:
 
     joints, ids        joint names and servo IDs, in order
     homing_offset      the servo's Homing_Offset register when calibrated
     center             Present_Position at the midpoint of the range (the joint's zero)
     min, max           Present_Position extremes, unwrapped around `center` (outside 0..4095 if the range
                        crosses the wrap, which only happens without --write-servos)
+    direction          +1 if the motor turns the same way as the joint's positive direction (the URDF's),
+                       -1 if opposite
     ticks_per_rev      4096
 
-Everything above is in motor ticks. Joint direction is a setup parameter, not calibration: the device
-table's `inverted = [...]` lists joints whose motor turns opposite to the joint's positive direction
-(the URDF's), and the direction step checks it. Joint angle (rad) = s * wrap(position - center) * 2π /
-ticks_per_rev, with s = -1 for inverted joints, else +1, and wrap into [-ticks/2, ticks/2).
+center, min and max are in motor ticks. Joint angle (rad) = direction * wrap(position - center) * 2π /
+ticks_per_rev, with wrap into [-ticks/2, ticks/2). Version 1 had no `direction`.
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ from .calibration import Calibration
 from .feetech import TICKS_PER_REV, FeetechBus
 from .setup import Setup
 
-KIND, VERSION = "joint_ranges", 1
+KIND, VERSION = "joint_ranges", 2
 DRIVER = "feetech"  # the `driver` of the setup.toml table this calibrates
 HALF = TICKS_PER_REV // 2
 SO101_MOTORS = {
@@ -143,8 +143,8 @@ def record(
     write_servos: bool,
     sweep: Callable[[RangeTracker], None],
     direction: Callable[[int], int],
-) -> tuple[dict, list[str]]:
-    """Run the procedure; return the calibration `[data]` and the joints whose motor turns the other way.
+) -> dict:
+    """Run the procedure and return the calibration `[data]`.
 
     `sweep` streams positions into the tracker until the user is done; `direction(i)` returns how far
     (ticks) joint i's motor turned as the user moved it in its positive direction."""
@@ -172,25 +172,29 @@ def record(
             arm.bus.write_eeprom(i, {feetech.MIN_POSITION_LIMIT: limits[0], feetech.MAX_POSITION_LIMIT: limits[1]})
 
     moves = [direction(i) for i in range(len(arm.ids))]
-    data = {
+    return {
         "joints": arm.names,
         "ids": arm.ids,
         "homing_offset": arm.homing_offsets(),
         "center": center,
         "min": lo,
         "max": hi,
+        "direction": [1 if m > 0 else -1 for m in moves],
         "ticks_per_rev": TICKS_PER_REV,
     }
-    return data, [n for n, m in zip(arm.names, moves, strict=True) if m < 0]
 
 
 def range_table(data: dict) -> str:
     rows = [
         f"{'':15}{'deg, from midpoint':>24}  {'ticks':>12}",
-        f"{'joint':<15}{'range':>8}{'min':>8}{'max':>8}  {'min':>6}{'max':>6}",
+        f"{'joint':<15}{'range':>8}{'min':>8}{'max':>8}  {'min':>6}{'max':>6}  direction",
     ]
-    for n, c, a, b in zip(data["joints"], data["center"], data["min"], data["max"], strict=True):
-        rows.append(f"{n:<15}{deg(b - a):>8.1f}{deg(a - c):>8.1f}{deg(b - c):>8.1f}  {a:>6}{b:>6}")
+    rows += [
+        f"{n:<15}{deg(b - a):>8.1f}{deg(a - c):>8.1f}{deg(b - c):>8.1f}  {a:>6}{b:>6}  {s:+d}"
+        for n, c, a, b, s in zip(
+            data["joints"], data["center"], data["min"], data["max"], data["direction"], strict=True
+        )
+    ]
     return "\n".join(rows)
 
 
@@ -253,7 +257,7 @@ def _direction_live(arm: Arm) -> Callable[[int], int]:
             _until_enter(f"From mid-range, move {name} {hint}, by 20 deg or so. Enter when done.", status)
             moved = t.pos[i] - t.center[i]
             if abs(deg(moved)) >= MIN_DIRECTION_MOVE_DEG:
-                way = "same as the joint" if moved > 0 else "opposite to the joint (inverted)"
+                way = "same as the joint (direction +1)" if moved > 0 else "opposite to the joint (direction -1)"
                 print(f"  {name}: motor moved {deg(moved):+.1f} deg: {way}")
                 return moved
             print(f"  only {deg(moved):+.1f} deg; move it further.")
@@ -261,11 +265,7 @@ def _direction_live(arm: Arm) -> Callable[[int], int]:
     return direction
 
 
-def inverted_line(inverted: list[str]) -> str:
-    return "inverted = [" + ", ".join(f'"{n}"' for n in inverted) + "]"
-
-
-def check(arm: Arm, cal: Calibration, inverted: list[str]) -> None:
+def check(arm: Arm, cal: Calibration) -> None:
     d = cal.data
     if d["joints"] != arm.names:
         raise SystemExit(f"calibration is for joints {d['joints']}, arm has {arm.names}")
@@ -273,8 +273,8 @@ def check(arm: Arm, cal: Calibration, inverted: list[str]) -> None:
 
     def status() -> str:
         cells = []
-        for n, r, c, a, b in zip(d["joints"], arm.positions(), d["center"], d["min"], d["max"], strict=True):
-            s = -1 if n in inverted else 1
+        rows = zip(d["joints"], arm.positions(), d["center"], d["min"], d["max"], d["direction"], strict=True)
+        for n, r, c, a, b, s in rows:
             angle, lo, hi = s * deg(wrap(r - c)), *sorted((s * deg(a - c), s * deg(b - c)))
             cells.append(f"{_abbrev(n)} {angle:+6.1f}{'!' if not lo - 2 <= angle <= hi + 2 else ' '}")
         return " ".join(cells)
@@ -319,9 +319,6 @@ def main(argv: list[str] | None = None) -> None:
     if device.get("driver") != DRIVER:
         raise SystemExit(f"[{args.device}] has driver = {device.get('driver')!r}; this calibrates {DRIVER!r} servos")
     motors = device.get("motors", SO101_MOTORS)  # optional `motors = { name = id, … }` in setup.toml
-    inverted = device.get("inverted", [])
-    if unknown := set(inverted) - set(motors):
-        raise SystemExit(f"[{args.device}] inverted names unknown joints {sorted(unknown)}; joints are {list(motors)}")
     port = args.port or find_port(device["usb_serial"])
     path = setup.calibration_path(args.device, KIND)
 
@@ -329,21 +326,16 @@ def main(argv: list[str] | None = None) -> None:
     try:
         arm.check_connected()
         if args.check:
-            check(arm, Calibration.load(path, KIND, VERSION), inverted)
+            check(arm, Calibration.load(path, KIND, VERSION))
             return
         print(f"{len(motors)} servos on {port}; torque off, so support the arm.")
-        data, measured_inverted = record(arm, args.write_servos, _sweep_live(arm), _direction_live(arm))
+        data = record(arm, args.write_servos, _sweep_live(arm), _direction_live(arm))
     finally:
         arm.bus.close()
 
     print(range_table(data))
     for warning in summarize(data):
         print("warning:", warning)
-    if set(measured_inverted) == set(inverted):
-        print(f"Joint directions match setup.toml ({inverted_line(inverted)}).")
-    else:
-        print(f"warning: joint directions differ from setup.toml. In its [{args.device}] table, set")
-        print(f"    {inverted_line(measured_inverted)}")
     if input(f"Save to {path}? [Y/n] ").strip().lower() not in ("", "y", "yes"):
         print("Not saved." + (" Servo EEPROM was already written." if args.write_servos else ""))
         return

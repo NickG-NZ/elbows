@@ -77,9 +77,8 @@ uv run calibrate-joints --setup hardware/setups/so101 --check    # live angles f
 
 1. Move each joint slowly from end stop to end stop, firmly into both stops, then press Enter. Each
    joint's zero is the midpoint of its range.
-2. Move each joint in turn about 20° in its positive direction, as prompted. The tool compares the result
-   with `inverted = [...]` in the device's `setup.toml` table (joints whose motor turns opposite to the
-   URDF's positive direction) and prints the line to use if they differ.
+2. Move each joint in turn about 20° in its positive direction (the URDF's), as prompted. The calibration
+   records whether each motor turns the same way as its joint (`direction`, +1 or -1).
 
 `--write-servos` centres the servos: it writes Homing_Offset to EEPROM so each range's midpoint reads
 2048, then writes the measured range as the servo position limits. A range crossing 0/4095 would make

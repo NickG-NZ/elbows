@@ -101,8 +101,8 @@ def test_record_without_writing_servos():
     servos = FakeServos({1: 100, 2: 3000})  # motor 1's range crosses the wrap
     arm = Arm(FeetechBus(servos), {"a": 1, "b": 2})
     sweep = _sweep(servos, {1: [-600, 700], 2: [-1000, 900]})
-    data, inverted = record(arm, False, sweep, [200, -150].__getitem__)
-    assert inverted == ["b"]
+    data = record(arm, False, sweep, [200, -150].__getitem__)
+    assert data["direction"] == [1, -1]
     assert data["center"] == [150, 2950]  # range midpoints
     assert (data["min"], data["max"]) == ([-500, 2000], [800, 3900])
     assert data["homing_offset"] == [0, 0]
@@ -113,8 +113,8 @@ def test_record_without_writing_servos():
 def test_record_writing_servos_centres_the_range_midpoint():
     servos = FakeServos({1: 100, 2: 3000})
     arm = Arm(FeetechBus(servos), {"a": 1, "b": 2})
-    data, inverted = record(arm, True, _sweep(servos, {1: [-600, 700], 2: [-1000, 900]}), [200, 150].__getitem__)
-    assert inverted == []
+    data = record(arm, True, _sweep(servos, {1: [-600, 700], 2: [-1000, 900]}), [200, 150].__getitem__)
+    assert data["direction"] == [1, 1]
     assert data["center"] == [2048, 2048]
     assert data["homing_offset"] == [150 - 2048, 2950 - 2048]
     assert (data["min"], data["max"]) == ([1398, 1098], [2698, 2998])
@@ -131,7 +131,7 @@ def test_wrist_roll_started_off_centre_ends_up_off_the_wrap():
     # the wrap. Centring on the midpoint brings it inside 0..4095, so limits can be written.
     servos = FakeServos({5: 3000})
     arm = Arm(FeetechBus(servos), {"wrist_roll": 5})
-    data, _ = record(arm, True, _sweep(servos, {5: [1130 - 3000, 0, 4955 - 3000]}), [100].__getitem__)
+    data = record(arm, True, _sweep(servos, {5: [1130 - 3000, 0, 4955 - 3000]}), [100].__getitem__)
     assert (data["center"], data["min"], data["max"]) == ([2048], [136], [3961])
     mem = servos.mem[5]
     assert (mem[9] | mem[10] << 8, mem[11] | mem[12] << 8) == (136, 3961)
@@ -146,12 +146,4 @@ def test_summarize_flags_unmoved_joints():
 def test_refuses_a_device_that_is_not_a_feetech_bus(tmp_path):
     (tmp_path / "setup.toml").write_text('[motor_bus]\ndriver = "can"\ninterface = "can0"\n')
     with pytest.raises(SystemExit, match="feetech"):
-        joint_ranges.main(["--setup", str(tmp_path)])
-
-
-def test_refuses_inverted_joints_it_does_not_have(tmp_path):
-    (tmp_path / "setup.toml").write_text(
-        '[motor_bus]\ndriver = "feetech"\nusb_serial = "X"\ninverted = ["elbow_flex", "elbow_rotate"]\n'
-    )
-    with pytest.raises(SystemExit, match="elbow_rotate"):
         joint_ranges.main(["--setup", str(tmp_path)])
