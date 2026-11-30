@@ -1,7 +1,7 @@
 <h1 align="center">elbows</h1>
 
 <p align="center">
-  <strong>Understanding the sim-to-real gap, and learning to overcome it.</strong>
+  <strong>Closing the sim to real gap for dextrous manipulation and whole body control.</strong>
 </p>
 
 <p align="center">
