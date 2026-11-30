@@ -75,19 +75,18 @@ uv run calibrate-joints --setup hardware/setups/so101 --write-servos
 uv run calibrate-joints --setup hardware/setups/so101 --check    # live angles from the saved file
 ```
 
-1. Hold the arm in its zero pose, with every joint in the middle of its range (the zero of
-   `so101_new_calib.urdf`), and press Enter.
-2. Move each joint slowly from end stop to end stop while the table updates, then press Enter.
-3. Move each joint in turn about 20° in its positive direction, as prompted. The tool compares the result
+1. Move each joint slowly from end stop to end stop, firmly into both stops, then press Enter. Each
+   joint's zero is the midpoint of its range.
+2. Move each joint in turn about 20° in its positive direction, as prompted. The tool compares the result
    with `inverted = [...]` in the device's `setup.toml` table (joints whose motor turns opposite to the
    URDF's positive direction) and prints the line to use if they differ.
 
-`--write-servos` centres the servos the way LeRobot does: it writes Homing_Offset to EEPROM so the
-zero pose reads 2048, then writes the measured range as the servo position limits. Without the flag,
-nothing is written to the servos, and the file alone records the centre and range (unwrapped across
-0/4095). Motor IDs default to the stock SO-101 (1–6); a different arm sets
-`motors = { shoulder_pan = 1, … }` in its `setup.toml` device table. The data layout is documented in
-`src/hardware/joint_ranges.py`.
+`--write-servos` centres the servos: it writes Homing_Offset to EEPROM so each range's midpoint reads
+2048, then writes the measured range as the servo position limits. A range crossing 0/4095 would make
+the servo turn the long way round, through its end stop. Without the flag, nothing is written to the
+servos, and the file alone records the centre and range (unwrapped across 0/4095). Motor IDs default to
+the stock SO-101 (1–6); a different arm sets `motors = { shoulder_pan = 1, … }` in its `setup.toml`
+device table. The data layout is documented in `src/hardware/joint_ranges.py`.
 
 ## Camera discovery
 

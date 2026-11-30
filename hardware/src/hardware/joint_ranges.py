@@ -1,22 +1,24 @@
 """Joint centering and range calibration for a Feetech servo arm (SO-101), by hand.
 
-With torque off you hold the arm in its zero pose (each joint mid-range, the zero of
-`so101_new_calib.urdf`), then move every joint through its full range while positions stream, then move
-each joint a little in its positive direction to check which motors turn the other way.
+With torque off you move every joint through its full range, end stop to end stop, while positions
+stream; each joint's zero is the midpoint of its range. Then you move each joint a little in its positive
+direction to check which motors turn the other way.
 
     uv run calibrate-joints --setup hardware/setups/so101                 # record, then save
     uv run calibrate-joints --setup hardware/setups/so101 --write-servos  # also centre the servos
     uv run calibrate-joints --setup hardware/setups/so101 --check         # live angles from the saved file
 
-`--write-servos` centres each servo like LeRobot does: it writes Homing_Offset to EEPROM so the zero pose
-reads 2048 (half a turn from the 0/4095 wrap, so no joint's range crosses it), then writes the measured
-range as the servo's position limits. Without it nothing is written to the servos.
+`--write-servos` centres each servo: it writes Homing_Offset to EEPROM so the midpoint of the joint's range
+reads 2048 (half a turn from the 0/4095 wrap, so no range under 360 deg crosses it), then writes the range
+as the servo's position limits. Without it nothing is written to the servos. Position targets are plain
+0..4095 values, so a range that crosses the wrap would make the servo turn the long way, through its end
+stop; centring prevents that.
 
 Saved as kind `joint_ranges`, version 1, at `<setup>/calibration/<device>/joint_ranges.toml`. `[data]`:
 
     joints, ids        joint names and servo IDs, in order
     homing_offset      the servo's Homing_Offset register when calibrated
-    center             Present_Position at the zero pose
+    center             Present_Position at the midpoint of the range (the joint's zero)
     min, max           Present_Position extremes, unwrapped around `center` (outside 0..4095 if the range
                        crosses the wrap, which only happens without --write-servos)
     ticks_per_rev      4096
@@ -57,8 +59,8 @@ SO101_MOTORS = {
 }
 MIN_EXPECTED_RANGE_DEG = 20.0
 MIN_DIRECTION_MOVE_DEG = 10.0
-# Positive direction of each SO-101 joint (so101_new_calib.urdf), from its zero pose: upper arm vertical,
-# forearm pointing forward.
+# Positive direction of each SO-101 joint (so101_new_calib.urdf), described from its zero pose: upper arm
+# vertical, forearm pointing forward.
 SO101_POSITIVE = {
     "shoulder_pan": "clockwise seen from above (gripper swings to the robot's right)",
     "shoulder_lift": "tilting the upper arm forward",
@@ -139,55 +141,56 @@ class Arm:
 def record(
     arm: Arm,
     write_servos: bool,
-    wait: Callable[[str], None],
     sweep: Callable[[RangeTracker], None],
     direction: Callable[[int], int],
 ) -> tuple[dict, list[str]]:
     """Run the procedure; return the calibration `[data]` and the joints whose motor turns the other way.
 
-    `wait` blocks for the user; `sweep` streams positions into the tracker until the user is done;
-    `direction(i)` returns how far (ticks) joint i's motor turned as the user moved it in its positive
-    direction."""
+    `sweep` streams positions into the tracker until the user is done; `direction(i)` returns how far
+    (ticks) joint i's motor turned as the user moved it in its positive direction."""
     arm.torque_off()
     if write_servos:
         for i in arm.ids:
             arm.bus.write_eeprom(i, {feetech.HOMING_OFFSET: 0})
-    wait("Hold the arm in its zero pose (every joint in the middle of its range), then press Enter.")
-    center = average_position(arm.positions)
-    if write_servos:
-        for i, c in zip(arm.ids, center, strict=True):
-            offset = max(c - HALF, -(HALF - 1))  # 11-bit magnitude
-            arm.bus.write_eeprom(i, {feetech.HOMING_OFFSET: feetech.to_sign_magnitude(offset, 11)})
-        center = average_position(arm.positions)
-
-    tracker = RangeTracker(center)
+    tracker = RangeTracker(average_position(arm.positions))
     sweep(tracker)
 
-    if write_servos:
-        for name, i, lo, hi in zip(arm.names, arm.ids, tracker.lo, tracker.hi, strict=True):
-            if lo < 0 or hi >= TICKS_PER_REV:  # range crosses the wrap (a full-turn joint): no limits
-                lo, hi = 0, TICKS_PER_REV - 1
-                print(f"warning: {name} spans the 0/4095 wrap even after centring; position limits left open")
-            arm.bus.write_eeprom(i, {feetech.MIN_POSITION_LIMIT: lo, feetech.MAX_POSITION_LIMIT: hi})
+    center, lo, hi = [], [], []
+    for name, i, a, b in zip(arm.names, arm.ids, tracker.lo, tracker.hi, strict=True):
+        mid = (a + b) // 2  # unwrapped; the servo reads it as mid % TICKS_PER_REV
+        offset = max(mid % TICKS_PER_REV - HALF, -(HALF - 1)) if write_servos else 0  # 11-bit magnitude
+        c = mid % TICKS_PER_REV - offset  # what the servo reads at the midpoint once `offset` is written
+        center.append(c)
+        lo.append(c + a - mid)
+        hi.append(c + b - mid)
+        if write_servos:
+            arm.bus.write_eeprom(i, {feetech.HOMING_OFFSET: feetech.to_sign_magnitude(offset, 11)})
+            limits = (lo[-1], hi[-1])
+            if lo[-1] < 0 or hi[-1] >= TICKS_PER_REV:  # a range of a full turn: can't be kept off the wrap
+                limits = (0, TICKS_PER_REV - 1)
+                print(f"warning: {name}'s range is a full turn; position limits left open")
+            arm.bus.write_eeprom(i, {feetech.MIN_POSITION_LIMIT: limits[0], feetech.MAX_POSITION_LIMIT: limits[1]})
 
     moves = [direction(i) for i in range(len(arm.ids))]
     data = {
         "joints": arm.names,
         "ids": arm.ids,
         "homing_offset": arm.homing_offsets(),
-        "center": tracker.center,
-        "min": tracker.lo,
-        "max": tracker.hi,
+        "center": center,
+        "min": lo,
+        "max": hi,
         "ticks_per_rev": TICKS_PER_REV,
     }
     return data, [n for n, m in zip(arm.names, moves, strict=True) if m < 0]
 
 
-def range_table(names: list[str], center: list[int], pos: list[int], lo: list[int], hi: list[int]) -> str:
-    rows = [f"{'joint':<15}{'now':>9}{'min':>9}{'max':>9}{'range':>9}{'mid':>8}   (deg from zero pose)"]
-    for n, c, p, a, b in zip(names, center, pos, lo, hi, strict=True):
-        mid = deg((a + b) / 2 - c)
-        rows.append(f"{n:<15}{deg(p - c):>9.1f}{deg(a - c):>9.1f}{deg(b - c):>9.1f}{deg(b - a):>9.1f}{mid:>8.1f}")
+def range_table(data: dict) -> str:
+    rows = [
+        f"{'':15}{'deg, from midpoint':>24}  {'ticks':>12}",
+        f"{'joint':<15}{'range':>8}{'min':>8}{'max':>8}  {'min':>6}{'max':>6}",
+    ]
+    for n, c, a, b in zip(data["joints"], data["center"], data["min"], data["max"], strict=True):
+        rows.append(f"{n:<15}{deg(b - a):>8.1f}{deg(a - c):>8.1f}{deg(b - c):>8.1f}  {a:>6}{b:>6}")
     return "\n".join(rows)
 
 
@@ -232,7 +235,6 @@ def _sweep_live(arm: Arm) -> Callable[[RangeTracker], None]:
             f"({_legend(arm.names)})",
             status,
         )
-        print(range_table(arm.names, t.center, t.pos, t.lo, t.hi))
 
     return sweep
 
@@ -248,7 +250,7 @@ def _direction_live(arm: Arm) -> Callable[[int], int]:
                 t.update(arm.positions())
                 return f"  {name}: motor moved {deg(t.pos[i] - t.center[i]):+.1f} deg"
 
-            _until_enter(f"From near the zero pose, move {name} {hint}, by 20 deg or so. Enter when done.", status)
+            _until_enter(f"From mid-range, move {name} {hint}, by 20 deg or so. Enter when done.", status)
             moved = t.pos[i] - t.center[i]
             if abs(deg(moved)) >= MIN_DIRECTION_MOVE_DEG:
                 way = "same as the joint" if moved > 0 else "opposite to the joint (inverted)"
@@ -297,11 +299,9 @@ def find_port(usb_serial: str) -> str:
 def summarize(data: dict) -> list[str]:
     """Warnings about a recorded calibration."""
     out = []
-    for n, c, lo, hi in zip(data["joints"], data["center"], data["min"], data["max"], strict=True):
+    for n, lo, hi in zip(data["joints"], data["min"], data["max"], strict=True):
         if deg(hi - lo) < MIN_EXPECTED_RANGE_DEG:
             out.append(f"{n}: range only {deg(hi - lo):.1f} deg; was it moved end to end?")
-        elif n != "gripper" and abs(deg((lo + hi) / 2 - c)) > 0.25 * deg(hi - lo):
-            out.append(f"{n}: zero pose is {deg((lo + hi) / 2 - c):+.1f} deg from mid-range; was it centred?")
     return out
 
 
@@ -332,10 +332,11 @@ def main(argv: list[str] | None = None) -> None:
             check(arm, Calibration.load(path, KIND, VERSION), inverted)
             return
         print(f"{len(motors)} servos on {port}; torque off, so support the arm.")
-        data, measured_inverted = record(arm, args.write_servos, input, _sweep_live(arm), _direction_live(arm))
+        data, measured_inverted = record(arm, args.write_servos, _sweep_live(arm), _direction_live(arm))
     finally:
         arm.bus.close()
 
+    print(range_table(data))
     for warning in summarize(data):
         print("warning:", warning)
     if set(measured_inverted) == set(inverted):

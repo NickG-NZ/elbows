@@ -100,38 +100,47 @@ def _sweep(servos: FakeServos, moves: dict[int, list[int]]):
 def test_record_without_writing_servos():
     servos = FakeServos({1: 100, 2: 3000})  # motor 1's range crosses the wrap
     arm = Arm(FeetechBus(servos), {"a": 1, "b": 2})
-    data, inverted = record(
-        arm, False, lambda _: None, _sweep(servos, {1: [-600, 700], 2: [-1000, 900]}), [200, -150].__getitem__
-    )
+    sweep = _sweep(servos, {1: [-600, 700], 2: [-1000, 900]})
+    data, inverted = record(arm, False, sweep, [200, -150].__getitem__)
     assert inverted == ["b"]
-    assert data["center"] == [100, 3000]
+    assert data["center"] == [150, 2950]  # range midpoints
     assert (data["min"], data["max"]) == ([-500, 2000], [800, 3900])
     assert data["homing_offset"] == [0, 0]
     assert servos.eeprom_writes == []
     assert summarize(data) == []
 
 
-def test_record_writing_servos_centres_and_limits():
+def test_record_writing_servos_centres_the_range_midpoint():
     servos = FakeServos({1: 100, 2: 3000})
     arm = Arm(FeetechBus(servos), {"a": 1, "b": 2})
-    data, inverted = record(
-        arm, True, lambda _: None, _sweep(servos, {1: [-600, 700], 2: [-1000, 900]}), [200, 150].__getitem__
-    )
+    data, inverted = record(arm, True, _sweep(servos, {1: [-600, 700], 2: [-1000, 900]}), [200, 150].__getitem__)
     assert inverted == []
     assert data["center"] == [2048, 2048]
-    assert data["homing_offset"] == [100 - 2048, 3000 - 2048]
-    assert (data["min"], data["max"]) == ([1448, 1048], [2748, 2948])
+    assert data["homing_offset"] == [150 - 2048, 2950 - 2048]
+    assert (data["min"], data["max"]) == ([1398, 1098], [2698, 2998])
+    servos.actual[1] = 150
     assert servos.present(1) == 2048
-    for m, lo, hi in [(1, 1448, 2748), (2, 1048, 2948)]:
+    for m, lo, hi in [(1, 1398, 2698), (2, 1098, 2998)]:
         mem = servos.mem[m]
         assert (mem[9] | mem[10] << 8, mem[11] | mem[12] << 8) == (lo, hi)
         assert mem[55] == 1  # relocked
 
 
-def test_summarize_flags_unmoved_and_off_centre_joints():
-    data = {"joints": ["a", "b"], "center": [2048, 2048], "min": [2040, 2048], "max": [2050, 3048]}
+def test_wrist_roll_started_off_centre_ends_up_off_the_wrap():
+    # The first real run: wrist_roll's 336 deg range ran 1130..4955 ticks from where it was held, across
+    # the wrap. Centring on the midpoint brings it inside 0..4095, so limits can be written.
+    servos = FakeServos({5: 3000})
+    arm = Arm(FeetechBus(servos), {"wrist_roll": 5})
+    data, _ = record(arm, True, _sweep(servos, {5: [1130 - 3000, 0, 4955 - 3000]}), [100].__getitem__)
+    assert (data["center"], data["min"], data["max"]) == ([2048], [136], [3961])
+    mem = servos.mem[5]
+    assert (mem[9] | mem[10] << 8, mem[11] | mem[12] << 8) == (136, 3961)
+
+
+def test_summarize_flags_unmoved_joints():
+    data = {"joints": ["a", "b"], "center": [2048, 2048], "min": [2040, 1048], "max": [2050, 3048]}
     warnings = summarize(data)
-    assert "a: range only" in warnings[0] and "b: zero pose" in warnings[1]
+    assert len(warnings) == 1 and "a: range only" in warnings[0]
 
 
 def test_refuses_a_device_that_is_not_a_feetech_bus(tmp_path):
