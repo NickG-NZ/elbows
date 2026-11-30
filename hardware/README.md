@@ -73,12 +73,19 @@ goes off: support the arm.
 ```bash
 uv run calibrate-joints --setup hardware/setups/so101 --write-servos
 uv run calibrate-joints --setup hardware/setups/so101 --check    # live angles from the saved file
+uv run calibrate-joints --setup hardware/setups/so101 --align    # recompute sim_center (no arm needed)
 ```
 
 1. Move each joint slowly from end stop to end stop, firmly into both stops, then press Enter. Each
    joint's zero is the midpoint of its range.
 2. Move each joint in turn about 20° in its positive direction (the URDF's), as prompted. The calibration
    records whether each motor turns the same way as its joint (`direction`, +1 or -1).
+
+Joint angles match the sim through `sim_center`, the tick reading at the URDF's zero. It assumes the
+real range's midpoint is the CAD range's midpoint, using the CAD end stops in
+`elbows_sim/.../so101/cad_stops.toml` (from `elbows_sim/scripts/hard_stop_sweep.py`). Joints without
+CAD stops use the range midpoint. `--align` prints each real range next to its CAD range: a large width
+difference means that joint's real stop probably isn't the CAD contact, so its zero is less certain.
 
 `--write-servos` centres the servos: it writes Homing_Offset to EEPROM so each range's midpoint reads
 2048, then writes the measured range as the servo position limits. A range crossing 0/4095 would make

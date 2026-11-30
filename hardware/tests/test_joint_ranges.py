@@ -147,3 +147,39 @@ def test_refuses_a_device_that_is_not_a_feetech_bus(tmp_path):
     (tmp_path / "setup.toml").write_text('[motor_bus]\ndriver = "can"\ninterface = "can0"\n')
     with pytest.raises(SystemExit, match="feetech"):
         joint_ranges.main(["--setup", str(tmp_path)])
+
+
+def test_align_puts_the_cad_midpoint_at_the_real_midpoint(tmp_path):
+    stops_file = tmp_path / "hard_stops.toml"
+    stops_file.write_text('[wrist_roll]\nlower = -163.4\nupper = 170.4\nsource = "CAD"\n[elbow_flex]\nlower = -90.0\n')
+    stops = joint_ranges.load_sim_stops(stops_file)
+    assert stops == {"wrist_roll": (-163.4, 170.4)}  # elbow_flex has no upper stop, so it isn't used
+    data = {
+        "joints": ["wrist_roll", "wrist_roll_flipped", "elbow_flex"],
+        "center": [2048, 2048, 2048],
+        "min": [121, 121, 939],
+        "max": [3975, 3975, 3158],
+        "direction": [1, -1, 1],
+    }
+    stops["wrist_roll_flipped"] = stops["wrist_roll"]
+    out = joint_ranges.align(data, stops)
+    # CAD midpoint +3.5 deg = 40 ticks: the real midpoint (2048) must read +3.5 deg in sim coordinates.
+    assert out["sim_center"] == [2008, 2088, 2048]
+    assert out["sim_aligned"] == [True, True, False]
+    for sc, s in zip(out["sim_center"][:2], [1, -1], strict=True):
+        assert s * joint_ranges.deg(2048 - sc) == pytest.approx(3.5, abs=0.1)
+    assert "no CAD stops" in joint_ranges.alignment_table(out, stops)
+
+
+def test_realign_upgrades_a_version_2_file(tmp_path):
+    from hardware import Calibration
+
+    data = {"joints": ["g"], "ids": [6], "homing_offset": [0], "center": [2048], "min": [1303], "max": [2794]}
+    data |= {"direction": [1], "ticks_per_rev": 4096}
+    path = Calibration("joint_ranges", 2, "motor_bus", data, method="hand sweep").save(tmp_path / "jr.toml")
+    stops = tmp_path / "hard_stops.toml"
+    stops.write_text("[g]\nlower = -11.4\nupper = 113.1\n")
+    joint_ranges._realign(path, joint_ranges.load_sim_stops(stops), stops)
+    cal = Calibration.load(path, "joint_ranges", joint_ranges.VERSION)
+    assert joint_ranges.VERSION == 3 and cal.data["sim_center"] == [2048 - 579] and cal.data["sim_aligned"] == [True]
+    assert cal.method.startswith("hand sweep; sim_center from ")

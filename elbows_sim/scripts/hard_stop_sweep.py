@@ -10,10 +10,11 @@ a window around 0 deg, assumed collision-free. Contact is overlap clearly above 
 (1 mm voxels) over all pairs finds where contact starts; a fine pass (--pitch) on the pairs involved
 pins down the angle.
 
-    uv run --with trimesh python elbows_sim/scripts/hard_stop_sweep.py --joint wrist_roll
-    uv run --with trimesh python elbows_sim/scripts/hard_stop_sweep.py --urdf ~/so101_6dof.urdf --joint elbow_rotate
+    uv run --with trimesh --with scipy python elbows_sim/scripts/hard_stop_sweep.py --joint wrist_roll
+    uv run --with trimesh --with scipy python elbows_sim/scripts/hard_stop_sweep.py --urdf ~/so101_6dof.urdf --joint elbow_rotate
 
-Meshes must be watertight. Record results in the robot's hard_stops.toml (see robots/so101/).
+Meshes must be watertight. Record results in the robot's cad_stops.toml, and in hard_stops.toml only if
+the sim should enforce them (see robots/so101/).
 """
 
 from __future__ import annotations

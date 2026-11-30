@@ -7,6 +7,7 @@ direction, which records whether its motor turns the same way as the joint.
     uv run calibrate-joints --setup hardware/setups/so101                 # record, then save
     uv run calibrate-joints --setup hardware/setups/so101 --write-servos  # also centre the servos
     uv run calibrate-joints --setup hardware/setups/so101 --check         # live angles from the saved file
+    uv run calibrate-joints --setup hardware/setups/so101 --align         # redo sim_center, no arm needed
 
 `--write-servos` centres each servo: it writes Homing_Offset to EEPROM so the midpoint of the joint's range
 reads 2048 (half a turn from the 0/4095 wrap, so no range under 360 deg crosses it), then writes the range
@@ -14,7 +15,7 @@ as the servo's position limits. Without it nothing is written to the servos. Pos
 0..4095 values, so a range that crosses the wrap would make the servo turn the long way, through its end
 stop; centring prevents that.
 
-Saved as kind `joint_ranges`, version 2, at `<setup>/calibration/<device>/joint_ranges.toml`. `[data]`:
+Saved as kind `joint_ranges`, version 3, at `<setup>/calibration/<device>/joint_ranges.toml`. `[data]`:
 
     joints, ids        joint names and servo IDs, in order
     homing_offset      the servo's Homing_Offset register when calibrated
@@ -23,10 +24,18 @@ Saved as kind `joint_ranges`, version 2, at `<setup>/calibration/<device>/joint_
                        crosses the wrap, which only happens without --write-servos)
     direction          +1 if the motor turns the same way as the joint's positive direction (the URDF's),
                        -1 if opposite
+    sim_center         Present_Position at the sim's zero (the URDF's q = 0)
+    sim_aligned        whether sim_center came from the joint's CAD end stops; if not, sim_center = center
     ticks_per_rev      4096
 
-center, min and max are in motor ticks. Joint angle (rad) = direction * wrap(position - center) * 2π /
-ticks_per_rev, with wrap into [-ticks/2, ticks/2). Version 1 had no `direction`.
+All positions are motor ticks. Joint angle (rad), matching the sim = direction * wrap(position - sim_center)
+* 2π / ticks_per_rev, with wrap into [-ticks/2, ticks/2).
+
+sim_center assumes the real range's midpoint is the CAD range's midpoint: with the CAD end stops at
+`lower`..`upper` deg in sim coordinates (`--sim-stops`, the robot's cad_stops.toml), the real midpoint
+`center` is at sim angle b = (lower + upper) / 2, so sim_center = center - direction * b (in ticks). This
+corrects where the URDF's zero sits in the joint's range; it can't see CAD-vs-reality errors that move
+one end stop and not the other. Version 1 had no `direction`, version 2 no `sim_center`.
 """
 
 from __future__ import annotations
@@ -37,16 +46,21 @@ import shutil
 import sys
 import threading
 import time
+import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import feetech
-from .calibration import Calibration
+from .calibration import Calibration, CalibrationError
 from .feetech import TICKS_PER_REV, FeetechBus
 from .setup import Setup
 
-KIND, VERSION = "joint_ranges", 2
+# The stock SO-101's CAD end stops, in sim joint coordinates (degrees). Read as a file: hardware doesn't
+# depend on elbows_sim.
+SO101_SIM_STOPS = Path(__file__).parents[3] / "elbows_sim/src/elbows_sim/robots/so101/cad_stops.toml"
+
+KIND, VERSION = "joint_ranges", 3
 DRIVER = "feetech"  # the `driver` of the setup.toml table this calibrates
 HALF = TICKS_PER_REV // 2
 SO101_MOTORS = {
@@ -184,6 +198,45 @@ def record(
     }
 
 
+def load_sim_stops(path: Path) -> dict[str, tuple[float, float]]:
+    """Joint -> (lower, upper) CAD end stops in sim degrees, from a cad_stops.toml."""
+    with path.open("rb") as f:
+        tables = tomllib.load(f)
+    return {
+        j: (t["lower"], t["upper"]) for j, t in tables.items() if isinstance(t, dict) and {"lower", "upper"} <= set(t)
+    }
+
+
+def align(data: dict, stops: dict[str, tuple[float, float]]) -> dict:
+    """`data` with sim_center and sim_aligned set from the CAD end stops (see the module docstring)."""
+    sim_center, aligned = [], []
+    for n, c, s in zip(data["joints"], data["center"], data["direction"], strict=True):
+        if n in stops:
+            mid_deg = sum(stops[n]) / 2
+            sim_center.append(c - s * round(mid_deg * TICKS_PER_REV / 360))
+        else:
+            sim_center.append(c)
+        aligned.append(n in stops)
+    return {**data, "sim_center": sim_center, "sim_aligned": aligned}
+
+
+def alignment_table(data: dict, stops: dict[str, tuple[float, float]]) -> str:
+    """Each joint's real range in sim coordinates next to its CAD range."""
+    rows = [f"{'joint':<15}{'real range':>17}{'CAD range':>17}{'width diff':>12}{'sim at mid':>12}   (deg)"]
+    for n, c, sc, a, b, s in zip(
+        data["joints"], data["center"], data["sim_center"], data["min"], data["max"], data["direction"], strict=True
+    ):
+        lo, hi = sorted((s * deg(a - sc), s * deg(b - sc)))
+        real = f"{lo:+.1f} .. {hi:+.1f}"
+        if n in stops:
+            cl, cu = stops[n]
+            cad = f"{cl:+.1f} .. {cu:+.1f}"
+            rows.append(f"{n:<15}{real:>17}{cad:>17}{(hi - lo) - (cu - cl):>+12.1f}{s * deg(c - sc):>+12.1f}")
+        else:
+            rows.append(f"{n:<15}{real:>17}   no CAD stops: sim zero = range midpoint")
+    return "\n".join(rows)
+
+
 def range_table(data: dict) -> str:
     rows = [
         f"{'':15}{'deg, from midpoint':>24}  {'ticks':>12}",
@@ -273,7 +326,7 @@ def check(arm: Arm, cal: Calibration) -> None:
 
     def status() -> str:
         cells = []
-        rows = zip(d["joints"], arm.positions(), d["center"], d["min"], d["max"], d["direction"], strict=True)
+        rows = zip(d["joints"], arm.positions(), d["sim_center"], d["min"], d["max"], d["direction"], strict=True)
         for n, r, c, a, b, s in rows:
             angle, lo, hi = s * deg(wrap(r - c)), *sorted((s * deg(a - c), s * deg(b - c)))
             cells.append(f"{_abbrev(n)} {angle:+6.1f}{'!' if not lo - 2 <= angle <= hi + 2 else ' '}")
@@ -312,15 +365,23 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--port", help="serial port (default: found from the device's usb_serial)")
     p.add_argument("--write-servos", action="store_true", help="write homing offsets and position limits")
     p.add_argument("--check", action="store_true", help="show live angles using the saved calibration")
+    p.add_argument("--align", action="store_true", help="recompute the saved calibration's sim_center (no arm needed)")
+    p.add_argument("--sim-stops", type=Path, default=SO101_SIM_STOPS, help="CAD end stops (default: stock SO-101's)")
     args = p.parse_args(argv)
+    stops = load_sim_stops(args.sim_stops) if args.sim_stops.is_file() else {}
+    if not stops:
+        print(f"warning: no CAD end stops in {args.sim_stops}; sim_center = center for every joint")
 
     setup = Setup.load(args.setup)
     device = setup.device(args.device)
     if device.get("driver") != DRIVER:
         raise SystemExit(f"[{args.device}] has driver = {device.get('driver')!r}; this calibrates {DRIVER!r} servos")
     motors = device.get("motors", SO101_MOTORS)  # optional `motors = { name = id, … }` in setup.toml
-    port = args.port or find_port(device["usb_serial"])
     path = setup.calibration_path(args.device, KIND)
+    if args.align:
+        _realign(path, stops, args.sim_stops)
+        return
+    port = args.port or find_port(device["usb_serial"])
 
     arm = Arm(FeetechBus.open(port), dict(motors))
     try:
@@ -329,20 +390,43 @@ def main(argv: list[str] | None = None) -> None:
             check(arm, Calibration.load(path, KIND, VERSION))
             return
         print(f"{len(motors)} servos on {port}; torque off, so support the arm.")
-        data = record(arm, args.write_servos, _sweep_live(arm), _direction_live(arm))
+        data = align(record(arm, args.write_servos, _sweep_live(arm), _direction_live(arm)), stops)
     finally:
         arm.bus.close()
 
     print(range_table(data))
+    print(alignment_table(data, stops))
     for warning in summarize(data):
         print("warning:", warning)
     if input(f"Save to {path}? [Y/n] ").strip().lower() not in ("", "y", "yes"):
         print("Not saved." + (" Servo EEPROM was already written." if args.write_servos else ""))
         return
     method = "hand sweep" + (", servo homing and limits written" if args.write_servos else "")
+    method += f"; sim_center from {_short(args.sim_stops)}" if stops else ""
     span = [math.radians(deg(b - a)) for a, b in zip(data["min"], data["max"], strict=True)]
     quality = {"min_range_rad": round(min(span), 4)}
     Calibration(KIND, VERSION, args.device, data, serial=device.get("usb_serial"), method=method, quality=quality).save(
         path
     )
+    print(f"Saved {path}")
+
+
+def _short(path: Path) -> str:
+    try:
+        return str(path.resolve().relative_to(Path.cwd()))
+    except ValueError:
+        return str(path)
+
+
+def _realign(path: Path, stops: dict[str, tuple[float, float]], stops_path: Path) -> None:
+    """Recompute sim_center in a saved calibration (version 2 or 3) from `stops`, and save it as version 3."""
+    try:
+        cal = Calibration.load(path, KIND, VERSION)
+    except CalibrationError:
+        cal = Calibration.load(path, KIND, 2)
+    cal.data = align(cal.data, stops)
+    print(alignment_table(cal.data, stops))
+    cal.version = VERSION
+    cal.method = cal.method.split("; sim_center")[0] + (f"; sim_center from {_short(stops_path)}" if stops else "")
+    cal.save(path)
     print(f"Saved {path}")
