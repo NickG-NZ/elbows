@@ -13,6 +13,9 @@ pins down the angle.
     uv run --with trimesh --with scipy python elbows_sim/scripts/hard_stop_sweep.py --joint wrist_roll
     uv run --with trimesh --with scipy python elbows_sim/scripts/hard_stop_sweep.py --urdf ~/so101_6dof.urdf --joint elbow_rotate
 
+`--parent-only` checks the moving parts against the joint's parent link only. Use it when some other part
+collides first in every pose (the SO-101's folded forearm hits the shoulder before the upper arm).
+
 Meshes must be watertight. Record results in the robot's cad_stops.toml, and in hard_stops.toml only if
 the sim should enforce them (see robots/so101/).
 """
@@ -36,7 +39,7 @@ warnings.filterwarnings("ignore", category=RuntimeWarning)  # spurious matmul wa
 
 
 class Sweep:
-    def __init__(self, urdf: str | None, joint: str, pose: str | None):
+    def __init__(self, urdf: str | None, joint: str, pose: str | None, parent_only: bool = False):
         robot = so101_robot(urdf, hard_stops=None, self_collision=False)
         names = [j.name for j in urdf_joints(robot.urdf)]
         sim = MujocoSim(SceneSpec("sweep", {"mjcf": ARM_TABLETOP}, tuple(names), robot=robot), num_envs=1)
@@ -64,8 +67,11 @@ class Sweep:
             self.moving[g] = m.geom_bodyid[g] in moving_bodies
             if not tm.is_watertight:
                 print(f"warning: {self.label(g)} is not watertight; its overlap may be wrong")
+        parent = m.body_parentid[m.jnt_bodyid[jid]]
         self.pairs = [
-            (i, j) for i, j in itertools.permutations(self.meshes, 2) if self.moving[i] and not self.moving[j]
+            (i, j)
+            for i, j in itertools.permutations(self.meshes, 2)
+            if self.moving[i] and not self.moving[j] and (not parent_only or m.geom_bodyid[j] == parent)
         ]
         self._vox: dict[tuple[int, float], trimesh.voxel.VoxelGrid] = {}
 
@@ -108,9 +114,14 @@ def main() -> None:
     p.add_argument("--step", type=float, default=2.0, help="coarse sweep step, deg")
     p.add_argument("--window", type=float, default=45.0, help="+-deg around 0 assumed collision-free")
     p.add_argument("--threshold", type=float, default=3.0, help="overlap above reference that counts as contact, mm^3")
+    p.add_argument(
+        "--parent-only",
+        action="store_true",
+        help="only contacts with the joint's parent link: the joint's own stop, when another part collides first",
+    )
     a = p.parse_args()
 
-    s = Sweep(a.urdf, a.joint, a.pose)
+    s = Sweep(a.urdf, a.joint, a.pose, a.parent_only)
     print(
         f"{a.joint}: {sum(s.moving.values())} moving meshes, {len(s.pairs)} pairs; URDF limits {s.limits.round(1)} deg"
     )

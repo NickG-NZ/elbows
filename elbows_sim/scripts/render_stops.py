@@ -6,8 +6,8 @@ the whole arm, and a close-up looking along the joint's axis at the joint. Parts
 are orange, the rest grey. Other joints sit at the joint's `pose` (degrees, tree order) if its table has one,
 else at 0, as in the sweep.
 
-    uv run --with matplotlib python elbows_sim/scripts/render_stops.py --out /tmp/stops
-    uv run --with matplotlib python elbows_sim/scripts/render_stops.py --out /tmp/stops --joint elbow_flex
+    uv run --with matplotlib python elbows_sim/scripts/render_stops.py                      # all, into so101/cad_stops/
+    uv run --with matplotlib python elbows_sim/scripts/render_stops.py --joint elbow_flex
 """
 
 from __future__ import annotations
@@ -91,7 +91,7 @@ def render_joint(m, d, renderer, names, joint, stops, pose, out: Path) -> Path:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--out", required=True, type=Path, help="directory for the images")
+    p.add_argument("--out", type=Path, default=HERE / "cad_stops", help="image directory (default: next to the stops)")
     p.add_argument("--stops", type=Path, default=HERE / "cad_stops.toml")
     p.add_argument("--urdf", default=None, help="default: stock SO-101")
     p.add_argument("--joint", action="append", help="only these joints (repeatable); default: all in --stops")

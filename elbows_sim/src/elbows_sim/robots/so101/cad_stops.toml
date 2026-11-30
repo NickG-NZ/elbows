@@ -2,6 +2,7 @@
 # `elbows_sim/scripts/hard_stop_sweep.py`: where moving and fixed meshes first collide. A record of the CAD,
 # not applied by the sim (hard_stops.toml is what the sim enforces). `calibrate-joints --align` uses these to put
 # each real joint's zero where the sim's is. Each `source` compares the CAD with the real arm's measured range.
+# cad_stops/<joint>_stops.png shows each joint at its stops (elbows_sim/scripts/render_stops.py), to check by eye.
 
 [wrist_roll]
 lower = -163.4
@@ -38,8 +39,9 @@ closed) and +113.1 deg (open). Real arm: 131.0 deg (CAD 124.5), the extra mostly
 
 [elbow_flex]
 lower = -96.9
-source = """CAD sweep (2026-11-30, 0.6 mm voxels): the forearm (under_arm) hits the upper arm's STS3215 at -96.9 deg,
-the same in every pose tried. No upper stop of its own: folding the forearm, another part collides first,
-depending on the pose (other joints at 0: gripper on base at +85.1; shoulder_lift -60 or wrist_flex -90: wrist
-motor holder on the shoulder servo at +89.4 / +89.9; wrist_flex +90: +45.1; shoulder_lift +60: +64.1). The
-real arm reached about +98. So alignment uses the lower stop alone."""
+upper = 90.4
+source = """CAD sweep (2026-11-30, 0.6 mm voxels, --parent-only): the forearm hits the upper arm, its parent: under_arm on
+the upper arm's STS3215 at -96.9 deg, and the wrist motor holder on upper_arm at +90.4 deg (folded). Without
+--parent-only, folding hits other parts first, depending on the pose: other joints at 0, gripper on base at
++85.1; shoulder_lift -60 or wrist_flex -90, wrist holder on the shoulder servo at +89.4 / +89.9. The lower stop
+is the same in every pose. Real arm: 195.0 deg (CAD 187.3)."""
