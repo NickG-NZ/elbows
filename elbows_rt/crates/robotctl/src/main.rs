@@ -10,7 +10,7 @@
 //! decides whether to apply them, and its answer is printed. Exits non-zero if refused or unreachable.
 //!
 //! e.g. for LeRobot bring-up:
-//! `lerobot-calibrate … --robot.port=$(robotctl devices port --setup hardware/setups/so101 arm)`
+//! `lerobot-calibrate … --robot.port=$(robotctl devices port --setup hardware/setups/so101 motor_bus)`
 
 use std::process::ExitCode;
 

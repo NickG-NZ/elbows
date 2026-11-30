@@ -17,7 +17,7 @@ SO101 bring-up, following the [LeRobot SO-101 guide](https://huggingface.co/docs
 We have a follower arm only (no leader, so no teleoperation).
 
 ```bash
-PORT=$(robotctl devices port --setup hardware/setups/so101 arm)           # see Serial ports
+PORT=$(robotctl devices port --setup hardware/setups/so101 motor_bus)           # see Serial ports
 uv run lerobot-setup-motors --robot.type=so101_follower --robot.port=$PORT   # once, assigns motor IDs
 uv run lerobot-calibrate --robot.type=so101_follower --robot.port=$PORT --robot.id=follower
 ```
@@ -25,7 +25,8 @@ uv run lerobot-calibrate --robot.type=so101_follower --robot.port=$PORT --robot.
 ### Serial ports
 
 Each robot setup (a physical rig) has its own directory, `hardware/setups/<setup>/`, whose
-`setup.toml` lists its devices and what their drivers need. Setups are local, not committed; pass one
+`setup.toml` lists its devices, each with a `driver` (what kind of device it is) and whatever that
+driver needs. Setups are local, not committed; pass one
 with `--setup` to point the same code at a different robot. Serial devices are found by USB serial number, which is
 the same on every OS, USB socket and replug (the port path is not: `/dev/cu.usbmodem…` on macOS,
 `/dev/ttyACM0`/`ACM1` in plug order on Linux).
@@ -34,7 +35,7 @@ the same on every OS, USB socket and replug (the port path is not: `/dev/cu.usbm
 cargo install --path elbows_rt/crates/robotctl                    # once: puts robotctl on your PATH
 cp -r hardware/setups/example hardware/setups/so101
 robotctl devices list                                             # connected ports and USB serials
-robotctl devices port --setup hardware/setups/so101 arm           # current port of a device
+robotctl devices port --setup hardware/setups/so101 motor_bus           # current port of a device
 ```
 
 On Linux, add yourself to the `dialout` group to open serial ports without sudo

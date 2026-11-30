@@ -4,7 +4,7 @@ import pytest
 from hardware.feetech import FeetechBus, FeetechError
 from hardware.joint_ranges import Arm, RangeTracker, average_position, record, summarize, wrap
 
-from hardware import feetech
+from hardware import feetech, joint_ranges
 
 
 class FakeServos:
@@ -126,3 +126,9 @@ def test_summarize_flags_unmoved_and_off_centre_joints():
     data = {"joints": ["a", "b"], "center": [2048, 2048], "min": [2040, 2048], "max": [2050, 3048]}
     warnings = summarize(data)
     assert "a: range only" in warnings[0] and "b: zero pose" in warnings[1]
+
+
+def test_refuses_a_device_that_is_not_a_feetech_bus(tmp_path):
+    (tmp_path / "setup.toml").write_text('[motor_bus]\ndriver = "can"\ninterface = "can0"\n')
+    with pytest.raises(SystemExit, match="feetech"):
+        joint_ranges.main(["--setup", str(tmp_path)])

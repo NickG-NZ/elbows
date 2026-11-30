@@ -13,7 +13,7 @@
 //! [calibration]
 //! kind = "joint_ranges"
 //! version = 1
-//! device = "arm"
+//! device = "motor_bus"
 //! serial = "5C93150591"           # optional
 //! created = 2026-11-25T10:00:00Z
 //! method = "manual range sweep"   # optional
@@ -134,7 +134,7 @@ mod tests {
     #[test]
     fn reads_the_shared_example() {
         let cal = Calibration::load(EXAMPLE, "example", 1).unwrap();
-        assert_eq!(cal.header.device, "arm");
+        assert_eq!(cal.header.device, "motor_bus");
         assert_eq!(cal.header.serial.as_deref(), Some("5C93150591"));
         assert_eq!(cal.header.quality["residual_rms"].as_float(), Some(0.5));
         let data: ExampleData = cal.data_as().unwrap();

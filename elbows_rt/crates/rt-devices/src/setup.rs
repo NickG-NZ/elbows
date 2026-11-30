@@ -9,12 +9,13 @@
 //! hardware/devices/<serial>/<kind>.toml  per-unit characterization, follows the hardware
 //! ```
 //!
-//! `setup.toml` has one table per device on the rig, keyed by a name you choose. Its keys are
-//! whatever that device's driver needs, e.g. a USB serial number for a servo bus. `[robotd]` is
-//! reserved for robotd's own settings.
+//! `setup.toml` has one table per device on the rig, keyed by a name you choose. `driver` says what
+//! kind of device it is (`feetech` servos on a USB serial bus, a CAN bus of BLDC drives, an IMU, …);
+//! the other keys are whatever that driver needs. `[robotd]` is reserved for robotd's own settings.
 //!
 //! ```toml
-//! [arm]
+//! [motor_bus]
+//! driver = "feetech"
 //! usb_serial = "5C93150591"
 //! ```
 
@@ -145,13 +146,13 @@ mod tests {
 
     #[test]
     fn loads_by_directory_or_file_and_derives_calibration_paths() {
-        let dir = write("desk", "[arm]\nusb_serial = \"A\"\n");
+        let dir = write("desk", "[motor_bus]\nusb_serial = \"A\"\n");
         let by_dir = Setup::load(&dir).unwrap();
         let by_file = Setup::load(dir.join(SETUP_FILE)).unwrap();
         assert_eq!(by_dir.dir(), by_file.dir());
         assert_eq!(
-            by_dir.calibration_path("arm", "joint_ranges"),
-            dir.join("calibration/arm/joint_ranges.toml")
+            by_dir.calibration_path("motor_bus", "joint_ranges"),
+            dir.join("calibration/motor_bus/joint_ranges.toml")
         );
         let hardware = dir.parent().unwrap().parent().unwrap();
         assert_eq!(
@@ -162,14 +163,14 @@ mod tests {
 
     #[test]
     fn each_setup_is_its_own_file() {
-        let a = Setup::load(write("desk", "[arm]\nusb_serial = \"A\"\n")).unwrap();
+        let a = Setup::load(write("desk", "[motor_bus]\nusb_serial = \"A\"\n")).unwrap();
         let b = Setup::load(write(
             "lab",
-            "[arm]\nusb_serial = \"B\"\n[imu]\nbus = 1\naddress = 0x68\n",
+            "[motor_bus]\nusb_serial = \"B\"\n[imu]\nbus = 1\naddress = 0x68\n",
         ))
         .unwrap();
-        assert_eq!(a.device_str("arm", "usb_serial").unwrap(), "A");
-        assert_eq!(b.device_str("arm", "usb_serial").unwrap(), "B");
+        assert_eq!(a.device_str("motor_bus", "usb_serial").unwrap(), "A");
+        assert_eq!(b.device_str("motor_bus", "usb_serial").unwrap(), "B");
         assert_eq!(b.device("imu").unwrap()["address"].as_integer(), Some(0x68));
         assert!(matches!(a.device("imu"), Err(SetupError::NoDevice { .. })));
         assert!(matches!(
@@ -189,7 +190,7 @@ mod tests {
             Err(SetupError::Invalid { .. })
         ));
         assert!(matches!(
-            Setup::load(write("broken", "[arm\n")),
+            Setup::load(write("broken", "[motor_bus\n")),
             Err(SetupError::Invalid { .. })
         ));
     }

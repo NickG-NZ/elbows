@@ -13,7 +13,7 @@ states the kind and the `[data]` layout version it understands; anything else is
     [calibration]
     kind = "joint_ranges"
     version = 1
-    device = "arm"
+    device = "motor_bus"
     serial = "5C93150591"           # optional
     created = 2026-11-25T10:00:00Z
     method = "manual range sweep"   # optional

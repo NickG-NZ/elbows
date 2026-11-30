@@ -200,7 +200,7 @@ mod tests {
     fn reads_robotd_table_and_ignores_device_tables() {
         let cfg = load(
             "ok",
-            "[arm]\nusb_serial = \"X\"\n[robotd]\njoints = [\"a\", \"b\"]\nrate_hz = 500\n\
+            "[motor_bus]\nusb_serial = \"X\"\n[robotd]\njoints = [\"a\", \"b\"]\nrate_hz = 500\n\
              [robotd.rt]\ncpu = 2\n[robotd.plan]\nq_min = [-1.0, -2.0]\n",
         )
         .unwrap();
@@ -214,7 +214,11 @@ mod tests {
 
     #[test]
     fn describes_the_robot_or_refuses() {
-        assert!(load("none", "[arm]\n").unwrap_err().contains("joints"));
+        assert!(
+            load("none", "[motor_bus]\n")
+                .unwrap_err()
+                .contains("joints")
+        );
         assert!(
             load("dup", "[robotd]\njoints = [\"a\", \"a\"]\n")
                 .unwrap_err()

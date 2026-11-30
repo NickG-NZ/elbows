@@ -41,6 +41,7 @@ from .feetech import TICKS_PER_REV, FeetechBus
 from .setup import Setup
 
 KIND, VERSION = "joint_ranges", 1
+DRIVER = "feetech"  # the `driver` of the setup.toml table this calibrates
 HALF = TICKS_PER_REV // 2
 SO101_MOTORS = {
     "shoulder_pan": 1,
@@ -215,7 +216,7 @@ def find_port(usb_serial: str) -> str:
 
     ports = [p.device for p in list_ports.comports() if p.serial_number == usb_serial]
     if not ports:
-        raise SystemExit(f"no serial port with USB serial {usb_serial}; is the arm's board plugged in?")
+        raise SystemExit(f"no serial port with USB serial {usb_serial}; is the bus's board plugged in?")
     # macOS lists both /dev/tty.* and /dev/cu.*; cu doesn't wait for carrier detect.
     return min(ports, key=lambda p: "/cu." not in p)
 
@@ -234,7 +235,7 @@ def summarize(data: dict) -> list[str]:
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--setup", required=True, type=Path, help="setup directory, e.g. hardware/setups/so101")
-    p.add_argument("--device", default="arm", help="device table in setup.toml (default: arm)")
+    p.add_argument("--device", default="motor_bus", help="Feetech bus's table in setup.toml (default: motor_bus)")
     p.add_argument("--port", help="serial port (default: found from the device's usb_serial)")
     p.add_argument("--write-servos", action="store_true", help="write homing offsets and position limits")
     p.add_argument("--check", action="store_true", help="show live angles using the saved calibration")
@@ -242,6 +243,8 @@ def main(argv: list[str] | None = None) -> None:
 
     setup = Setup.load(args.setup)
     device = setup.device(args.device)
+    if device.get("driver") != DRIVER:
+        raise SystemExit(f"[{args.device}] has driver = {device.get('driver')!r}; this calibrates {DRIVER!r} servos")
     motors = device.get("motors", SO101_MOTORS)  # optional `motors = { name = id, … }` in setup.toml
     port = args.port or find_port(device["usb_serial"])
     path = setup.calibration_path(args.device, KIND)
