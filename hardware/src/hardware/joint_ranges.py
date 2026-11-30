@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import shutil
 import sys
 import threading
 import time
@@ -191,17 +192,25 @@ def range_table(names: list[str], center: list[int], pos: list[int], lo: list[in
 
 
 def _until_enter(prompt: str, tick: Callable[[], str], hz: float = 30.0) -> None:
-    """Redraw `tick()` in place until the user presses Enter."""
+    """Call `tick()` at `hz` until the user presses Enter. In a terminal its text is redrawn in place
+    (rows cut to the window width, so none wrap); otherwise it is printed once a second."""
     done = threading.Event()
     threading.Thread(target=lambda: (sys.stdin.readline(), done.set()), daemon=True).start()
     print(prompt)
-    lines = 0
+    tty = sys.stdout.isatty()
+    lines, last_print = 0, 0.0
     while not done.is_set():
         text = tick()
-        sys.stdout.write(f"\x1b[{lines}F\x1b[J" if lines else "")
-        sys.stdout.write(text + "\n")
-        sys.stdout.flush()
-        lines = text.count("\n") + 1
+        if tty:
+            width = shutil.get_terminal_size().columns - 1
+            rows = [row[:width] for row in text.split("\n")]
+            up = f"\x1b[{lines}A\r\x1b[J" if lines else ""  # cursor up, column 0, clear to end
+            sys.stdout.write(up + "\n".join(rows) + "\n")
+            sys.stdout.flush()
+            lines = len(rows)
+        elif time.monotonic() - last_print >= 1.0:
+            print(text, flush=True)
+            last_print = time.monotonic()
         time.sleep(1 / hz)
 
 
