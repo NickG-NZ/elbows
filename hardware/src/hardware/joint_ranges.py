@@ -191,36 +191,48 @@ def range_table(names: list[str], center: list[int], pos: list[int], lo: list[in
     return "\n".join(rows)
 
 
-def _until_enter(prompt: str, tick: Callable[[], str], hz: float = 30.0) -> None:
-    """Call `tick()` at `hz` until the user presses Enter. In a terminal its text is redrawn in place
-    (rows cut to the window width, so none wrap); otherwise it is printed once a second."""
+def _abbrev(name: str) -> str:
+    """shoulder_pan -> sp, gripper -> g: short enough that all joints fit on one status line."""
+    return "".join(part[0] for part in name.split("_"))
+
+
+def _legend(names: list[str]) -> str:
+    return ", ".join(f"{_abbrev(n)} = {n}" for n in names)
+
+
+def _until_enter(prompt: str, status: Callable[[], str], hz: float = 30.0) -> None:
+    """Call `status()` at `hz` until the user presses Enter, showing its one line in place (cut to the
+    window width so it never wraps, so the prompt above stays on screen). Without a terminal, shows nothing."""
     done = threading.Event()
     threading.Thread(target=lambda: (sys.stdin.readline(), done.set()), daemon=True).start()
-    print(prompt)
+    print(prompt, flush=True)
     tty = sys.stdout.isatty()
-    lines, last_print = 0, 0.0
     while not done.is_set():
-        text = tick()
+        line = status()
         if tty:
             width = shutil.get_terminal_size().columns - 1
-            rows = [row[:width] for row in text.split("\n")]
-            up = f"\x1b[{lines}A\r\x1b[J" if lines else ""  # cursor up, column 0, clear to end
-            sys.stdout.write(up + "\n".join(rows) + "\n")
+            sys.stdout.write("\r\x1b[K" + line[:width])  # column 0, clear the line
             sys.stdout.flush()
-            lines = len(rows)
-        elif time.monotonic() - last_print >= 1.0:
-            print(text, flush=True)
-            last_print = time.monotonic()
         time.sleep(1 / hz)
+    if tty:
+        # Enter echoed a newline after the status line; drop the status so the next prompt follows cleanly.
+        sys.stdout.write("\x1b[1A\r\x1b[K")
+        sys.stdout.flush()
 
 
 def _sweep_live(arm: Arm) -> Callable[[RangeTracker], None]:
     def sweep(t: RangeTracker) -> None:
-        def tick() -> str:
+        def status() -> str:
             t.update(arm.positions())
-            return range_table(arm.names, t.center, t.pos, t.lo, t.hi)
+            spans = "  ".join(f"{_abbrev(n)} {deg(b - a):3.0f}" for n, a, b in zip(arm.names, t.lo, t.hi, strict=True))
+            return f"range so far (deg): {spans}"
 
-        _until_enter("Move every joint slowly through its full range, end stop to end stop. Enter when done.", tick)
+        _until_enter(
+            "Move every joint slowly through its full range, firmly to both end stops. Enter when done.\n"
+            f"({_legend(arm.names)})",
+            status,
+        )
+        print(range_table(arm.names, t.center, t.pos, t.lo, t.hi))
 
     return sweep
 
@@ -232,13 +244,15 @@ def _direction_live(arm: Arm) -> Callable[[int], int]:
         while True:
             t = RangeTracker(arm.positions())
 
-            def tick(t: RangeTracker = t) -> str:
+            def status(t: RangeTracker = t) -> str:
                 t.update(arm.positions())
                 return f"  {name}: motor moved {deg(t.pos[i] - t.center[i]):+.1f} deg"
 
-            _until_enter(f"From near the zero pose, move {name} {hint}, by 20 deg or so. Enter when done.", tick)
+            _until_enter(f"From near the zero pose, move {name} {hint}, by 20 deg or so. Enter when done.", status)
             moved = t.pos[i] - t.center[i]
             if abs(deg(moved)) >= MIN_DIRECTION_MOVE_DEG:
+                way = "same as the joint" if moved > 0 else "opposite to the joint (inverted)"
+                print(f"  {name}: motor moved {deg(moved):+.1f} deg: {way}")
                 return moved
             print(f"  only {deg(moved):+.1f} deg; move it further.")
 
@@ -254,20 +268,20 @@ def check(arm: Arm, cal: Calibration, inverted: list[str]) -> None:
     if d["joints"] != arm.names:
         raise SystemExit(f"calibration is for joints {d['joints']}, arm has {arm.names}")
     arm.torque_off()
-    tracker = RangeTracker(d["center"])
 
-    def tick() -> str:
-        raw = arm.positions()
-        tracker.update(raw)
-        rows = [f"{'joint':<15}{'angle':>9}{'min':>9}{'max':>9}   (deg, joint direction)"]
-        for n, r, c, a, b in zip(d["joints"], raw, d["center"], d["min"], d["max"], strict=True):
+    def status() -> str:
+        cells = []
+        for n, r, c, a, b in zip(d["joints"], arm.positions(), d["center"], d["min"], d["max"], strict=True):
             s = -1 if n in inverted else 1
             angle, lo, hi = s * deg(wrap(r - c)), *sorted((s * deg(a - c), s * deg(b - c)))
-            flag = "  <- outside calibrated range" if not lo - 2 <= angle <= hi + 2 else ""
-            rows.append(f"{n:<15}{angle:>9.1f}{lo:>9.1f}{hi:>9.1f}{flag}")
-        return "\n".join(rows)
+            cells.append(f"{_abbrev(n)} {angle:+6.1f}{'!' if not lo - 2 <= angle <= hi + 2 else ' '}")
+        return " ".join(cells)
 
-    _until_enter(f"Live joint angles from {cal.created:%Y-%m-%d %H:%M} calibration. Enter to stop.", tick)
+    _until_enter(
+        f"Live joint angles (deg, joint direction) from the {cal.created:%Y-%m-%d %H:%M} calibration; "
+        f"! = outside its calibrated range. Enter to stop.\n({_legend(d['joints'])})",
+        status,
+    )
 
 
 def find_port(usb_serial: str) -> str:
