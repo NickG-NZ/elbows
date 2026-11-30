@@ -25,7 +25,7 @@ cargo build --release
 ```
 
 Nothing in the code is specific to a robot: its setup file describes it. `[robotd] joints = [...]`
-names its joints (up to 32), and every message carries that many; the example setup is an SO-101.
+names its joints (up to 64), and every message carries that many; the example setup is an SO-101.
 
 Stop `plan-demo` and `robotd` holds the last target. With no devices yet, `robotd` treats measured =
 commanded. RT scheduling settings go in the `[robotd]` table of the setup file; see `robotd/src/config.rs`.
