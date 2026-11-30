@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender};
 
-use rt_core::msgs::{ArmState, Mode, Plan, Status};
+use rt_core::msgs::{JointState, Mode, Plan, Status};
 use rt_core::stats::CycleStats;
 use rt_core::time::monotonic_ns;
 use rt_core::topics::{PLAN, STATE, STATUS};
@@ -48,7 +48,7 @@ pub struct RtLoop {
     devices: Vec<Box<dyn CyclicDevice>>,
     controller: Controller,
     plans: Subscriber<Plan>,
-    state: Publisher<ArmState>,
+    state: Publisher<JointState>,
     status: Publisher<Status>,
     link: SupervisorLink,
     max_consecutive_overruns: u32,
@@ -137,12 +137,14 @@ impl RtLoop {
             }
 
             // 6. Publish.
-            let state = ArmState {
+            let state = JointState {
                 stamp_ns: now,
                 cycle: tick.index,
                 plan_seq: self.controller.plan_seq(),
                 mode: self.controller.mode() as u32,
                 plans_rejected: self.controller.rejected(),
+                n_joints: self.controller.n_joints() as u32,
+                _reserved: 0,
                 q_cmd,
                 q_meas,
             };

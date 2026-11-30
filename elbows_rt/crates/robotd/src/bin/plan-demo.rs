@@ -17,7 +17,7 @@ use std::f64::consts::TAU;
 use std::time::{Duration, Instant};
 
 use bytemuck::Zeroable;
-use rt_core::msgs::{ArmState, DOF, Mode, N_MAX, Plan};
+use rt_core::msgs::{JointState, MAX_JOINTS, MAX_WAYPOINTS, Mode, Plan};
 use rt_core::topics::{PLAN, STATE};
 use rt_node::{Link, Node};
 
@@ -73,7 +73,7 @@ fn main() -> Result<(), String> {
 
     let mut start_ns: Option<u64> = None;
     let mut seq = 0;
-    let mut last: Option<(ArmState, Instant)> = None;
+    let mut last: Option<(JointState, Instant)> = None;
     let mut last_print = Instant::now() - Duration::from_secs(2);
     loop {
         std::thread::sleep(Duration::from_secs_f64(1.0 / PLAN_HZ));
@@ -92,9 +92,17 @@ fn main() -> Result<(), String> {
         seq += 1;
         (plan.seq, plan.t0_ns, plan.obs_stamp_ns, plan.dt_ns, plan.n) =
             (seq, t0_ns, state.stamp_ns, DT_NS as u32, WAYPOINTS as u32);
-        for (k, q) in plan.q.iter_mut().take(WAYPOINTS.min(N_MAX)).enumerate() {
+        // Whatever robot it is: command as many joints as it reports.
+        let n_joints = (state.n_joints as usize).min(MAX_JOINTS);
+        plan.n_joints = n_joints as u32;
+        for (k, q) in plan
+            .q
+            .iter_mut()
+            .take(WAYPOINTS.min(MAX_WAYPOINTS))
+            .enumerate()
+        {
             let t = (t0_ns - start + k as u64 * DT_NS) as f64 / 1e9;
-            for (j, qj) in q.iter_mut().take(DOF - 1).enumerate() {
+            for (j, qj) in q.iter_mut().take(n_joints).enumerate() {
                 *qj = (scale * (TAU * SINE_HZ * t + j as f64).sin()) as f32;
             }
         }

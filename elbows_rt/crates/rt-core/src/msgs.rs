@@ -4,6 +4,11 @@
 //! every message's `#[type_name]` carries a layout version (`elbows.Plan/1`). Change a message's
 //! fields and the `wire_layouts` test fails until the version is bumped.
 //! See `docs/realtime-control.md` for the plan's semantics.
+//!
+//! Nothing here is specific to a robot. Messages are fixed-size (they are the bytes in shared memory
+//! and on the wire), so joint arrays have a fixed capacity, [`MAX_JOINTS`], and each message says
+//! how many slots its robot uses (`n_joints`); the rest are zero. The robot itself (its joints, in
+//! order, and their limits) is described in its setup file, not here.
 
 use bytemuck::{Pod, Zeroable};
 use iceoryx2_bb_derive_macros::ZeroCopySend;
@@ -11,18 +16,20 @@ use iceoryx2_bb_elementary_traits::zero_copy_send::ZeroCopySend;
 
 use crate::stats::CycleStats;
 
-/// Joints per arm: SO-101 has 5 plus the gripper.
-pub const DOF: usize = 6;
+/// Joint slots in every message: covers arms, bimanual rigs and mobile manipulators. A robot uses
+/// the first `n_joints`.
+pub const MAX_JOINTS: usize = 32;
 /// Waypoints per plan.
-pub const N_MAX: usize = 64;
+pub const MAX_WAYPOINTS: usize = 64;
 
-pub type Joints = [f32; DOF];
+/// One value per joint slot (position, velocity, …), in the robot's joint order.
+pub type Joints = [f32; MAX_JOINTS];
 
-/// A timed action chunk: waypoint `k` applies at `t0_ns + k * dt_ns` on the robot's
+/// A timed action chunk of joint positions: waypoint `k` applies at `t0_ns + k * dt_ns` on the robot's
 /// `CLOCK_MONOTONIC`. Plans are sampled at the current time, never consumed as a queue.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable, ZeroCopySend)]
-#[type_name("elbows.Plan/1")]
+#[type_name("elbows.Plan/2")]
 pub struct Plan {
     /// Set by the policy; increases with each plan.
     pub seq: u64,
@@ -30,13 +37,18 @@ pub struct Plan {
     /// `stamp_ns` of the robot state this plan was computed from.
     pub obs_stamp_ns: u64,
     pub dt_ns: u32,
-    /// Valid waypoints, 1..=N_MAX.
+    /// Valid waypoints, 1..=MAX_WAYPOINTS.
     pub n: u32,
-    pub q: [Joints; N_MAX],
+    /// Joints this plan commands; must match the robot. Slots beyond it must be zero.
+    pub n_joints: u32,
+    pub _reserved: u32,
+    pub q: [Joints; MAX_WAYPOINTS],
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct PlanLimits {
+    /// The robot's joint count: plans must command exactly this many.
+    pub n_joints: usize,
     pub q_min: Joints,
     pub q_max: Joints,
     /// Reject a plan computed from an observation older than this.
@@ -47,8 +59,10 @@ pub struct PlanLimits {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PlanError {
-    #[error("n must be 1..=N_MAX")]
+    #[error("n must be 1..=MAX_WAYPOINTS")]
     Length,
+    #[error("wrong joint count for this robot (or unused joint slots not zero)")]
+    Joints,
     #[error("dt must be positive")]
     Dt,
     #[error("non-finite waypoint")]
@@ -67,7 +81,7 @@ pub enum PlanError {
 
 impl Plan {
     pub fn waypoints(&self) -> &[Joints] {
-        &self.q[..(self.n as usize).min(N_MAX)]
+        &self.q[..(self.n as usize).min(MAX_WAYPOINTS)]
     }
 
     /// Time of the last waypoint.
@@ -82,17 +96,24 @@ impl Plan {
         current: &Joints,
         lim: &PlanLimits,
     ) -> Result<(), PlanError> {
-        if self.n == 0 || self.n as usize > N_MAX {
+        if self.n == 0 || self.n as usize > MAX_WAYPOINTS {
             return Err(PlanError::Length);
+        }
+        let nj = lim.n_joints;
+        if self.n_joints as usize != nj || nj > MAX_JOINTS {
+            return Err(PlanError::Joints);
         }
         if self.dt_ns == 0 {
             return Err(PlanError::Dt);
         }
         for q in self.waypoints() {
-            if q.iter().any(|x| !x.is_finite()) {
+            if q[nj..].iter().any(|&x| x != 0.0) {
+                return Err(PlanError::Joints);
+            }
+            if q[..nj].iter().any(|x| !x.is_finite()) {
                 return Err(PlanError::NonFinite);
             }
-            if (0..DOF).any(|j| q[j] < lim.q_min[j] || q[j] > lim.q_max[j]) {
+            if (0..nj).any(|j| q[j] < lim.q_min[j] || q[j] > lim.q_max[j]) {
                 return Err(PlanError::Limits);
             }
         }
@@ -103,7 +124,7 @@ impl Plan {
             return Err(PlanError::Expired);
         }
         let target = self.sample(now_ns);
-        if (0..DOF).any(|j| (target[j] - current[j]).abs() > lim.max_jump) {
+        if (0..nj).any(|j| (target[j] - current[j]).abs() > lim.max_jump) {
             return Err(PlanError::Jump);
         }
         Ok(())
@@ -129,7 +150,7 @@ impl Plan {
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
-    /// Not commanding the arm (torque off, once there are drivers). The start state; `enable` leaves it.
+    /// Not commanding the robot (torque off, once there are drivers). The start state; `enable` leaves it.
     Disabled = 0,
     /// Holding the last target. Where `enable` and a finished or stale plan end up.
     Hold = 1,
@@ -159,8 +180,8 @@ impl Mode {
 /// Published by the RT thread every cycle.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable, ZeroCopySend)]
-#[type_name("elbows.ArmState/1")]
-pub struct ArmState {
+#[type_name("elbows.JointState/1")]
+pub struct JointState {
     /// `CLOCK_MONOTONIC` time of the cycle this state was measured in. Policies echo it as
     /// `Plan::obs_stamp_ns`.
     pub stamp_ns: u64,
@@ -170,17 +191,22 @@ pub struct ArmState {
     /// A [`Mode`] as u32.
     pub mode: u32,
     pub plans_rejected: u32,
+    /// Joints the robot has; slots beyond are zero.
+    pub n_joints: u32,
+    pub _reserved: u32,
+    /// Commanded positions.
     pub q_cmd: Joints,
+    /// Measured positions.
     pub q_meas: Joints,
 }
 
 /// What the RT thread reports about itself, ~10 Hz.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable, ZeroCopySend)]
-#[type_name("elbows.Status/1")]
+#[type_name("elbows.Status/2")]
 pub struct Status {
     pub stats: CycleStats,
-    pub last: ArmState,
+    pub last: JointState,
 }
 
 // Raw-byte messages assume little-endian peers (x86-64 and ARM64 both are).
@@ -191,11 +217,19 @@ mod tests {
     use super::*;
 
     const MS: u64 = 1_000_000;
+    /// Any robot: 3 joints here.
+    const NJ: usize = 3;
+
+    /// `v` in each of the robot's joints, zero beyond.
+    fn joints(v: f32) -> Joints {
+        std::array::from_fn(|j| if j < NJ { v } else { 0.0 })
+    }
 
     fn limits() -> PlanLimits {
         PlanLimits {
-            q_min: [-3.0; DOF],
-            q_max: [3.0; DOF],
+            n_joints: NJ,
+            q_min: joints(-3.0),
+            q_max: joints(3.0),
             max_obs_age_ns: 500 * MS,
             max_jump: 0.5,
         }
@@ -207,8 +241,9 @@ mod tests {
         p.obs_stamp_ns = t0_ns;
         p.dt_ns = (10 * MS) as u32;
         p.n = 3;
+        p.n_joints = NJ as u32;
         for (k, q) in p.q.iter_mut().take(3).enumerate() {
-            *q = [k as f32 * 0.1; DOF];
+            *q = joints(k as f32 * 0.1);
         }
         p
     }
@@ -219,14 +254,14 @@ mod tests {
         assert_eq!(p.sample(0)[0], 0.0);
         assert!((p.sample(1005 * MS)[0] - 0.05).abs() < 1e-6);
         assert!((p.sample(1015 * MS)[0] - 0.15).abs() < 1e-6);
-        assert_eq!(p.sample(5000 * MS)[0], 0.2);
+        assert_eq!(p.sample(5000 * MS), joints(0.2));
         assert_eq!(p.end_ns(), 1020 * MS);
     }
 
     #[test]
     fn validates() {
         let now = 1000 * MS;
-        let cur = [0.0; DOF];
+        let cur = joints(0.0);
         assert_eq!(ramp(now).validate(now, &cur, &limits()), Ok(()));
         let check = |f: fn(&mut Plan)| {
             let mut p = ramp(now);
@@ -234,12 +269,17 @@ mod tests {
             p.validate(now, &cur, &limits())
         };
         assert_eq!(check(|p| p.n = 0), Err(PlanError::Length));
-        assert_eq!(check(|p| p.n = N_MAX as u32 + 1), Err(PlanError::Length));
+        assert_eq!(
+            check(|p| p.n = MAX_WAYPOINTS as u32 + 1),
+            Err(PlanError::Length)
+        );
+        assert_eq!(check(|p| p.n_joints = 2), Err(PlanError::Joints));
+        assert_eq!(check(|p| p.q[1][NJ] = 0.1), Err(PlanError::Joints));
         assert_eq!(check(|p| p.dt_ns = 0), Err(PlanError::Dt));
         assert_eq!(check(|p| p.q[1][2] = f32::NAN), Err(PlanError::NonFinite));
         assert_eq!(check(|p| p.q[2][0] = 9.0), Err(PlanError::Limits));
         assert_eq!(check(|p| p.obs_stamp_ns = 0), Err(PlanError::Stale));
-        assert_eq!(check(|p| p.q[0] = [0.9; DOF]), Err(PlanError::Jump));
+        assert_eq!(check(|p| p.q[0] = joints(0.9)), Err(PlanError::Jump));
         assert_eq!(
             ramp(now).validate(now + 100 * MS, &cur, &limits()),
             Err(PlanError::Expired)
@@ -255,40 +295,46 @@ mod tests {
         use crate::type_name;
         use std::mem::offset_of;
 
-        assert_eq!(type_name::<Plan>(), "elbows.Plan/1");
+        assert_eq!((MAX_JOINTS, MAX_WAYPOINTS), (32, 64));
+        assert_eq!(type_name::<Plan>(), "elbows.Plan/2");
         assert_eq!(
             (
                 size_of::<Plan>(),
                 offset_of!(Plan, t0_ns),
-                offset_of!(Plan, obs_stamp_ns)
+                offset_of!(Plan, obs_stamp_ns),
+                offset_of!(Plan, dt_ns),
             ),
-            (1568, 8, 16)
+            (8232, 8, 16, 24)
         );
         assert_eq!(
             (
-                offset_of!(Plan, dt_ns),
                 offset_of!(Plan, n),
+                offset_of!(Plan, n_joints),
                 offset_of!(Plan, q)
             ),
-            (24, 28, 32)
+            (28, 32, 40)
         );
 
-        assert_eq!(type_name::<ArmState>(), "elbows.ArmState/1");
+        assert_eq!(type_name::<JointState>(), "elbows.JointState/1");
         assert_eq!(
             (
-                size_of::<ArmState>(),
-                offset_of!(ArmState, mode),
-                offset_of!(ArmState, plans_rejected)
+                size_of::<JointState>(),
+                offset_of!(JointState, mode),
+                offset_of!(JointState, plans_rejected),
+                offset_of!(JointState, n_joints),
             ),
-            (80, 24, 28)
+            (296, 24, 28, 32)
         );
         assert_eq!(
-            (offset_of!(ArmState, q_cmd), offset_of!(ArmState, q_meas)),
-            (32, 56)
+            (
+                offset_of!(JointState, q_cmd),
+                offset_of!(JointState, q_meas)
+            ),
+            (40, 168)
         );
 
-        assert_eq!(type_name::<Status>(), "elbows.Status/1");
-        assert_eq!((size_of::<Status>(), offset_of!(Status, last)), (496, 416));
+        assert_eq!(type_name::<Status>(), "elbows.Status/2");
+        assert_eq!((size_of::<Status>(), offset_of!(Status, last)), (712, 416));
         assert_eq!(type_name::<CycleStats>(), "elbows.CycleStats/1");
         assert_eq!(
             (size_of::<CycleStats>(), offset_of!(CycleStats, exec)),

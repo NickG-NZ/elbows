@@ -180,7 +180,7 @@ impl Node {
 mod tests {
     use super::*;
     use bytemuck::Zeroable;
-    use rt_core::msgs::ArmState;
+    use rt_core::msgs::JointState;
     use rt_core::services::{ENABLE, Reply};
     use rt_core::topics::STATE;
     use std::time::Duration;
@@ -189,10 +189,10 @@ mod tests {
         format!("test_{}_{test}", std::process::id())
     }
 
-    fn state(cycle: u64) -> ArmState {
-        ArmState {
+    fn state(cycle: u64) -> JointState {
+        JointState {
             cycle,
-            ..ArmState::zeroed()
+            ..JointState::zeroed()
         }
     }
 

@@ -5,7 +5,7 @@
 use std::marker::PhantomData;
 
 use crate::Message;
-use crate::msgs::{ArmState, Plan, Status};
+use crate::msgs::{JointState, Plan, Status};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pattern {
@@ -44,7 +44,7 @@ impl<T> Topic<T> {
 /// Action chunks: policy → robotd's RT thread.
 pub const PLAN: Topic<Plan> = Topic::latest("plan");
 /// Robot state every cycle: RT thread → policies, loggers, viewers.
-pub const STATE: Topic<ArmState> = Topic::latest("state");
+pub const STATE: Topic<JointState> = Topic::latest("state");
 /// Cycle timing and mode, ~10 Hz: RT thread → supervisor, `robotctl`.
 pub const STATUS: Topic<Status> = Topic::latest("status");
 

@@ -78,16 +78,16 @@ mod tests {
     use super::*;
     use crate::session::{NetConfig, open};
     use bytemuck::Zeroable;
-    use rt_core::msgs::ArmState;
+    use rt_core::msgs::JointState;
     use rt_core::topics::STATE;
     use std::time::Duration;
 
-    const QUEUE: Topic<ArmState> = Topic::queue("test_queue", 4);
+    const QUEUE: Topic<JointState> = Topic::queue("test_queue", 4);
 
-    fn state(cycle: u64) -> ArmState {
-        ArmState {
+    fn state(cycle: u64) -> JointState {
+        JointState {
             cycle,
-            ..ArmState::zeroed()
+            ..JointState::zeroed()
         }
     }
 
@@ -99,11 +99,11 @@ mod tests {
         let a = open(&NetConfig::server(std::slice::from_ref(&endpoint))).unwrap();
         let b = open(&NetConfig::client(&endpoint)).unwrap();
         let (latest_out, queue_out) = (
-            NetPublisher::<ArmState>::new(&a, "t", &STATE).unwrap(),
-            NetPublisher::<ArmState>::new(&a, "t", &QUEUE).unwrap(),
+            NetPublisher::<JointState>::new(&a, "t", &STATE).unwrap(),
+            NetPublisher::<JointState>::new(&a, "t", &QUEUE).unwrap(),
         );
-        let latest = NetSubscriber::<ArmState>::new(&b, "t", &STATE).unwrap();
-        let queue = NetSubscriber::<ArmState>::new(&b, "t", &QUEUE).unwrap();
+        let latest = NetSubscriber::<JointState>::new(&b, "t", &STATE).unwrap();
+        let queue = NetSubscriber::<JointState>::new(&b, "t", &QUEUE).unwrap();
         let until = |cycle: u64| {
             (0..200).any(|_| {
                 latest_out.publish(&state(cycle)).unwrap();

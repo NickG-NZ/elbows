@@ -9,7 +9,7 @@
 //! Local topics: `<robot>/plan` (policy → RT), `<robot>/state` (RT → anyone, every cycle),
 //! `<robot>/status` (RT → anyone, ~10 Hz). Zenoh keys: see `rt_net::keys`.
 //!
-//! Usage: `robotd --robot so101 [--setup hardware/setups/so101] [--rate-hz 200]`, then
+//! Usage: `robotd --robot so101 --setup hardware/setups/so101 [--rate-hz 200]`, then
 //! `robotctl --robot so101 enable`.
 
 mod bridge;
@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::sync_channel;
 
-use rt_core::msgs::DOF;
+use rt_core::msgs::MAX_JOINTS;
 use rt_core::rt::{RT_STACK_BYTES, setup_current_thread};
 use rt_core::trigger::ClockTrigger;
 use rt_node::{Link, Node};
@@ -38,7 +38,7 @@ use crate::supervisor::{RtLink, Supervisor};
 
 struct Args {
     robot: String,
-    setup: Option<PathBuf>,
+    setup: PathBuf,
     rate_hz: Option<f64>,
 }
 
@@ -56,6 +56,7 @@ fn parse_args() -> Result<Args, String> {
         }
     }
     let robot = robot.ok_or("--robot is required")?;
+    let setup = setup.ok_or("--setup is required (the robot's joints are described there)")?;
     if robot.is_empty()
         || !robot
             .chars()
@@ -72,7 +73,7 @@ fn parse_args() -> Result<Args, String> {
     })
 }
 
-const USAGE: &str = "usage: robotd --robot NAME [--setup DIR] [--rate-hz HZ]";
+const USAGE: &str = "usage: robotd --robot NAME --setup DIR [--rate-hz HZ]";
 
 fn main() -> ExitCode {
     match run() {
@@ -86,7 +87,7 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), String> {
     let args = parse_args().map_err(|e| format!("{e}\n{USAGE}"))?;
-    let mut cfg = Config::load(args.setup.as_deref())?;
+    let mut cfg = Config::load(&args.setup)?;
     if let Some(hz) = args.rate_hz {
         cfg.rate_hz = hz;
     }
@@ -136,7 +137,7 @@ fn run() -> Result<(), String> {
                     &robot,
                     Box::new(ClockTrigger::from_hz(cfg.rate_hz)),
                     Vec::new(), // drivers (Feetech first) go here, after `start()`
-                    Controller::new(cfg.plan_limits(), [0.0; DOF]),
+                    Controller::new(cfg.plan_limits(), [0.0; MAX_JOINTS]),
                     rt_link,
                     cfg.max_consecutive_overruns,
                 );

@@ -41,7 +41,7 @@ impl Controller {
     }
 
     /// Apply a mode command, or say why not. `measured` is the current measured pose: enabling holds
-    /// where the arm actually is, so it never jumps.
+    /// where the robot actually is, so it never jumps.
     pub fn command(&mut self, cmd: ModeCommand, measured: &Joints) -> Result<(), &'static str> {
         match (cmd, self.mode) {
             (_, Mode::Fault) => Err("fault latched; restart robotd"),
@@ -90,7 +90,7 @@ impl Controller {
     }
 
     /// This cycle's target. Past the plan's end, holds its last waypoint (the watchdog: a policy
-    /// that stops sending plans leaves the arm holding still).
+    /// that stops sending plans leaves the robot holding still).
     pub fn step(&mut self, now_ns: u64) -> Joints {
         if self.mode == Mode::Running
             && let Some(plan) = &self.plan
@@ -120,21 +120,33 @@ impl Controller {
     pub fn rejected(&self) -> u32 {
         self.rejected
     }
+
+    /// The robot's joint count.
+    pub fn n_joints(&self) -> usize {
+        self.limits.n_joints
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use bytemuck::Zeroable;
-    use rt_core::msgs::DOF;
+    use rt_core::msgs::MAX_JOINTS;
 
     const MS: u64 = 1_000_000;
-    const ZERO: Joints = [0.0; DOF];
+    const ZERO: Joints = [0.0; MAX_JOINTS];
+    /// Any robot: 4 joints here.
+    const NJ: usize = 4;
+
+    fn joints(v: f32) -> Joints {
+        std::array::from_fn(|j| if j < NJ { v } else { 0.0 })
+    }
 
     fn limits() -> PlanLimits {
         PlanLimits {
-            q_min: [-3.0; DOF],
-            q_max: [3.0; DOF],
+            n_joints: NJ,
+            q_min: joints(-3.0),
+            q_max: joints(3.0),
             max_obs_age_ns: 500 * MS,
             max_jump: 0.5,
         }
@@ -143,7 +155,8 @@ mod tests {
     fn plan(seq: u64, t0_ns: u64, to: f32) -> Plan {
         let mut p = Plan::zeroed();
         (p.seq, p.t0_ns, p.obs_stamp_ns, p.dt_ns, p.n) = (seq, t0_ns, t0_ns, (10 * MS) as u32, 2);
-        p.q[1] = [to; DOF];
+        p.n_joints = NJ as u32;
+        p.q[1] = joints(to);
         p
     }
 
@@ -171,8 +184,8 @@ mod tests {
     #[test]
     fn enable_holds_the_measured_pose() {
         let mut c = Controller::new(limits(), ZERO);
-        c.command(ModeCommand::Enable, &[0.1; DOF]).unwrap();
-        assert_eq!((c.mode(), c.step(0)), (Mode::Hold, [0.1; DOF]));
+        c.command(ModeCommand::Enable, &joints(0.1)).unwrap();
+        assert_eq!((c.mode(), c.step(0)), (Mode::Hold, joints(0.1)));
     }
 
     #[test]
@@ -181,9 +194,9 @@ mod tests {
         c.offer(&plan(1, 100 * MS, 0.2), 100 * MS).unwrap();
         assert_eq!(c.mode(), Mode::Running);
         assert!((c.step(105 * MS)[0] - 0.1).abs() < 1e-6);
-        assert_eq!(c.step(120 * MS), [0.2; DOF]);
+        assert_eq!(c.step(120 * MS), joints(0.2));
         assert_eq!(c.mode(), Mode::Hold);
-        assert_eq!(c.step(500 * MS), [0.2; DOF]);
+        assert_eq!(c.step(500 * MS), joints(0.2));
     }
 
     #[test]
@@ -203,7 +216,7 @@ mod tests {
         let mut c = enabled();
         c.offer(&plan(1, 100 * MS, 0.2), 100 * MS).unwrap();
         let mut bad = plan(2, 100 * MS, 0.2);
-        bad.q[0] = [2.0; DOF]; // jump
+        bad.q[0] = joints(2.0); // jump
         assert_eq!(c.offer(&bad, 101 * MS), Err(PlanError::Jump));
         assert_eq!((c.plan_seq(), c.rejected()), (1, 1));
     }

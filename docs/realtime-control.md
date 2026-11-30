@@ -40,9 +40,10 @@ struct Plan {             // fixed size, no pointers
   uint64_t seq;           // increases with each plan
   int64_t  t0_ns;         // robot-clock time at which waypoint 0 applies
   uint32_t dt_ns;         // waypoint spacing
-  uint16_t n;             // valid waypoints (≤ N_MAX)
+  uint32_t n;             // valid waypoints (≤ MAX_WAYPOINTS)
+  uint32_t n_joints;      // joints the robot has (≤ MAX_JOINTS); slots beyond are zero
   uint64_t obs_stamp_ns;  // robot timestamp of the observation the plan was computed from
-  float    q[N_MAX][DOF]; // joint or end-effector targets, plus gripper
+  float    q[MAX_WAYPOINTS][MAX_JOINTS]; // joint position targets, in the robot's joint order
 };
 ```
 

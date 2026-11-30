@@ -1,8 +1,12 @@
 //! `robotd` settings: the `[robotd]` table of the robot's `setup.toml`
 //! (`hardware/setups/<setup>/setup.toml`). Other tables in that file belong to device drivers.
 //!
+//! The robot is described here, not in code: `joints` names its joints, in the order every message
+//! and plan uses (at most `rt_core::msgs::MAX_JOINTS`).
+//!
 //! ```toml
 //! [robotd]
+//! joints = ["shoulder", "elbow", "wrist"]
 //! rate_hz = 200
 //!
 //! [robotd.rt]
@@ -20,19 +24,21 @@
 //! [robotd.plan]
 //! max_obs_age_ms = 500
 //! max_jump_rad = 0.3
-//! q_min = [-3.14, -3.14, -3.14, -3.14, -3.14, -3.14]
-//! q_max = [3.14, 3.14, 3.14, 3.14, 3.14, 3.14]
+//! q_min = [-3.14, -2.0, -1.5]       # one per joint; default ±π
+//! q_max = [3.14, 2.0, 1.5]
 //! ```
 
 use std::path::Path;
 
-use rt_core::msgs::{DOF, Joints, PlanLimits};
+use rt_core::msgs::{Joints, MAX_JOINTS, PlanLimits};
 use rt_core::rt::RtConfig;
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// The robot's joints, in message order. Required.
+    pub joints: Vec<String>,
     pub rate_hz: f64,
     /// Consecutive overrunning cycles before the loop latches Fault.
     pub max_consecutive_overruns: u32,
@@ -63,6 +69,7 @@ impl Default for NetSection {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            joints: Vec::new(),
             rate_hz: 200.0,
             max_consecutive_overruns: 10,
             rt: RtSection::default(),
@@ -86,28 +93,25 @@ pub struct RtSection {
 pub struct PlanSection {
     pub max_obs_age_ms: f64,
     pub max_jump_rad: f32,
-    pub q_min: Joints,
-    pub q_max: Joints,
+    /// Per joint; empty means ±π for every joint.
+    pub q_min: Vec<f32>,
+    pub q_max: Vec<f32>,
 }
 
 impl Default for PlanSection {
     fn default() -> Self {
-        let pi = std::f32::consts::PI;
         Self {
             max_obs_age_ms: 500.0,
             max_jump_rad: 0.3,
-            q_min: [-pi; DOF],
-            q_max: [pi; DOF],
+            q_min: Vec::new(),
+            q_max: Vec::new(),
         }
     }
 }
 
 impl Config {
-    /// The `[robotd]` table of `setup`, or defaults if there is no file or no table.
-    pub fn load(setup: Option<&Path>) -> Result<Self, String> {
-        let Some(path) = setup else {
-            return Ok(Self::default());
-        };
+    /// The `[robotd]` table of the setup at `path` (a setup directory or its `setup.toml`).
+    pub fn load(path: &Path) -> Result<Self, String> {
         let path = &rt_devices::setup::setup_file(path);
         #[derive(Deserialize)]
         struct SetupFile {
@@ -117,13 +121,35 @@ impl Config {
         let file: SetupFile =
             toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         let cfg = file.robotd.unwrap_or_default();
-        if !(cfg.rate_hz > 0.0 && cfg.rate_hz.is_finite()) {
+        cfg.check()
+            .map_err(|e| format!("{}: robotd.{e}", path.display()))?;
+        Ok(cfg)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let n = self.joints.len();
+        if n == 0 || n > MAX_JOINTS {
             return Err(format!(
-                "{}: robotd.rate_hz must be positive",
-                path.display()
+                "joints: name the robot's joints (1 to {MAX_JOINTS}), e.g. joints = [\"shoulder\", \"elbow\"]"
             ));
         }
-        Ok(cfg)
+        if let Some(dup) = self
+            .joints
+            .iter()
+            .enumerate()
+            .find_map(|(i, j)| self.joints[..i].contains(j).then_some(j))
+        {
+            return Err(format!("joints: {dup:?} appears twice"));
+        }
+        for (key, v) in [("q_min", &self.plan.q_min), ("q_max", &self.plan.q_max)] {
+            if !v.is_empty() && v.len() != n {
+                return Err(format!("plan.{key}: {} values for {n} joints", v.len()));
+            }
+        }
+        if !(self.rate_hz > 0.0 && self.rate_hz.is_finite()) {
+            return Err("rate_hz must be positive".into());
+        }
+        Ok(())
     }
 
     pub fn rt_config(&self) -> RtConfig {
@@ -138,9 +164,19 @@ impl Config {
 
     pub fn plan_limits(&self) -> PlanLimits {
         let p = &self.plan;
+        let n = self.joints.len();
+        let per_joint = |v: &[f32], default: f32| -> Joints {
+            std::array::from_fn(|j| match (j < n, v.get(j)) {
+                (false, _) => 0.0,
+                (true, Some(&x)) => x,
+                (true, None) => default,
+            })
+        };
+        let pi = std::f32::consts::PI;
         PlanLimits {
-            q_min: p.q_min,
-            q_max: p.q_max,
+            n_joints: n,
+            q_min: per_joint(&p.q_min, -pi),
+            q_max: per_joint(&p.q_max, pi),
             max_obs_age_ns: (p.max_obs_age_ms * 1e6) as u64,
             max_jump: p.max_jump_rad,
         }
@@ -151,18 +187,44 @@ impl Config {
 mod tests {
     use super::*;
 
+    fn load(name: &str, text: &str) -> Result<Config, String> {
+        let path =
+            std::env::temp_dir().join(format!("robotd-config-{}-{name}.toml", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        let cfg = Config::load(&path);
+        std::fs::remove_file(&path).unwrap();
+        cfg
+    }
+
     #[test]
     fn reads_robotd_table_and_ignores_device_tables() {
-        let path = std::env::temp_dir().join(format!("robotd-config-{}.toml", std::process::id()));
-        std::fs::write(
-            &path,
-            "[arm]\nusb_serial = \"X\"\n[robotd]\nrate_hz = 500\n[robotd.rt]\ncpu = 2\n",
+        let cfg = load(
+            "ok",
+            "[arm]\nusb_serial = \"X\"\n[robotd]\njoints = [\"a\", \"b\"]\nrate_hz = 500\n\
+             [robotd.rt]\ncpu = 2\n[robotd.plan]\nq_min = [-1.0, -2.0]\n",
         )
         .unwrap();
-        let cfg = Config::load(Some(&path)).unwrap();
-        std::fs::remove_file(&path).unwrap();
         assert_eq!(cfg.rate_hz, 500.0);
         assert_eq!(cfg.rt.cpu, Some(2));
-        assert_eq!(cfg.plan.max_jump_rad, 0.3);
+        let lim = cfg.plan_limits();
+        assert_eq!(lim.n_joints, 2);
+        assert_eq!(&lim.q_min[..3], &[-1.0, -2.0, 0.0]);
+        assert_eq!(lim.q_max[1], std::f32::consts::PI);
+    }
+
+    #[test]
+    fn describes_the_robot_or_refuses() {
+        assert!(load("none", "[arm]\n").unwrap_err().contains("joints"));
+        assert!(
+            load("dup", "[robotd]\njoints = [\"a\", \"a\"]\n")
+                .unwrap_err()
+                .contains("twice")
+        );
+        let short = "[robotd]\njoints = [\"a\", \"b\"]\n[robotd.plan]\nq_max = [1.0]\n";
+        assert!(
+            load("short", short)
+                .unwrap_err()
+                .contains("1 values for 2 joints")
+        );
     }
 }

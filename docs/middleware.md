@@ -147,7 +147,7 @@ below). Nothing outside the backends imports iceoryx2 or Zenoh.
 ```rust
 // Declared once in code, next to the message types. Name, type and pattern travel together.
 pub const PLAN:   Topic<Plan>     = Topic::latest("plan");
-pub const STATE:  Topic<ArmState> = Topic::latest("state");
+pub const STATE:  Topic<JointState> = Topic::latest("state");
 pub const EVENTS: Topic<Event>    = Topic::queue("events", 64);
 
 let pub_ = node.publisher(&STATE)?;           // created at setup: all memory allocated here
@@ -201,9 +201,12 @@ second, not both.
   waypoints are skipped. Past the end, the controller holds. A plan is also rejected if its
   `obs_stamp_ns` is too old, because it was computed from stale state.
 - **Plan contents are untrusted input.** The RT side copies each plan out and validates it
-  (`n ≤ N_MAX`, finite values, limits, jumps) before using it, as `realtime-control.md` describes.
+  (`n ≤ MAX_WAYPOINTS`, the robot's joint count, finite values, limits, jumps) before using it, as `realtime-control.md` describes.
 - Messages are `#[repr(C)]` with fixed-size arrays and no pointers, `Vec` or `String`, and
   implement iceoryx2's zero-copy marker trait.
+- **No robot is built in.** Joint arrays have a fixed capacity (`MAX_JOINTS` = 32) and each message
+  carries `n_joints`; unused slots are zero. The robot's joints, their order and limits come from
+  its setup file (`[robotd] joints`), so another robot is a new setup, not new code.
 
 ### Liveness
 

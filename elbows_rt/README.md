@@ -16,13 +16,16 @@ Real-time robot runtime in Rust. Design: [`docs/middleware.md`](../docs/middlewa
 cd elbows_rt
 cargo test
 cargo build --release
-./target/release/robotd --robot so101 --rate-hz 200       # terminal 1: starts disabled
+./target/release/robotd --robot so101 --setup ../hardware/setups/example  # terminal 1: starts disabled
 ./target/release/robotctl --robot so101 enable            # → hold
 ./target/release/plan-demo --robot so101                  # terminal 2: local policy → running
 ./target/release/plan-demo --robot so101 --remote         # or: a remote policy over Zenoh
 ./target/release/robotctl --robot so101 status            # mode, plans, timing, nodes
 ./target/release/robotctl --robot so101 stop              # → disabled
 ```
+
+Nothing in the code is specific to a robot: its setup file describes it. `[robotd] joints = [...]`
+names its joints (up to 32), and every message carries that many; the example setup is an SO-101.
 
 Stop `plan-demo` and `robotd` holds the last target. With no devices yet, `robotd` treats measured =
 commanded. RT scheduling settings go in the `[robotd]` table of the setup file; see `robotd/src/config.rs`.
