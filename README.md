@@ -73,8 +73,10 @@ uv run ar run cartpole-swingup -m "baseline"
 uv run ar ledger cartpole-swingup
 ```
 
-To run many research agents in parallel in the cloud, see
+To run many research agents in parallel in the cloud, with experiments on Modal GPUs, see
 [`autoresearch/README.md`](autoresearch/README.md) and [`docs/agent-infra.md`](docs/agent-infra.md).
+Modal's credentials are kept in [Doppler](https://www.doppler.com): run commands that need them as
+`doppler run -- <cmd>`, and never commit `.env` files.
 
 **Run the real-time runtime with a robot and camera.** With Rust 1.89+ installed, install the
 runtime's programs (on your `PATH`, in `~/.cargo/bin`) and discover the connected devices:
@@ -121,9 +123,6 @@ robotctl --robot so101 status
 ```
 
 See [`elbows_rt/README.md`](elbows_rt/README.md) for more.
-
-**Secrets.** Credentials (e.g. for Modal) are managed in [Doppler](https://www.doppler.com). Run
-commands that need them as `doppler run -- <cmd>`. Never commit `.env` files.
 
 ## Development
 
