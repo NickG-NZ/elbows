@@ -17,7 +17,8 @@ use rt_core::trigger::Trigger;
 use rt_node::{Link, Node, NodeError, Publisher, Subscriber};
 
 use crate::controller::{Controller, ModeCommand};
-use crate::devices::Mapped;
+use crate::devices::{CONTROL_MODE, Mapped};
+use rt_devices::{JointCommand, Readings};
 
 const STATUS_PERIOD_NS: u64 = 100_000_000;
 /// Commands applied per cycle at most, so a flood can't stretch a cycle.
@@ -95,19 +96,25 @@ impl RtLoop {
             // 1. Read inputs.
             let mut device_failed = false;
             for d in &mut self.devices {
-                device_failed |= d.device.read(&tick).is_err();
+                let mut out = Readings {
+                    joints: &mut d.readings,
+                    sensors: &mut d.sensor_values,
+                };
+                match d.device.read(&tick, &mut out) {
+                    // 2. State estimation: joint positions from the devices. A failed read
+                    // keeps the last good positions (and faults, below).
+                    Ok(()) => {
+                        for (&j, r) in d.joints.iter().zip(&d.readings) {
+                            self.measured[j] = r.position;
+                        }
+                    }
+                    Err(_) => device_failed = true,
+                }
             }
-
-            // 2. State estimation: joint positions from the devices (the last good read if one
-            // failed). No devices: measured = commanded (an ideal servo).
+            // No devices: measured = commanded (an ideal servo).
             let q_meas = if self.devices.is_empty() {
                 q_prev
             } else {
-                for d in &self.devices {
-                    for (&j, &q) in d.joints.iter().zip(d.device.positions()) {
-                        self.measured[j] = q;
-                    }
-                }
                 self.measured
             };
             self.controller.observe(&q_meas);
@@ -135,9 +142,18 @@ impl RtLoop {
             let q_cmd = self.controller.step(now);
             q_prev = q_cmd;
 
-            // 5. Bus I/O.
+            // 5. Bus I/O: position targets while enabled (every joint accepts that mode, or enable
+            // was refused); otherwise no command, and devices leave their joints as they are.
+            let mode = self.controller.commanding().then_some(CONTROL_MODE);
             for d in &mut self.devices {
-                device_failed |= d.device.write(&tick).is_err();
+                for (c, &j) in d.commands.iter_mut().zip(&d.joints) {
+                    *c = JointCommand {
+                        mode,
+                        position: q_cmd[j],
+                        ..JointCommand::default()
+                    };
+                }
+                device_failed |= d.device.write(&tick, &d.commands).is_err();
             }
 
             // Safety: latched faults.

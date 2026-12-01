@@ -8,19 +8,47 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
 use rt_devices::setup::Setup;
-use rt_devices::{CyclicDevice, Device, StreamDevice};
+use rt_devices::{
+    CommandMode, CyclicDevice, Device, JointCommand, JointInterfaces, JointReading, Quantity,
+    StreamDevice,
+};
 use rt_node::{Link, Node};
 
-/// A started device and, for each of its joints, that joint's index in the robot's joints.
+/// The command mode robotd's controller runs. Every joint must accept it for robotd to enable.
+pub const CONTROL_MODE: CommandMode = CommandMode::Position;
+
+/// A started device, where its joints sit among the robot's, and its buffers for the RT loop,
+/// sized here so the loop never allocates.
 pub struct Mapped {
     pub device: Box<dyn CyclicDevice>,
+    /// For each of the device's joints, its index in the robot's joints.
     pub joints: Vec<usize>,
+    pub readings: Vec<JointReading>,
+    pub sensor_values: Vec<f32>,
+    pub commands: Vec<JointCommand>,
+}
+
+impl Mapped {
+    fn new(device: Box<dyn CyclicDevice>, joints: Vec<usize>) -> Self {
+        let n = device.joints().len();
+        let values = device.sensors().iter().map(|s| s.kind.values()).sum();
+        Self {
+            device,
+            joints,
+            readings: vec![JointReading::default(); n],
+            sensor_values: vec![f32::NAN; values],
+            commands: vec![JointCommand::default(); n],
+        }
+    }
 }
 
 /// The named devices, opened.
 pub struct Opened {
     pub cyclic: Vec<Mapped>,
     pub streams: Vec<Box<dyn StreamDevice>>,
+    /// Why robotd can only observe (some joint doesn't accept [`CONTROL_MODE`]), if it can't
+    /// command.
+    pub observe_only: Option<String>,
 }
 
 /// Open the named devices and start the cyclic ones. Each cyclic device must drive only the robot's
@@ -30,6 +58,7 @@ pub fn open(setup: &Path, names: &[String], robot_joints: &[String]) -> Result<O
     let mut opened = Opened {
         cyclic: Vec::new(),
         streams: Vec::new(),
+        observe_only: None,
     };
     if names.is_empty() {
         return Ok(opened);
@@ -46,16 +75,42 @@ pub fn open(setup: &Path, names: &[String], robot_joints: &[String]) -> Result<O
         }
     }
     if !cyclic.is_empty() {
-        let joints: Vec<(&str, &[String])> =
+        let joints: Vec<(&str, &[JointInterfaces])> =
             cyclic.iter().map(|d| (d.name(), d.joints())).collect();
         let maps = map_joints(robot_joints, &joints)?;
+        opened.observe_only = check_interfaces(&joints)?;
         opened.cyclic = cyclic
             .into_iter()
             .zip(maps)
-            .map(|(device, joints)| Mapped { device, joints })
+            .map(|(device, joints)| Mapped::new(device, joints))
             .collect();
     }
     Ok(opened)
+}
+
+/// Every joint must measure position (robotd reports it, and enables at it). If some joint doesn't
+/// accept [`CONTROL_MODE`], robotd can only observe: say which.
+fn check_interfaces(devices: &[(&str, &[JointInterfaces])]) -> Result<Option<String>, String> {
+    let mut uncommandable = Vec::new();
+    for &(device, joints) in devices {
+        for j in joints {
+            if !j.measures(Quantity::Position) {
+                return Err(format!(
+                    "[{device}] doesn't measure the position of {:?}; robotd needs it",
+                    j.joint
+                ));
+            }
+            if !j.accepts(CONTROL_MODE) {
+                uncommandable.push(format!("{} ([{device}])", j.joint));
+            }
+        }
+    }
+    Ok((!uncommandable.is_empty()).then(|| {
+        format!(
+            "{} can't be commanded in {CONTROL_MODE:?} mode",
+            uncommandable.join(", ")
+        )
+    }))
 }
 
 /// Stream devices running on their own threads.
@@ -101,12 +156,15 @@ impl Streams {
     }
 }
 
-fn map_joints(robot: &[String], devices: &[(&str, &[String])]) -> Result<Vec<Vec<usize>>, String> {
+fn map_joints(
+    robot: &[String],
+    devices: &[(&str, &[JointInterfaces])],
+) -> Result<Vec<Vec<usize>>, String> {
     let mut owner: Vec<Option<&str>> = vec![None; robot.len()];
     let mut maps = Vec::new();
     for &(device, joints) in devices {
         let mut map = Vec::new();
-        for joint in joints {
+        for joint in joints.iter().map(|j| &j.joint) {
             let j = robot.iter().position(|r| r == joint).ok_or_else(|| {
                 format!("[{device}] drives {joint:?}, which isn't in [robotd] joints {robot:?}")
             })?;
@@ -138,10 +196,22 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
+    /// Joints that measure position and accept `command`.
+    fn joints(v: &[&str], command: &[CommandMode]) -> Vec<JointInterfaces> {
+        v.iter()
+            .map(|j| JointInterfaces {
+                joint: j.to_string(),
+                state: vec![Quantity::Position],
+                command: command.to_vec(),
+            })
+            .collect()
+    }
+
     #[test]
     fn devices_cover_the_robot_once() {
         let robot = names(&["a", "b", "c"]);
-        let (arm, hand) = (names(&["c", "a"]), names(&["b"]));
+        let pos = [CommandMode::Position];
+        let (arm, hand) = (joints(&["c", "a"], &pos), joints(&["b"], &pos));
         assert_eq!(
             map_joints(&robot, &[("arm", &arm), ("hand", &hand)]).unwrap(),
             [vec![2, 0], vec![1]]
@@ -150,7 +220,24 @@ mod tests {
         assert!(e.contains("[\"b\"]"), "{e}");
         let e = map_joints(&robot, &[("arm", &arm), ("hand", &arm)]).unwrap_err();
         assert!(e.contains("both"), "{e}");
-        let e = map_joints(&robot, &[("x", &names(&["z"]))]).unwrap_err();
+        let e = map_joints(&robot, &[("x", &joints(&["z"], &pos))]).unwrap_err();
         assert!(e.contains("isn't in"), "{e}");
+    }
+
+    #[test]
+    fn commands_only_if_every_joint_takes_the_control_mode() {
+        let servos = joints(&["a"], &[CommandMode::Position]);
+        let drives = joints(&["b"], &[CommandMode::Effort, CommandMode::Impedance]);
+        let read_only = joints(&["c"], &[]);
+        assert_eq!(check_interfaces(&[("bus", &servos)]), Ok(None));
+        let why = check_interfaces(&[("bus", &servos), ("can", &drives), ("obs", &read_only)]);
+        assert_eq!(
+            why.unwrap().unwrap(),
+            "b ([can]), c ([obs]) can't be commanded in Position mode"
+        );
+        let mut blind = joints(&["d"], &[CommandMode::Position]);
+        blind[0].state = vec![Quantity::Velocity];
+        let e = check_interfaces(&[("enc", &blind)]).unwrap_err();
+        assert!(e.contains("doesn't measure the position of \"d\""), "{e}");
     }
 }

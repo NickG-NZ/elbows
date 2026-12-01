@@ -116,32 +116,42 @@ fn run() -> Result<(), String> {
     let devices::Opened {
         cyclic: devices,
         streams,
+        observe_only,
     } = devices::open(&args.setup, &cfg.devices, &cfg.joints)?;
     let cameras: Vec<String> = streams.iter().map(|s| s.name().to_string()).collect();
     let streams = devices::Streams::spawn(&args.robot, streams)?;
-    let read_only: Vec<&str> = devices
-        .iter()
-        .filter(|d| !d.device.commands_joints())
-        .map(|d| d.device.name())
-        .collect();
     let mut controller = Controller::new(cfg.plan_limits(), [0.0; MAX_JOINTS]);
-    if !read_only.is_empty() {
-        eprintln!("robotd: {read_only:?} read-only (torque off): observing; enable is refused");
-        controller =
-            controller.observe_only("read-only devices: robotd observes but can't command");
+    if let Some(why) = &observe_only {
+        eprintln!("robotd: {why}: observing; enable is refused");
+        controller = controller
+            .observe_only("some joints can't be commanded (see robotd's startup log): observing");
     }
     let description = Description {
         joints: cfg.joints.clone(),
         devices: cfg.devices.clone(),
         cameras,
-        read_only: !read_only.is_empty(),
+        read_only: observe_only.is_some(),
     };
     for d in &devices {
-        eprintln!(
-            "robotd: [{}] drives {:?}",
-            d.device.name(),
-            d.device.joints()
-        );
+        let joints: Vec<String> = d
+            .device
+            .joints()
+            .iter()
+            .map(|j| {
+                format!(
+                    "{} (measures {:?}, takes {:?})",
+                    j.joint, j.state, j.command
+                )
+            })
+            .collect();
+        eprintln!("robotd: [{}] drives {}", d.device.name(), joints.join(", "));
+        let sensors: Vec<&str> = d.device.sensors().iter().map(|s| s.name.as_str()).collect();
+        if !sensors.is_empty() {
+            eprintln!(
+                "robotd: [{}] sensors {sensors:?} are read but not published yet",
+                d.device.name()
+            );
+        }
     }
 
     // The RT thread: real-time setup first, then its node and ports, then the loop.

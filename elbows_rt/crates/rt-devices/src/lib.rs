@@ -5,13 +5,15 @@
 //! - [`serial_ports`]: find a serial device's current port from its USB serial number.
 //! - [`calibration`]: calibration files (in-situ per rig, characterization per unit).
 //! - [`serial`]: a [`Transport`] over a serial port.
+//! - [`interfaces`]: what cyclic devices exchange: per-joint state and command interfaces, sensors.
 //! - [`feetech`]: Feetech STS servos on a serial bus (read-only so far).
 //! - [`camera`]: USB webcams (UVC), publishing frames.
 //! - [`open`]: build the driver a setup's device table names (its `driver` key).
 //!
 //! Two kinds of device, because they relate to the RT loop differently:
 //! - [`CyclicDevice`]: on the control bus, exchanged inside every RT cycle at a fixed phase
-//!   (servo buses; later EtherCAT drives, a sim).
+//!   (servo buses; later EtherCAT drives, force-torque sensors, a sim). What it exchanges it
+//!   declares through [`interfaces`]: per-joint state and command interfaces, and sensors.
 //! - [`StreamDevice`]: produces data on its own schedule; owns a thread blocking on its fd and
 //!   publishes to topics (cameras, IMUs, an INS).
 //!
@@ -23,9 +25,15 @@ use std::time::Duration;
 
 use rt_core::trigger::Tick;
 
+pub use interfaces::{
+    CommandMode, JointCommand, JointInterfaces, JointReading, Quantity, Readings, Sensor,
+    SensorKind,
+};
+
 pub mod calibration;
 pub mod camera;
 pub mod feetech;
+pub mod interfaces;
 pub mod serial;
 pub mod serial_ports;
 pub mod setup;
@@ -58,28 +66,29 @@ pub trait Transport: Send {
     fn discard_input(&mut self) -> io::Result<()>;
 }
 
-/// A device exchanged inside every RT cycle.
+/// A device exchanged inside every RT cycle (a motor bus, a force-torque sensor on the control
+/// bus, …). This trait is only the schedule; what the device exchanges it declares through
+/// [`joints`](Self::joints) and [`sensors`](Self::sensors) (see [`interfaces`]).
 ///
 /// `start` and `stop` run on the supervisor thread and may block and allocate. `read` and `write`
 /// run on the RT thread every cycle: bounded time, no allocation, no logging.
-///
-/// A device measures (and, unless read-only, commands) some of the robot's joints, named as in the
-/// setup's `[robotd] joints`. A robot can spread its joints over several devices (buses).
 pub trait CyclicDevice: Send {
     fn name(&self) -> &str;
-    /// The robot joints this device drives, in the order of [`positions`](Self::positions).
-    fn joints(&self) -> &[String];
-    /// Joint positions (rad) from the last successful `read`, in `joints()` order.
-    fn positions(&self) -> &[f32];
-    /// Whether `write` commands the joints. A read-only device lets robotd observe the robot but
-    /// not enable it.
-    fn commands_joints(&self) -> bool;
+    /// The joints this device drives (named as in `[robotd] joints`) and, for each, what it
+    /// measures and which command modes it accepts. Fixed once open; may be empty.
+    fn joints(&self) -> &[JointInterfaces];
+    /// Non-joint sensors on this device. Fixed once open.
+    fn sensors(&self) -> &[Sensor] {
+        &[]
+    }
     /// Bring-up: connect, ping, configure (limits, gains, return delay), leave torque off.
     fn start(&mut self) -> Result<(), DeviceError>;
-    /// Fill this cycle's measurements.
-    fn read(&mut self, tick: &Tick) -> Result<(), DeviceError>;
-    /// Send this cycle's commands.
-    fn write(&mut self, tick: &Tick) -> Result<(), DeviceError>;
+    /// This cycle's measurements into `out`, sized from `joints()` and `sensors()`. Quantities a
+    /// joint doesn't measure are left NaN. On error, `out` may be partly written.
+    fn read(&mut self, tick: &Tick, out: &mut Readings<'_>) -> Result<(), DeviceError>;
+    /// Send this cycle's commands, one per joint in `joints()` order. robotd only sends modes the
+    /// joint accepts.
+    fn write(&mut self, tick: &Tick, commands: &[JointCommand]) -> Result<(), DeviceError>;
     /// Shutdown: bring to a safe state (hold, then torque off where that is safe).
     fn stop(&mut self) -> Result<(), DeviceError>;
 }

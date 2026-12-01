@@ -47,7 +47,10 @@ use serde::Deserialize;
 use crate::calibration::Calibration;
 use crate::serial::SerialTransport;
 use crate::setup::Setup;
-use crate::{CyclicDevice, DeviceError, OpenError, Transport, serial_ports};
+use crate::{
+    CyclicDevice, DeviceError, JointCommand, JointInterfaces, OpenError, Quantity, Readings,
+    Transport, serial_ports,
+};
 
 /// The `driver` of a Feetech bus's setup table.
 pub const DRIVER: &str = "feetech";
@@ -178,7 +181,8 @@ pub struct FeetechBus {
     sign: Vec<f32>,
     /// Per servo: the registers `start` sets, as (key, register, value).
     settings: Vec<Vec<Setting>>,
-    positions: Vec<f32>,
+    /// Per servo: measures position; read-only, so accepts no command.
+    interfaces: Vec<JointInterfaces>,
     /// The SYNC READ request, built once.
     request: Vec<u8>,
     reply: Vec<u8>,
@@ -248,7 +252,15 @@ impl FeetechBus {
             timeout,
             request: packet(BROADCAST, SYNC_READ, &params),
             reply: vec![0; n * POSITION_REPLY],
-            positions: vec![0.0; n],
+            interfaces: cal
+                .joints
+                .iter()
+                .map(|joint| JointInterfaces {
+                    joint: joint.clone(),
+                    state: vec![Quantity::Position],
+                    command: Vec::new(),
+                })
+                .collect(),
             sign,
             settings,
             cal,
@@ -419,16 +431,8 @@ impl CyclicDevice for FeetechBus {
         &self.name
     }
 
-    fn joints(&self) -> &[String] {
-        &self.cal.joints
-    }
-
-    fn positions(&self) -> &[f32] {
-        &self.positions
-    }
-
-    fn commands_joints(&self) -> bool {
-        false
+    fn joints(&self) -> &[JointInterfaces] {
+        &self.interfaces
     }
 
     /// Ping every servo, check each still has the Homing_Offset it was calibrated with, turn torque
@@ -473,11 +477,18 @@ impl CyclicDevice for FeetechBus {
         }
         self.torque_off()?;
         self.configure()?;
-        self.read(&Tick::default())
+        let mut joints = vec![Default::default(); self.cal.ids.len()];
+        self.read(
+            &Tick::default(),
+            &mut Readings {
+                joints: &mut joints,
+                sensors: &mut [],
+            },
+        )
     }
 
     /// Every servo's position in one SYNC READ. No allocation; bounded by the timeout.
-    fn read(&mut self, _tick: &Tick) -> Result<(), DeviceError> {
+    fn read(&mut self, _tick: &Tick, out: &mut Readings<'_>) -> Result<(), DeviceError> {
         self.io.write_all(&self.request)?;
         if let Err(e) = self.io.read_exact_timeout(&mut self.reply, self.timeout) {
             let _ = self.io.discard_input();
@@ -516,14 +527,14 @@ impl CyclicDevice for FeetechBus {
             .enumerate()
         {
             let raw = from_sign_magnitude(u32::from(u16::from_le_bytes([r[5], r[6]])), 15);
-            self.positions[i] = self.sign[i] * wrap(raw - self.cal.sim_center[i]) as f32 * TAU
+            out.joints[i].position = self.sign[i] * wrap(raw - self.cal.sim_center[i]) as f32 * TAU
                 / TICKS_PER_REV as f32;
         }
         Ok(())
     }
 
     /// Read-only: commands nothing.
-    fn write(&mut self, _tick: &Tick) -> Result<(), DeviceError> {
+    fn write(&mut self, _tick: &Tick, _commands: &[JointCommand]) -> Result<(), DeviceError> {
         Ok(())
     }
 
@@ -590,6 +601,7 @@ fn timeout_or(e: std::io::Error, id: u8) -> DeviceError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::JointReading;
     use std::collections::{BTreeMap, VecDeque};
     use std::io;
     use std::sync::{Arc, Mutex};
@@ -700,6 +712,17 @@ mod tests {
         }
     }
 
+    /// One cycle's joint readings.
+    fn read(bus: &mut FeetechBus) -> Vec<JointReading> {
+        let mut joints = vec![JointReading::default(); bus.joints().len()];
+        let mut out = Readings {
+            joints: &mut joints,
+            sensors: &mut [],
+        };
+        bus.read(&Tick::default(), &mut out).unwrap();
+        joints
+    }
+
     fn table(toml: &str) -> toml::Table {
         toml.parse().unwrap()
     }
@@ -726,14 +749,23 @@ mod tests {
             0,
             "torque off: moved by hand"
         );
-        let [a, b] = bus.positions() else { panic!() };
+        let [a, b] = [0, 1].map(|i| read(&mut bus)[i].position);
         assert!((a - TAU / 4.0).abs() < 1e-6, "{a}");
         assert!((b - 196.0 * TAU / 4096.0).abs() < 1e-6, "{b}");
 
         servos.set(2, PRESENT_POSITION, 3488); // an eighth turn the other way
-        bus.read(&Tick::default()).unwrap();
-        assert!((bus.positions()[1] + TAU / 8.0).abs() < 1e-6);
-        assert!(!bus.commands_joints());
+        assert!((read(&mut bus)[1].position + TAU / 8.0).abs() < 1e-6);
+        let reading = read(&mut bus)[0];
+        assert!(
+            reading.velocity.is_nan() && reading.effort.is_nan(),
+            "not measured"
+        );
+        let joint = &bus.joints()[0];
+        assert_eq!(joint.joint, "a");
+        assert!(
+            joint.measures(Quantity::Position) && joint.command.is_empty(),
+            "read-only"
+        );
     }
 
     #[test]
@@ -755,8 +787,13 @@ mod tests {
         let mut bus = bus(&servos);
         bus.start().unwrap();
         servos.0.lock().unwrap().regs.remove(&2);
+        let mut joints = [JointReading::default(); 2];
+        let mut out = Readings {
+            joints: &mut joints,
+            sensors: &mut [],
+        };
         assert!(matches!(
-            bus.read(&Tick::default()),
+            bus.read(&Tick::default(), &mut out),
             Err(DeviceError::Reply { .. })
         ));
     }
@@ -808,7 +845,7 @@ mod tests {
         };
         let mut bus = FeetechBus::new("bus", cal, &table(""), Box::new(servos.clone())).unwrap();
         bus.start().unwrap();
-        assert!((bus.positions()[0] + TAU / 4.0).abs() < 1e-6);
+        assert!((read(&mut bus)[0].position + TAU / 4.0).abs() < 1e-6);
     }
 
     #[test]

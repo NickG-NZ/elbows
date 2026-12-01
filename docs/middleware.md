@@ -305,24 +305,37 @@ fan-out, discovery or dead-process cleanup.
 Two kinds of device, because they relate to the loop differently:
 
 ```rust
-/// On the control bus; exchanged inside the RT cycle, at a fixed phase each tick.
+/// On the control bus; exchanged inside the RT cycle, at a fixed phase each tick. Only the
+/// schedule: what it exchanges, it declares.
 trait CyclicDevice {
-    fn read(&mut self, now: Tick) -> Result<(), BusError>;   // fill state
-    fn write(&mut self, now: Tick) -> Result<(), BusError>;  // send commands
+    fn joints(&self) -> &[JointInterfaces];  // per joint: quantities measured, command modes accepted
+    fn sensors(&self) -> &[Sensor];          // non-joint readings (IMU, wrench), default none
+    fn read(&mut self, tick: &Tick, out: &mut Readings) -> Result<(), DeviceError>;
+    fn write(&mut self, tick: &Tick, commands: &[JointCommand]) -> Result<(), DeviceError>;
 }
 
 /// Streams on its own; owns a thread blocking on its fd and publishes to topics.
 trait StreamDevice: Send {
-    fn run(&mut self, bus: &Bus, stop: &StopFlag) -> Result<(), DeviceError>;
+    fn run(&mut self, node: &Node, stop: &AtomicBool) -> Result<(), DeviceError>;
 }
 ```
 
+- **What a cyclic device exchanges is declared, not assumed** (`rt_devices::interfaces`, after
+  ros2_control's hardware interfaces). Per joint it lists the quantities it measures (position,
+  velocity, effort) and the command modes it accepts (position, velocity, effort, impedance:
+  position + velocity + feedforward effort with kp/kd). A servo bus measures and takes position; a
+  BLDC drive might take impedance; a read-only device takes nothing; a force-torque sensor has no
+  joints, only a `Sensor`. robotd sizes the read and command buffers from these declarations up
+  front, requires position to be measured for every joint, and enables only if every joint accepts
+  the mode its controller runs (position, for now). It commands only between `enable` and `stop`.
+  Messages (`JointState`, `Plan`) still carry positions only; velocity, effort and other command
+  modes reach them when the first such actuator does.
 - **Transports are separate from protocols.** Use a `Transport` trait (USB serial now, SocketCAN,
   RS-485 or EtherCAT later) beneath a protocol driver (Feetech now). Swapping the bus adapter then
   doesn't mean rewriting the servo driver.
-- **Feetech servos (first driver, not yet written)** are a `CyclicDevice`. Each tick sends one
-  sync-write for all goal positions and one sync-read for positions, velocities and loads. See
-  First hardware below.
+- **Feetech servos (first driver)** are a `CyclicDevice`. Each tick does one sync-read of every
+  position (read-only so far: it measures position and accepts no command); writing will add one
+  sync-write of all goal positions. See First hardware below.
 - **Cameras and IMUs (later)** are `StreamDevice`s. Each gets one thread per blocking fd at a
   priority set in config. They stamp each sample with `CLOCK_MONOTONIC` at capture (or with the
   device's hardware timestamp, mapped to it) and publish. An INS can also provide the

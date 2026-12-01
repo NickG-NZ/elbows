@@ -29,6 +29,8 @@ pub struct Controller {
     rejected: u32,
     /// Why `enable` is refused, if it is (e.g. the devices can't command the joints).
     no_enable: Option<&'static str>,
+    /// Enabled since the last `stop`: the joints are being commanded (holding through a fault).
+    enabled: bool,
 }
 
 impl Controller {
@@ -40,6 +42,7 @@ impl Controller {
             target: initial,
             rejected: 0,
             no_enable: None,
+            enabled: false,
         }
     }
 
@@ -68,6 +71,7 @@ impl Controller {
             (ModeCommand::Enable, Mode::Disabled) => {
                 self.target = *measured;
                 self.mode = Mode::Hold;
+                self.enabled = true;
                 Ok(())
             }
             (ModeCommand::Enable, _) => Ok(()),
@@ -80,6 +84,7 @@ impl Controller {
             (ModeCommand::Stop, _) => {
                 self.plan = None;
                 self.mode = Mode::Disabled;
+                self.enabled = false;
                 Ok(())
             }
         }
@@ -131,6 +136,12 @@ impl Controller {
 
     pub fn mode(&self) -> Mode {
         self.mode
+    }
+
+    /// Whether the joints should be commanded this cycle: after `enable`, until `stop`. A fault
+    /// keeps holding if it came while enabled; one while disabled never starts commanding.
+    pub fn commanding(&self) -> bool {
+        self.enabled
     }
 
     pub fn plan_seq(&self) -> u64 {
@@ -216,6 +227,23 @@ mod tests {
         c.command(ModeCommand::Enable, &joints(0.2)).unwrap();
         c.observe(&joints(0.5)); // pushed away while holding: the target stays
         assert_eq!(c.step(0), joints(0.2));
+    }
+
+    #[test]
+    fn commands_only_once_enabled_even_through_a_fault() {
+        let mut c = Controller::new(limits(), ZERO);
+        c.fault();
+        assert!(
+            !c.commanding(),
+            "a fault while disabled doesn't start commanding"
+        );
+        let mut c = enabled();
+        assert!(c.commanding());
+        c.fault();
+        assert!(c.commanding(), "holds through a fault");
+        let mut c = enabled();
+        c.command(ModeCommand::Stop, &ZERO).unwrap();
+        assert!(!c.commanding());
     }
 
     #[test]
