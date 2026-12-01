@@ -1,5 +1,6 @@
 //! `robotview`: a viewer node. Subscribes to robotd's joint state and cameras and shows them in
-//! Rerun: the robot model posed at the measured joints, a plot per joint (measured and commanded, in
+//! Rerun: the robot model posed at the measured joints, a plot per joint (measured, and commanded while
+//! robotd commands the joints; in
 //! degrees), and each camera's frames.
 //! Use it to check the robot is read correctly (move it by hand with robotd observing) before
 //! controlling it.
@@ -138,7 +139,9 @@ fn run() -> Result<(), String> {
         Vec::new()
     };
 
-    let builder = RecordingStreamBuilder::new("robotview");
+    let camera_names: Vec<&str> = cameras.iter().map(|(name, _)| name.as_str()).collect();
+    let builder = RecordingStreamBuilder::new("robotview")
+        .with_blueprint(layout(&robot.joints, &camera_names));
     let rec = match &args.save {
         Some(path) => builder.save(path),
         None => builder.spawn(),
@@ -252,13 +255,53 @@ fn update(
             &format!("joints/{name}/measured"),
             &Scalars::single(deg(s.q_meas[j])),
         )?;
-        log(
-            rec,
-            &format!("joints/{name}/commanded"),
-            &Scalars::single(deg(s.q_cmd[j])),
-        )?;
+        // While disabled nothing is commanded: q_cmd just follows q_meas.
+        if s.mode != Mode::Disabled as u32 {
+            log(
+                rec,
+                &format!("joints/{name}/commanded"),
+                &Scalars::single(deg(s.q_cmd[j])),
+            )?;
+        }
     }
     Ok(())
+}
+
+/// The viewer's layout: the model on the left, a plot per joint (in robot order) on the right, and
+/// the cameras below. Explicit, so every joint gets its plot.
+fn layout(joints: &[String], cameras: &[&str]) -> rerun::blueprint::Blueprint {
+    use rerun::blueprint::{
+        Blueprint, ContainerLike, Grid, Horizontal, Spatial2DView, Spatial3DView, TimeSeriesView,
+        Vertical,
+    };
+    let plots: Vec<ContainerLike> = joints
+        .iter()
+        .map(|j| {
+            TimeSeriesView::new(format!("{j} (deg)"))
+                .with_contents([format!("/joints/{j}/**")])
+                .into()
+        })
+        .collect();
+    let top = Horizontal::new([
+        Spatial3DView::new("robot")
+            .with_contents(["/robot/**"])
+            .into(),
+        Grid::new(plots).with_grid_columns(2).into(),
+    ]);
+    let root: ContainerLike = if cameras.is_empty() {
+        top.into()
+    } else {
+        let feeds: Vec<ContainerLike> = cameras
+            .iter()
+            .map(|c| {
+                Spatial2DView::new(*c)
+                    .with_contents([format!("/cameras/{c}")])
+                    .into()
+            })
+            .collect();
+        Vertical::new([top.into(), Horizontal::new(feeds).into()]).into()
+    };
+    Blueprint::new(root)
 }
 
 fn log(rec: &RecordingStream, path: &str, what: &impl rerun::AsComponents) -> Result<(), String> {

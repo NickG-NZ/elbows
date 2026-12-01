@@ -17,6 +17,7 @@
 //! acceleration = 254          # Acceleration, in 100 steps/s² (a step is 360°/4096); 0 = no ramp
 //! max_speed = 0               # Goal_Speed, in steps/s; 0 = the servo's top speed
 //! return_delay = 0            # Return_Delay_Time, in 2 µs: how long a servo waits to reply
+//! configure = true            # false: write none of these, leave the servos' settings as they are
 //!
 //! [motor_bus.joint.gripper]   # per-joint overrides of the settings
 //! p_gain = 8
@@ -112,8 +113,9 @@ struct BusConfig {
 type Setting = (&'static str, (u8, u8), u32);
 
 /// The other keys of the bus's table (`motors` is read by `so101-calibrate`).
-const BUS_KEYS: [&str; 7] = [
+const BUS_KEYS: [&str; 8] = [
     "driver",
+    "configure",
     "usb_serial",
     "port",
     "baud",
@@ -327,13 +329,20 @@ impl FeetechBus {
                 per_joint[j] = read_settings(overrides, bus, &at)?;
             }
         }
+        let configure = match table.get("configure") {
+            None => true,
+            Some(v) => v.as_bool().ok_or("configure must be true or false")?,
+        };
         let settings = per_joint
             .iter()
+            .filter(|_| configure)
             .map(|values| {
                 let mut s = vec![("operating_mode", OPERATING_MODE, POSITION_MODE)];
                 s.extend(SETTINGS.iter().zip(values).map(|(s, &v)| (s.0, s.1, v)));
                 s
             })
+            .chain(std::iter::repeat_with(Vec::new))
+            .take(cal.joints.len())
             .collect();
         Ok(BusConfig {
             timeout: Duration::from_millis(timeout_ms),
@@ -489,6 +498,12 @@ impl CyclicDevice for FeetechBus {
             );
         }
         self.torque_off()?;
+        if self.settings.iter().all(Vec::is_empty) {
+            eprintln!(
+                "{}: configure = false: servo settings left as they are",
+                self.name
+            );
+        }
         self.configure()?;
         let mut joints = vec![Default::default(); self.cal.ids.len()];
         self.read(
@@ -845,6 +860,24 @@ mod tests {
         servos.0.lock().unwrap().eeprom_writes = 0;
         bus_with(&servos, setup).start().unwrap();
         assert_eq!(servos.0.lock().unwrap().eeprom_writes, 0);
+    }
+
+    #[test]
+    fn configure_false_writes_no_settings() {
+        let servos = Servos::with(&[1, 2]);
+        for id in [1, 2] {
+            servos.set(id, P_GAIN, 32);
+            servos.set(id, OPERATING_MODE, 3);
+        }
+        bus_with(&servos, "configure = false\np_gain = 8")
+            .start()
+            .unwrap();
+        assert_eq!(servos.0.lock().unwrap().eeprom_writes, 0);
+        assert_eq!(
+            (servos.get(1, P_GAIN.0), servos.get(1, OPERATING_MODE.0)),
+            (32, 3)
+        );
+        assert_eq!(servos.get(1, TORQUE_ENABLE.0), 0, "still torque off");
     }
 
     #[test]
