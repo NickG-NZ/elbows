@@ -1,7 +1,6 @@
 //! `robotview`: a viewer node. Subscribes to robotd's joint state and cameras and shows them in
-//! Rerun: the robot model posed at the measured joints, a plot per joint (measured, and commanded while
-//! robotd commands the joints; in
-//! degrees), and each camera's frames.
+//! Rerun: the robot model posed at the measured joints, per joint an angle plot (measured, and commanded
+//! while robotd commands the joints; degrees) above a velocity plot (deg/s), and each camera's frames.
 //! Use it to check the robot is read correctly (move it by hand with robotd observing) before
 //! controlling it.
 //!
@@ -255,6 +254,11 @@ fn update(
             &format!("joints/{name}/measured"),
             &Scalars::single(deg(s.q_meas[j])),
         )?;
+        log(
+            rec,
+            &format!("velocities/{name}"),
+            &Scalars::single(deg(s.qd_meas[j])),
+        )?;
         // While disabled nothing is commanded: q_cmd just follows q_meas.
         if s.mode != Mode::Disabled as u32 {
             log(
@@ -274,12 +278,15 @@ fn layout(joints: &[String], cameras: &[&str]) -> rerun::blueprint::Blueprint {
         Blueprint, ContainerLike, Grid, Horizontal, Spatial2DView, Spatial3DView, TimeSeriesView,
         Vertical,
     };
+    // Per joint: its angle (measured, commanded) above its velocity.
     let plots: Vec<ContainerLike> = joints
         .iter()
         .map(|j| {
-            TimeSeriesView::new(format!("{j} (deg)"))
-                .with_contents([format!("/joints/{j}/**")])
-                .into()
+            let angle = TimeSeriesView::new(format!("{j} (deg)"))
+                .with_contents([format!("/joints/{j}/**")]);
+            let velocity = TimeSeriesView::new(format!("{j} (deg/s)"))
+                .with_contents([format!("/velocities/{j}")]);
+            Vertical::new([angle.into(), velocity.into()]).into()
         })
         .collect();
     let top = Horizontal::new([

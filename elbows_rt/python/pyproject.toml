@@ -16,6 +16,19 @@ module-name = "elbows_rt._rt"
 python-source = "src"
 features = ["pyo3/extension-module"]
 
-# Rebuild when the Rust sources change, not only this file.
 [tool.uv]
-cache-keys = [{ file = "pyproject.toml" }, { file = "../Cargo.lock" }, { file = "../crates/**/*.rs" }, { file = "../crates/**/Cargo.toml" }]
+# Rebuild when the crates the bindings use change (not robotd or tools).
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "../Cargo.lock" },
+    { file = "../crates/rt-core/**/*.rs" },
+    { file = "../crates/rt-ipc/**/*.rs" },
+    { file = "../crates/rt-net/**/*.rs" },
+    { file = "../crates/rt-node/**/*.rs" },
+    { file = "../crates/rt-py/**/*.rs" },
+    { file = "../crates/rt-core/Cargo.toml" },
+    { file = "../crates/rt-ipc/Cargo.toml" },
+    { file = "../crates/rt-net/Cargo.toml" },
+    { file = "../crates/rt-node/Cargo.toml" },
+    { file = "../crates/rt-py/Cargo.toml" },
+]
