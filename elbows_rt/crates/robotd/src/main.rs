@@ -126,7 +126,7 @@ fn run() -> Result<(), String> {
         .map(|d| d.device.name().to_string())
         .collect();
     let streams = devices::Streams::spawn(&args.robot, streams)?;
-    let mut controller = Controller::new(cfg.plan_limits(), [0.0; MAX_JOINTS]);
+    let mut controller = Controller::new(cfg.plan_limits(), cfg.safety(), [0.0; MAX_JOINTS]);
     if let Some(why) = &observe_only {
         eprintln!("robotd: {why}: observing; enable is refused");
         controller = controller

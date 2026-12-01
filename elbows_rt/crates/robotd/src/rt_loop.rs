@@ -16,7 +16,7 @@ use rt_core::topics::{PLAN, STATE, STATUS};
 use rt_core::trigger::Trigger;
 use rt_node::{Link, Node, NodeError, Publisher, Subscriber};
 
-use crate::controller::{Controller, ModeCommand};
+use crate::controller::{Controller, ModeCommand, Trip};
 use crate::devices::{CONTROL_MODE, Mapped};
 use rt_devices::{DeviceError, JointCommand, Readings};
 
@@ -40,6 +40,8 @@ pub struct CommandOutcome {
 pub enum FaultCause {
     /// This many cycles in a row started late.
     Overruns { consecutive: u32 },
+    /// A safety check on the joints (hold check, tracking error).
+    Safety(Trip),
     /// A device's read or write failed. `device` indexes the RT loop's devices.
     Device {
         device: usize,
@@ -94,9 +96,28 @@ pub struct FaultEvent {
 }
 
 impl FaultEvent {
-    /// For people: `devices` are the RT loop's device names, in order.
-    pub fn describe(&self, devices: &[String]) -> String {
+    /// For people: `devices` are the RT loop's device names, `joints` the robot's, in order.
+    pub fn describe(&self, devices: &[String], joints: &[String]) -> String {
+        let joint = |j: usize| joints.get(j).map_or("?", String::as_str);
+        let deg = f32::to_degrees;
         let why = match self.cause {
+            FaultCause::Safety(Trip::HoldCheck { joint: j, drift }) => format!(
+                "{} drifted {:.1}° while told to hold at enable; torque off. The servo is chasing \
+                 a stale target: power-cycle the servos (unplug their supply)",
+                joint(j),
+                deg(drift)
+            ),
+            FaultCause::Safety(Trip::Tracking { joint: j, error }) => format!(
+                "{} is {:.1}° from its target (collision, too little torque, or ignoring its \
+                 goal); holding where it is",
+                joint(j),
+                deg(error)
+            ),
+            FaultCause::Safety(Trip::TrackingLost { joint: j, error }) => format!(
+                "{} still {:.1}° from where it was told to hold; torque off: support the robot",
+                joint(j),
+                deg(error)
+            ),
             FaultCause::Overruns { consecutive } => format!(
                 "{consecutive} late cycle{} in a row (CPU starved: no RT scheduling, or another \
                  heavy process)",
@@ -215,10 +236,16 @@ impl RtLoop {
                 self.measured
             };
             self.controller.observe(&q_meas);
+            if let Some(trip) = self.controller.supervise(&q_meas, now) {
+                let _ = self.link.faults.try_send(FaultEvent {
+                    cycle: tick.index,
+                    cause: FaultCause::Safety(trip),
+                });
+            }
 
             // Mode commands from the supervisor, applied at the cycle boundary. We decide.
             for req in self.link.commands.try_iter().take(MAX_COMMANDS_PER_CYCLE) {
-                let result = self.controller.command(req.cmd, &q_meas);
+                let result = self.controller.command(req.cmd, &q_meas, now);
                 let mode = self.controller.mode();
                 let _ = self.link.outcomes.try_send(CommandOutcome {
                     id: req.id,
@@ -329,7 +356,7 @@ mod tests {
             },
         };
         assert_eq!(
-            read.describe(&names),
+            read.describe(&names, &[]),
             "cycle 7: [motor_bus] read failed: motor 3: no reply (timed out)"
         );
         let late = FaultEvent {
@@ -337,8 +364,23 @@ mod tests {
             cause: FaultCause::Overruns { consecutive: 10 },
         };
         assert!(
-            late.describe(&names)
+            late.describe(&names, &[])
                 .starts_with("cycle 9: 10 late cycles in a row")
         );
+    }
+
+    #[test]
+    fn safety_faults_name_the_joint() {
+        let joints = ["pan".to_string(), "lift".to_string()];
+        let drift = FaultEvent {
+            cycle: 3,
+            cause: FaultCause::Safety(Trip::HoldCheck {
+                joint: 1,
+                drift: 0.1,
+            }),
+        };
+        let why = drift.describe(&[], &joints);
+        assert!(why.starts_with("cycle 3: lift drifted 5.7°"), "{why}");
+        assert!(why.contains("power-cycle"), "{why}");
     }
 }

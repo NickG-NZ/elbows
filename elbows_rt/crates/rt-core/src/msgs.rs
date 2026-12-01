@@ -77,6 +77,8 @@ pub enum PlanError {
     Expired,
     #[error("robot not enabled")]
     NotEnabled,
+    #[error("enable's hold check still running")]
+    Settling,
 }
 
 impl Plan {

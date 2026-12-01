@@ -27,12 +27,21 @@
 //! max_jump_rad = 0.3
 //! q_min = [-3.14, -2.0, -1.5]       # one per joint; default ±π
 //! q_max = [3.14, 2.0, 1.5]
+//!
+//! [robotd.safety]                   # see `controller`; shown: the defaults
+//! max_speed_rad_s = 1.0             # commanded joint speed limit
+//! hold_check_s = 0.4                # after enable: joints must hold still (0: no check)
+//! hold_check_drift_deg = 3.0
+//! max_tracking_error_deg = 15.0     # |measured - commanded| above this ...
+//! tracking_error_s = 0.3            # ... for this long latches Fault
 //! ```
 
 use std::path::Path;
 
 use rt_core::msgs::{Joints, MAX_JOINTS, PlanLimits};
 use rt_core::rt::RtConfig;
+
+use crate::controller::Safety;
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -48,7 +57,30 @@ pub struct Config {
     pub max_consecutive_overruns: u32,
     pub rt: RtSection,
     pub plan: PlanSection,
+    pub safety: SafetySection,
     pub net: NetSection,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SafetySection {
+    pub max_speed_rad_s: f32,
+    pub hold_check_s: f64,
+    pub hold_check_drift_deg: f32,
+    pub max_tracking_error_deg: f32,
+    pub tracking_error_s: f64,
+}
+
+impl Default for SafetySection {
+    fn default() -> Self {
+        Self {
+            max_speed_rad_s: 1.0,
+            hold_check_s: 0.4,
+            hold_check_drift_deg: 3.0,
+            max_tracking_error_deg: 15.0,
+            tracking_error_s: 0.3,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -79,6 +111,7 @@ impl Default for Config {
             max_consecutive_overruns: 10,
             rt: RtSection::default(),
             plan: PlanSection::default(),
+            safety: SafetySection::default(),
             net: NetSection::default(),
         }
     }
@@ -154,6 +187,27 @@ impl Config {
         if !(self.rate_hz > 0.0 && self.rate_hz.is_finite()) {
             return Err("rate_hz must be positive".into());
         }
+        let s = &self.safety;
+        for (key, v) in [
+            ("max_speed_rad_s", f64::from(s.max_speed_rad_s)),
+            ("hold_check_drift_deg", f64::from(s.hold_check_drift_deg)),
+            (
+                "max_tracking_error_deg",
+                f64::from(s.max_tracking_error_deg),
+            ),
+        ] {
+            if v.is_nan() || v <= 0.0 {
+                return Err(format!("safety.{key} must be positive"));
+            }
+        }
+        for (key, v) in [
+            ("hold_check_s", s.hold_check_s),
+            ("tracking_error_s", s.tracking_error_s),
+        ] {
+            if !(v >= 0.0 && v.is_finite()) {
+                return Err(format!("safety.{key} must be 0 or more seconds"));
+            }
+        }
         Ok(())
     }
 
@@ -164,6 +218,17 @@ impl Config {
             priority: r.priority,
             lock_memory: r.lock_memory,
             required: r.required,
+        }
+    }
+
+    pub fn safety(&self) -> Safety {
+        let s = &self.safety;
+        Safety {
+            max_speed: s.max_speed_rad_s,
+            hold_check_ns: (s.hold_check_s * 1e9) as u64,
+            hold_check_drift: s.hold_check_drift_deg.to_radians(),
+            max_tracking_error: s.max_tracking_error_deg.to_radians(),
+            tracking_error_ns: (s.tracking_error_s * 1e9) as u64,
         }
     }
 

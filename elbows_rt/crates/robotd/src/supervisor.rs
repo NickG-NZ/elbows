@@ -125,7 +125,7 @@ impl Supervisor {
                 self.core.status = Some(status);
             }
             while let Ok(event) = self.core.rt.faults.try_recv() {
-                let why = event.describe(&self.core.rt.device_names);
+                let why = event.describe(&self.core.rt.device_names, &self.core.description.joints);
                 eprintln!("robotd: FAULT at {why}; restart robotd to clear it");
                 self.core.fault = Some(why);
             }

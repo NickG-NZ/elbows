@@ -64,7 +64,9 @@ trait Trigger {
    queued sample for sensors such as the IMU, because the estimator needs all of them.
 2. **State estimation.** Joint positions/velocities from the devices, fused with IMUs where there are any.
 3. **Sample the plan** at the tick time (`t0 + k·dt` interpolation, blending, expiry).
-4. **Low-level control**, then limits, then the safety check (watchdog, joint/velocity limits).
+4. **Low-level control**, then limits, then the safety checks: the plan watchdog, joint limits, a
+   speed limit on the commanded target, a hold check at `enable` (joints told to stay put must not
+   drift) and a tracking-error fault (holds where the robot is, then torque off if it still lags).
 5. **Cyclic bus I/O:** write commands and read servo state.
 6. **Publish** state, commands and cycle timing (start, end, overrun) without blocking.
 
