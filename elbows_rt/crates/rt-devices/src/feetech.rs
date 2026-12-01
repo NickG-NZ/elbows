@@ -9,25 +9,28 @@
 //! usb_serial = "5C93150591"   # or port = "/dev/ttyACM0"
 //! baud = 1000000
 //! timeout_ms = 10             # per-cycle read timeout
-//! # Servo settings, written at start (shown: the defaults). Raw STS3215 register values.
+//! limit_margin = 30           # goals stay this many steps inside each joint's calibrated range
+//! # Servo settings (shown: the defaults). Raw STS3215 register values.
+//! # Kept by the servo (EEPROM): checked at start, written only by `robotctl devices configure`.
 //! p_gain = 16                 # P_Coefficient. LeRobot's value; the factory 32 is shakier
 //! i_gain = 0                  # I_Coefficient
 //! d_gain = 32                 # D_Coefficient
+//! return_delay = 0            # Return_Delay_Time, in 2 µs: how long a servo waits to reply
+//! # Reset at power-up (RAM): written at every start.
 //! acceleration = 254          # Acceleration, in 100 steps/s² (a step is 360°/4096); 0 = no ramp
 //! max_speed = 0               # Goal_Speed, in steps/s; 0 = the servo's top speed
 //! torque_limit = 1000         # Torque_Limit, in 0.1 % of rated torque (1000 = full)
-//! return_delay = 0            # Return_Delay_Time, in 2 µs: how long a servo waits to reply
-//! configure = true            # false: write none of these, leave the servos' settings as they are
-//! limit_margin = 30           # goals stay this many steps inside each joint's calibrated range
 //!
 //! [motor_bus.joint.gripper]   # per-joint overrides of the settings
 //! p_gain = 8
 //! ```
 //!
-//! At start every servo is put in position mode (Operating_Mode 0) and given these settings. Each
-//! register is read first and written only if it differs, then read back. Gains, mode and return
-//! delay live in EEPROM (they persist, and rewriting them every start would wear it); acceleration
-//! speed and torque limit are RAM, reset at power-up.
+//! Every setting is read first and written only if it differs, then read back. The servo keeps
+//! gains, position mode (Operating_Mode 0) and return delay in EEPROM; writing EEPROM while powered
+//! has preceded the stale-target failure below, so `start` never does: it refuses to start if one
+//! differs, naming each. [`CyclicDevice::write_persistent`] (`robotctl devices configure`) writes
+//! them, once at bring-up; power-cycle the servos after. Acceleration, speed and torque limit are
+//! RAM, reset at power-up, so `start` writes them every time.
 //!
 //! Which joints are on the bus, their servo IDs, zero and direction come from the bus's
 //! `joint_ranges` calibration (`<setup>/calibration/<device>_calib.toml`, version 4, written
@@ -117,9 +120,8 @@ struct BusConfig {
 type Setting = (&'static str, (u8, u8), u32);
 
 /// The other keys of the bus's table (`motors` is read by `so101-calibrate`).
-const BUS_KEYS: [&str; 9] = [
+const BUS_KEYS: [&str; 8] = [
     "driver",
-    "configure",
     "limit_margin",
     "usb_serial",
     "port",
@@ -329,6 +331,13 @@ impl FeetechBus {
     fn check_table(cal: &JointRanges, table: &toml::Table) -> Result<BusConfig, String> {
         cal.check()?;
         let is_setting = |k: &str| SETTINGS.iter().any(|s| s.0 == k);
+        if table.contains_key("configure") {
+            return Err(
+                "`configure` is gone: start writes the RAM settings and checks the ones \
+                        the servo keeps; `robotctl devices configure` writes those. Remove it"
+                    .into(),
+            );
+        }
         if let Some(k) = table
             .keys()
             .find(|k| !BUS_KEYS.contains(&k.as_str()) && !is_setting(k))
@@ -379,20 +388,13 @@ impl FeetechBus {
                 per_joint[j] = read_settings(overrides, bus, &at)?;
             }
         }
-        let configure = match table.get("configure") {
-            None => true,
-            Some(v) => v.as_bool().ok_or("configure must be true or false")?,
-        };
         let settings = per_joint
             .iter()
-            .filter(|_| configure)
             .map(|values| {
                 let mut s = vec![("operating_mode", OPERATING_MODE, POSITION_MODE)];
                 s.extend(SETTINGS.iter().zip(values).map(|(s, &v)| (s.0, s.1, v)));
                 s
             })
-            .chain(std::iter::repeat_with(Vec::new))
-            .take(cal.joints.len())
             .collect();
         Ok(BusConfig {
             timeout: Duration::from_millis(timeout_ms),
@@ -455,9 +457,12 @@ impl FeetechBus {
         self.exchange(id, WRITE, &params).map(drop)
     }
 
-    /// Put every servo in position mode with its settings. Writes only registers that differ
-    /// (EEPROM unlocked just for the write), then reads each back.
-    fn configure(&mut self) -> Result<(), DeviceError> {
+    /// Give every servo its settings: each register is read, and written (then read back) only
+    /// if it differs. RAM settings are always written. EEPROM ones (unlocked just for the write)
+    /// only if `eeprom`; otherwise a difference is an error naming every one. Returns the EEPROM
+    /// settings written.
+    fn configure(&mut self, eeprom: bool) -> Result<Vec<String>, DeviceError> {
+        let (mut written, mut differ) = (Vec::new(), Vec::new());
         for i in 0..self.cal.ids.len() {
             let (joint, id) = (self.cal.joints[i].clone(), self.cal.ids[i]);
             for (key, register, want) in self.settings[i].clone() {
@@ -465,12 +470,16 @@ impl FeetechBus {
                 if have == want {
                     continue;
                 }
-                let eeprom = register.0 < EEPROM_END;
-                if eeprom {
+                let in_eeprom = register.0 < EEPROM_END;
+                if in_eeprom && !eeprom {
+                    differ.push(format!("{joint} (servo {id}) {key} is {have}, not {want}"));
+                    continue;
+                }
+                if in_eeprom {
                     self.write_register(id, LOCK, 0)?;
                 }
                 let wrote = self.write_register(id, register, want);
-                if eeprom {
+                if in_eeprom {
                     self.write_register(id, LOCK, 1)?;
                 }
                 wrote?;
@@ -480,15 +489,42 @@ impl FeetechBus {
                         "{joint} (servo {id}): {key} reads {now} after writing {want}"
                     )));
                 }
-                if eeprom {
-                    eprintln!(
-                        "{}: {joint} (servo {id}): {key} {have} -> {want} (saved in the servo)",
-                        self.name
-                    );
+                if in_eeprom {
+                    written.push(format!("{joint} (servo {id}) {key} {have} -> {want}"));
                 }
             }
         }
-        Ok(())
+        if !differ.is_empty() {
+            return Err(DeviceError::Protocol(format!(
+                "settings the servos keep differ from the setup: {}. Write them with `robotctl \
+                 devices configure --setup <setup> {}`, then power-cycle the servos",
+                differ.join("; "),
+                self.name
+            )));
+        }
+        Ok(written)
+    }
+
+    /// Ping every servo, check each still has the Homing_Offset it was calibrated with, and turn
+    /// torque off.
+    fn check_servos(&mut self) -> Result<(), DeviceError> {
+        for i in 0..self.cal.ids.len() {
+            let (joint, id) = (self.cal.joints[i].clone(), self.cal.ids[i]);
+            let calibrated = self.cal.homing_offset[i];
+            self.exchange(id, PING, &[]).map_err(|e| {
+                DeviceError::Protocol(format!(
+                    "{joint} (servo {id}): {e}; check power, cabling and IDs"
+                ))
+            })?;
+            let offset = from_sign_magnitude(self.read_register(id, HOMING_OFFSET)?, 11);
+            if offset != calibrated {
+                return Err(DeviceError::Protocol(format!(
+                    "{joint} (servo {id}): Homing_Offset is {offset}, calibrated with {calibrated}; \
+                     recalibrate"
+                )));
+            }
+        }
+        self.torque_off()
     }
 
     fn torque_off(&mut self) -> Result<(), DeviceError> {
@@ -528,31 +564,10 @@ impl CyclicDevice for FeetechBus {
     }
 
     /// Ping every servo, check each still has the Homing_Offset it was calibrated with, turn torque
-    /// off (until robotd commands, the robot is moved by hand), then configure it.
+    /// off (until robotd commands, the robot is moved by hand), write the RAM settings and check
+    /// the EEPROM ones.
     fn start(&mut self) -> Result<(), DeviceError> {
-        let joints: Vec<(String, u8, i32)> = (0..self.cal.ids.len())
-            .map(|i| {
-                (
-                    self.cal.joints[i].clone(),
-                    self.cal.ids[i],
-                    self.cal.homing_offset[i],
-                )
-            })
-            .collect();
-        for (joint, id, calibrated) in joints {
-            self.exchange(id, PING, &[]).map_err(|e| {
-                DeviceError::Protocol(format!(
-                    "{joint} (servo {id}): {e}; check power, cabling and IDs"
-                ))
-            })?;
-            let offset = from_sign_magnitude(self.read_register(id, HOMING_OFFSET)?, 11);
-            if offset != calibrated {
-                return Err(DeviceError::Protocol(format!(
-                    "{joint} (servo {id}): Homing_Offset is {offset}, calibrated with {calibrated}; \
-                     recalibrate"
-                )));
-            }
-        }
+        self.check_servos()?;
         let unaligned: Vec<&String> = self
             .cal
             .joints
@@ -567,14 +582,7 @@ impl CyclicDevice for FeetechBus {
                 self.name
             );
         }
-        self.torque_off()?;
-        if self.settings.iter().all(Vec::is_empty) {
-            eprintln!(
-                "{}: configure = false: servo settings left as they are",
-                self.name
-            );
-        }
-        self.configure()?;
+        self.configure(false)?;
         let mut joints = vec![Default::default(); self.cal.ids.len()];
         self.read(
             &Tick::default(),
@@ -672,6 +680,12 @@ impl CyclicDevice for FeetechBus {
     fn stop(&mut self) -> Result<(), DeviceError> {
         self.torque_off()
     }
+
+    /// The same checks as `start` (torque off), then every setting, EEPROM ones included.
+    fn write_persistent(&mut self) -> Result<Vec<String>, DeviceError> {
+        self.check_servos()?;
+        self.configure(true)
+    }
 }
 
 /// The settings in `table`, defaulting to `base`. `at` prefixes keys in errors.
@@ -762,10 +776,16 @@ mod tests {
     }
 
     impl Servos {
+        /// Servos already configured with the default settings the servo keeps (EEPROM).
         fn with(ids: &[u8]) -> Self {
             let s = Self::default();
             for &id in ids {
                 s.0.lock().unwrap().regs.insert(id, BTreeMap::new());
+                for (_, register, default, _) in SETTINGS {
+                    if register.0 < EEPROM_END {
+                        s.set(id, register, default);
+                    }
+                }
             }
             s
         }
@@ -1040,6 +1060,19 @@ mod tests {
             servos.set(id, LOCK, 1);
         }
         let setup = "max_speed = 1000\n[joint.b]\np_gain = 8\n";
+        // Start refuses EEPROM settings that differ, naming each, and writes none of them.
+        let e = bus_with(&servos, setup).start().unwrap_err().to_string();
+        assert!(e.contains("b (servo 2) p_gain is 32, not 8"), "{e}");
+        assert!(e.contains("a (servo 1) operating_mode is 3, not 0"), "{e}");
+        assert!(e.contains("robotctl devices configure"), "{e}");
+        assert_eq!(servos.0.lock().unwrap().eeprom_writes, 0);
+        assert_eq!(servos.get(1, P_GAIN.0), 32);
+
+        let written = bus_with(&servos, setup).write_persistent().unwrap();
+        assert!(
+            written.contains(&"b (servo 2) p_gain 32 -> 8".to_string()),
+            "{written:?}"
+        );
         bus_with(&servos, setup).start().unwrap();
         for (id, p) in [(1, 16), (2, 8)] {
             assert_eq!(servos.get(id, P_GAIN.0), p);
@@ -1058,20 +1091,20 @@ mod tests {
     }
 
     #[test]
-    fn configure_false_writes_no_settings() {
+    fn start_writes_ram_settings_every_time() {
         let servos = Servos::with(&[1, 2]);
+        let setup = "torque_limit = 600\nmax_speed = 500";
+        bus_with(&servos, setup).write_persistent().unwrap();
         for id in [1, 2] {
-            servos.set(id, P_GAIN, 32);
-            servos.set(id, OPERATING_MODE, 3);
+            servos.set(id, TORQUE_LIMIT, 1000); // a power cycle resets RAM
+            servos.set(id, GOAL_SPEED, 0);
         }
-        bus_with(&servos, "configure = false\np_gain = 8")
-            .start()
-            .unwrap();
+        servos.0.lock().unwrap().eeprom_writes = 0;
+        bus_with(&servos, setup).start().unwrap();
+        let get16 =
+            |id, (a, _): (u8, u8)| u16::from_le_bytes([servos.get(id, a), servos.get(id, a + 1)]);
+        assert_eq!((get16(1, TORQUE_LIMIT), get16(2, GOAL_SPEED)), (600, 500));
         assert_eq!(servos.0.lock().unwrap().eeprom_writes, 0);
-        assert_eq!(
-            (servos.get(1, P_GAIN.0), servos.get(1, OPERATING_MODE.0)),
-            (32, 3)
-        );
         assert_eq!(servos.get(1, TORQUE_ENABLE.0), 0, "still torque off");
     }
 
@@ -1102,6 +1135,7 @@ mod tests {
                 "torque_limit must be an integer from 0 to 1000",
             ),
             ("limit_margin = -1", "limit_margin must be an integer"),
+            ("configure = false", "`configure` is gone"),
             ("limit_margin = 1500", "leaves no range for a"),
         ] {
             let e = FeetechBus::new("bus", ranges(), &table(setup), Box::new(Servos::default()))

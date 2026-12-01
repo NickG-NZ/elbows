@@ -24,17 +24,18 @@ limit_margin = 30             # goals stay this many steps (360°/4096 each) ins
 # motors = { shoulder_pan = 1, shoulder_lift = 2, elbow_flex = 3, wrist_flex = 4, wrist_roll = 5, gripper = 6 }
 #                             # servo IDs, for so101-calibrate; default: the stock SO-101's 1–6
 
-# Servo settings, written at start: raw STS3215 register values. Each register is read first and
-# written only if it differs. Gains, mode and return delay persist in the servo (EEPROM); the rest
-# reset at power-up.
-configure = true              # false: write none of these, leave the servos' settings as they are
+# Servo settings: raw STS3215 register values. Each is read first and written only if it differs.
+# Kept by the servo (EEPROM), with position mode: robotd only checks these and refuses to start if
+# one differs. Write them once with `robotctl devices configure --setup DIR motor_bus` (robotd
+# stopped, arm supported), then power-cycle the servos.
 p_gain = 16                   # P_Coefficient (factory 32 is shakier)
 i_gain = 0                    # I_Coefficient
 d_gain = 32                   # D_Coefficient
+return_delay = 0              # in 2 µs: how long a servo waits to reply
+# Reset at power-up (RAM): robotd writes these at every start.
 acceleration = 254            # in 100 steps/s²; 0 = no ramp
 max_speed = 0                 # Goal_Speed cap, in steps/s; 0 = the servo's top speed
 torque_limit = 1000           # Torque_Limit, in 0.1 % of rated torque (so101-move uses 600)
-return_delay = 0              # in 2 µs: how long a servo waits to reply
 
 [motor_bus.joint.gripper]     # optional per-joint overrides of the settings above
 p_gain = 8

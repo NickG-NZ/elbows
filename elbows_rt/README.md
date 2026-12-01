@@ -10,7 +10,7 @@ Real-time robot runtime in Rust. Design: [`docs/middleware.md`](../docs/middlewa
 | `rt-devices` | Setup files, discovery, calibration files, device traits, drivers: `feetech` (serial servo bus), `uvc` (webcams) |
 | `robotd` | The robot process: supervisor, RT loop, device threads |
 | `rt-net` | Backend: Zenoh services, node presence, topics that leave the host |
-| `robotctl` | Operator CLI: `status`/`enable`/`hold`/`stop` over Zenoh; `devices list`/`port`/`cameras` |
+| `robotctl` | Operator CLI: `status`/`enable`/`hold`/`stop` over Zenoh; `devices list`/`port`/`cameras`/`configure` |
 | `robotview` | Viewer node: the robot model posed at the measured joints, joint plots and cameras, in [Rerun](https://rerun.io) |
 
 ```bash
@@ -31,15 +31,32 @@ names its joints (up to 64), and every message carries that many; the example se
 Stop `plan_demo` (an example of `rt-node`, in `crates/rt-node/examples/`) and `robotd` holds the
 last target. With no devices, `robotd` treats measured = commanded.
 
-**Hardware.** `[robotd] devices = [...]` in the setup names the device tables robotd runs. A device
-that can't be commanded (the `feetech` driver is read-only: torque off, calibrated joint angles)
-makes robotd observe only and refuse `enable`. Move the robot by hand and watch it:
+**Hardware.** `[robotd] devices = [...]` in the setup names the device tables robotd runs. Every key
+a setup can hold is in `hardware/setups/example/setup.toml`. The `feetech` driver reads calibrated
+joint angles and commands positions. Torque stays off until `enable`, so a disabled robot can be
+moved by hand. A device that can't be commanded makes robotd observe only and refuse `enable`.
 
 ```bash
+# Once per servo bus, with robotd stopped and the arm supported: write the settings the servos
+# keep (gains, mode). robotd only checks them, and refuses to start if they differ. Power-cycle
+# the servos after.
+./target/release/robotctl devices configure --setup ../hardware/setups/so101 motor_bus
+
 ./target/release/robotd --robot so101 --setup ../hardware/setups/so101 --rate-hz 100
 uv tool install rerun-sdk==0.43.2     # once: the Rerun viewer, same version as the SDK
 ./target/release/robotview --robot so101 --urdf ../elbows_sim/src/elbows_sim/robots/so101/upstream/so101_new_calib.urdf
+./target/release/robotctl --robot so101 enable    # torque on, holding where the arm is
 ```
+
+After `enable`, the joints must hold still for 0.4 s before plans are accepted. A joint that drifts
+means a servo is chasing a stale target: robotd turns torque off and faults, and the servos need a
+power cycle. While running, the commanded target moves at most `max_speed_rad_s`. A joint that lags
+its target too long faults: robotd holds where the arm is, then turns torque off if it still lags.
+Limits and checks are set in `[robotd.plan]` and `[robotd.safety]`. Keep the servos' power switch
+within reach: if robotd dies, the servos hold their last goal with torque on.
+
+Policies in Python use the `elbows_rt` client (`elbows_rt/python/`). `uv run elbows-learn deploy RUN
+--target …` runs a trained `elbows_learn` policy on the robot, sending plans.
 
 `robotview --save FILE.rrd` records instead of opening the viewer; `--remote ENDPOINT` runs it from
 another machine (joints only: camera frames stay on the robot's host). Cameras (`driver = "uvc"`)

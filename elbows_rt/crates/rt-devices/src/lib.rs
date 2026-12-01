@@ -6,7 +6,7 @@
 //! - [`calibration`]: calibration files (in-situ per rig, characterization per unit).
 //! - [`serial`]: a [`Transport`] over a serial port.
 //! - [`interfaces`]: what cyclic devices exchange: per-joint state and command interfaces, sensors.
-//! - [`feetech`]: Feetech STS servos on a serial bus (read-only so far).
+//! - [`feetech`]: Feetech STS servos on a serial bus, position mode.
 //! - [`camera`]: USB webcams (UVC), publishing frames.
 //! - [`open`]: build the driver a setup's device table names (its `driver` key).
 //!
@@ -91,6 +91,12 @@ pub trait CyclicDevice: Send {
     fn write(&mut self, tick: &Tick, commands: &[JointCommand]) -> Result<(), DeviceError>;
     /// Shutdown: bring to a safe state (hold, then torque off where that is safe).
     fn stop(&mut self) -> Result<(), DeviceError>;
+    /// Write the settings the device keeps across power cycles (e.g. servo EEPROM) from the setup.
+    /// Bring-up only, run by an operator (`robotctl devices configure`), never by robotd, whose
+    /// `start` only checks them. Returns what changed, for people. Default: nothing to write.
+    fn write_persistent(&mut self) -> Result<Vec<String>, DeviceError> {
+        Ok(Vec::new())
+    }
 }
 
 /// A device that streams on its own thread and publishes what it reads.

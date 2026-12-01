@@ -5,7 +5,12 @@
 //! robotctl devices list                          connected serial ports and their USB serial numbers
 //! robotctl devices port --setup DIR <device>     current port of a device in a robot setup
 //! robotctl devices cameras                       connected cameras: index, name, unique ID
+//! robotctl devices configure --setup DIR <device>  write the settings a device keeps (EEPROM)
 //! ```
+//!
+//! `devices configure` is bring-up: robotd only checks those settings and refuses to start if they
+//! differ from the setup. Stop robotd first (it needs the port), support the arm (torque goes off),
+//! and power-cycle the servos afterwards.
 //!
 //! Commands go to robotd over Zenoh (default endpoint `tcp/127.0.0.1:7447`); robotd's RT thread
 //! decides whether to apply them, and its answer is printed. Exits non-zero if refused or unreachable.
@@ -24,7 +29,8 @@ const USAGE: &str = "usage:
   robotctl --robot NAME status|enable|hold|stop [--connect ENDPOINT] [--json]
   robotctl devices list
   robotctl devices port --setup DIR DEVICE
-  robotctl devices cameras";
+  robotctl devices cameras
+  robotctl devices configure --setup DIR DEVICE";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -34,6 +40,8 @@ fn main() -> ExitCode {
         ["devices", "cameras"] => cameras(),
         ["devices", "port", "--setup", setup, device]
         | ["devices", "port", device, "--setup", setup] => port(setup, device),
+        ["devices", "configure", "--setup", setup, device]
+        | ["devices", "configure", device, "--setup", setup] => configure(setup, device),
         ["-h" | "--help" | "help"] => {
             println!("{USAGE}");
             Ok(())
@@ -121,6 +129,27 @@ fn list() -> Result<(), String> {
 fn cameras() -> Result<(), String> {
     for c in camera::list()? {
         println!("{}\t{}\tunique_id={}", c.index, c.name, c.unique_id);
+    }
+    Ok(())
+}
+
+fn configure(setup: &str, device: &str) -> Result<(), String> {
+    let setup = Setup::load(setup).map_err(|e| e.to_string())?;
+    let rt_devices::Device::Cyclic(mut dev) =
+        rt_devices::open(&setup, device).map_err(|e| e.to_string())?
+    else {
+        return Err(format!("[{device}] keeps no settings to write"));
+    };
+    let written = dev
+        .write_persistent()
+        .map_err(|e| format!("[{device}]: {e}"))?;
+    if written.is_empty() {
+        println!("[{device}]: already as the setup says; nothing written");
+    } else {
+        for w in &written {
+            println!("[{device}]: {w}");
+        }
+        println!("[{device}]: written. Power-cycle the servos before starting robotd.");
     }
     Ok(())
 }

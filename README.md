@@ -134,6 +134,18 @@ robotview --robot so101 --urdf elbows_sim/src/elbows_sim/robots/so101/upstream/s
 robotctl --robot so101 status
 ```
 
+To move the arm, first write the servos' settings, once, with robotd stopped and the arm
+supported, then power-cycle the servos. After that, enable it (torque on, holding where it is) and
+run a trained policy, which sends plans to robotd:
+
+```bash
+robotctl devices configure --setup hardware/setups/so101 motor_bus
+robotctl --robot so101 enable
+uv run elbows-learn train so101_pose_ppo                        # ~7 min on a laptop CPU
+uv run elbows-learn deploy runs/so101_pose_ppo-mujoco-s0 --target 0 -30 30 60 0 10 --duration 10
+robotctl --robot so101 stop                                     # torque off: support the arm
+```
+
 See [`elbows_rt/README.md`](elbows_rt/README.md) for more.
 
 ---
