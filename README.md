@@ -76,6 +76,59 @@ uv run ar ledger cartpole-swingup
 To run many research agents in parallel in the cloud, see
 [`autoresearch/README.md`](autoresearch/README.md) and [`docs/agent-infra.md`](docs/agent-infra.md).
 
+**Run the real-time runtime with a robot and camera.** With Rust 1.89+ installed, build the
+runtime and discover the connected devices:
+
+```bash
+cd elbows_rt
+cargo build --release
+./target/release/robotctl devices list
+./target/release/robotctl devices cameras
+```
+
+For a calibrated SO-101, configure `hardware/setups/so101/setup.toml` with the USB serial and
+camera name or unique ID reported above:
+
+```toml
+[motor_bus]
+driver = "feetech"
+usb_serial = "YOUR_USB_SERIAL"
+
+[wrist_camera]
+driver = "uvc"
+camera = "YOUR_CAMERA_NAME_OR_ID"
+width = 640
+height = 480
+fps = 30
+
+[robotd]
+joints = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
+devices = ["motor_bus", "wrist_camera"]
+```
+
+The motor bus requires `calibration/motor_bus_calib.toml` in that setup directory; see
+[hardware setup and calibration](hardware/README.md#calibration). Setup files and calibration
+are local to your rig. From `elbows_rt/`, run:
+
+```bash
+# Terminal 1: robot runtime; also starts the robotd-wrist_camera node
+./target/release/robotd --robot so101 --setup ../hardware/setups/so101 --rate-hz 100
+
+# Terminal 2 (also in elbows_rt/): view the robot's joints and camera feed
+uv tool install rerun-sdk==0.43.2  # once: viewer version matching the Rust SDK
+./target/release/robotview --robot so101 \
+  --urdf ../elbows_sim/src/elbows_sim/robots/so101/upstream/so101_new_calib.urdf
+
+# Terminal 3 (also in elbows_rt/): inspect runtime status and connected nodes
+./target/release/robotctl --robot so101 status
+```
+
+The Feetech driver currently observes joint positions with torque off and refuses `enable`;
+support the arm and move it by hand to see the model update. The camera node publishes RGB
+frames on `so101/camera/wrist_camera`; run the viewer on the same host to see them. On macOS,
+allow camera access for your terminal when prompted. Press Ctrl-C in the `robotd` terminal to
+shut down the runtime and camera. See [`elbows_rt/README.md`](elbows_rt/README.md) for more options.
+
 **Secrets.** Credentials (e.g. for Modal) are managed in [Doppler](https://www.doppler.com). Run
 commands that need them as `doppler run -- <cmd>`. Never commit `.env` files.
 
@@ -87,15 +140,6 @@ uv run --group dev ruff check . && uv run --group dev ruff format .   # lint and
 ```
 
 Conventions for humans and coding agents are in [`AGENTS.md`](AGENTS.md).
-
-## Status
-
-elbows is in early development and its interfaces will change.
-
-- **Working today:** MuJoCo and MJX backends, a reaching task, PPO training and video evaluation, and the
-  parallel autoresearch harness with a CPU cart-pole task.
-- **Next:** GPU simulation (Isaac Lab, MJWarp), system identification and actuator modelling,
-  world models and neural simulators, and evaluation on real hardware.
 
 ## License
 
