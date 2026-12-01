@@ -182,7 +182,7 @@ def test_realign_upgrades_a_version_2_file(tmp_path):
     stops.write_text("[g]\nlower = -11.4\nupper = 113.1\n")
     joint_ranges._realign(path, joint_ranges.load_sim_stops(stops), stops)
     cal = Calibration.load(path, "joint_ranges", joint_ranges.VERSION)
-    assert joint_ranges.VERSION == 3 and cal.data["sim_center"] == [2048 - 579] and cal.data["sim_aligned"] == [True]
+    assert joint_ranges.VERSION == 4 and cal.data["sim_center"] == [2048 - 579] and cal.data["sim_aligned"] == [True]
     assert cal.method.startswith("hand sweep; sim_center from ")
 
 
@@ -195,3 +195,22 @@ def test_align_with_one_stop_puts_that_real_stop_at_the_cad_one():
         assert s * joint_ranges.deg(t - sc) == pytest.approx(-96.9, abs=0.1)
     assert out["sim_aligned"] == [True, True]
     assert "one stop" in joint_ranges.alignment_table(out, stops)
+
+
+def test_measured_corrections_add_up_and_survive_realign(tmp_path):
+    from hardware import Calibration
+
+    data = {"joints": ["e", "w"], "ids": [3, 4], "homing_offset": [0, 0], "center": [2048, 2048]}
+    data |= {"min": [939, 879], "max": [3158, 3217], "direction": [1, -1], "ticks_per_rev": 4096}
+    path = Calibration("joint_ranges", 3, "motor_bus", data, method="hand sweep").save(tmp_path / "jr.toml")
+    stops = tmp_path / "missing.toml"
+    joint_ranges._realign(path, {}, stops, {"e": 3.9, "w": -1.6})
+    joint_ranges._realign(path, {}, stops, {"e": 0.1})
+    joint_ranges._realign(path, {}, stops)  # --align alone keeps the corrections
+    d = Calibration.load(path, "joint_ranges", 4).data
+    assert d["sim_correction"] == [4.0, -1.6]
+    for t, sc, s, e in zip([2048, 2048], d["sim_center"], [1, -1], [4.0, -1.6], strict=True):
+        # The tick that used to read e now reads 0 (to within a tick).
+        assert s * joint_ranges.deg(t + s * joint_ranges._ticks(e) - sc) == pytest.approx(0, abs=0.1)
+    with pytest.raises(SystemExit, match="unknown joints"):
+        joint_ranges._realign(path, {}, stops, {"x": 1.0})

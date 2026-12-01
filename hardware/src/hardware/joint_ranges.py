@@ -8,6 +8,7 @@ direction, which records whether its motor turns the same way as the joint.
     uv run calibrate-joints --setup hardware/setups/so101 --write-servos  # also centre the servos
     uv run calibrate-joints --setup hardware/setups/so101 --check         # live angles from the saved file
     uv run calibrate-joints --setup hardware/setups/so101 --align         # redo sim_center, no arm needed
+    uv run calibrate-joints --setup hardware/setups/so101 --correct elbow_flex=3.9  # a measured zero error
 
 `--write-servos` centres each servo: it writes Homing_Offset to EEPROM so the midpoint of the joint's range
 reads 2048 (half a turn from the 0/4095 wrap, so no range under 360 deg crosses it), then writes the range
@@ -26,6 +27,8 @@ Saved as kind `joint_ranges`, version 3, at `<setup>/calibration/<device>_calib.
                        -1 if opposite
     sim_center         Present_Position at the sim's zero (the URDF's q = 0)
     sim_aligned        whether sim_center came from the joint's CAD end stops; if not, sim_center = center
+    sim_correction     measured zero error (deg) on top of that, e.g. from an inclinometer: how much the joint
+                       read too high. sim_center includes it
     ticks_per_rev      4096
 
 All positions are motor ticks. Joint angle (rad), matching the sim = direction * wrap(position - sim_center)
@@ -36,7 +39,9 @@ sim_center assumes the real range's midpoint is the CAD range's midpoint: with t
 `center` is at sim angle b = (lower + upper) / 2, so sim_center = center - direction * b (in ticks). A
 joint with only one CAD stop (the other side's contact isn't its own) puts that real stop at the CAD one
 instead. This corrects where the URDF's zero sits in the joint's range; it can't see CAD-vs-reality errors
-that move one end stop and not the other. Version 1 had no `direction`, version 2 no `sim_center`.
+that move one end stop and not the other. `--correct joint=deg` adds a measured error to
+sim_correction (deg = reading minus true angle); `--align` keeps it. Version 1 had no `direction`, version 2
+no `sim_center`, version 3 no `sim_correction`.
 """
 
 from __future__ import annotations
@@ -61,7 +66,7 @@ from .setup import Setup
 # depend on elbows_sim.
 SO101_SIM_STOPS = Path(__file__).parents[3] / "elbows_sim/src/elbows_sim/robots/so101/cad_stops.toml"
 
-KIND, VERSION = "joint_ranges", 3
+KIND, VERSION = "joint_ranges", 4
 DRIVER = "feetech"  # the `driver` of the setup.toml table this calibrates
 HALF = TICKS_PER_REV // 2
 SO101_MOTORS = {
@@ -238,24 +243,38 @@ def align(data: dict, stops: Stops) -> dict:
         else:
             sim_center.append(c)
         aligned.append(cl is not None or cu is not None)
-    return {**data, "sim_center": sim_center, "sim_aligned": aligned}
+    # A joint that reads `e` too high has its zero `e` further along: q = direction * (t - sim_center).
+    correction = data.get("sim_correction", [0.0] * len(sim_center))
+    sim_center = [sc + s * _ticks(e) for sc, s, e in zip(sim_center, data["direction"], correction, strict=True)]
+    return {**data, "sim_center": sim_center, "sim_aligned": aligned, "sim_correction": correction}
 
 
 def alignment_table(data: dict, stops: Stops) -> str:
     """Each joint's real range in sim coordinates next to its CAD range."""
-    rows = [f"{'joint':<15}{'real range':>17}{'CAD range':>17}{'width diff':>12}{'sim at mid':>12}   (deg)"]
-    for n, c, sc, a, b, s in zip(
-        data["joints"], data["center"], data["sim_center"], data["min"], data["max"], data["direction"], strict=True
+    rows = [
+        f"{'joint':<15}{'real range':>17}{'CAD range':>17}{'width diff':>12}{'sim at mid':>12}{'measured':>10}   (deg)"
+    ]
+    correction = data.get("sim_correction", [0.0] * len(data["joints"]))
+    for n, c, sc, a, b, s, e in zip(
+        data["joints"],
+        data["center"],
+        data["sim_center"],
+        data["min"],
+        data["max"],
+        data["direction"],
+        correction,
+        strict=True,
     ):
         lo, hi = sorted((s * deg(a - sc), s * deg(b - sc)))
         real = f"{lo:+.1f} .. {hi:+.1f}"
+        measured = f"{e:+10.1f}" if e else ""
         if n not in stops:
-            rows.append(f"{n:<15}{real:>17}   no CAD stops: sim zero = range midpoint")
+            rows.append(f"{n:<15}{real:>17}   no CAD stops: sim zero = range midpoint{measured}")
             continue
         cl, cu = stops[n]
         cad = f"{'?' if cl is None else f'{cl:+.1f}'} .. {'?' if cu is None else f'{cu:+.1f}'}"
         width = f"{(hi - lo) - (cu - cl):+.1f}" if cl is not None and cu is not None else "one stop"
-        rows.append(f"{n:<15}{real:>17}{cad:>17}{width:>12}{s * deg(c - sc):>+12.1f}")
+        rows.append(f"{n:<15}{real:>17}{cad:>17}{width:>12}{s * deg(c - sc):>+12.1f}{measured}")
     return "\n".join(rows)
 
 
@@ -389,6 +408,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--check", action="store_true", help="show live angles using the saved calibration")
     p.add_argument("--align", action="store_true", help="recompute the saved calibration's sim_center (no arm needed)")
     p.add_argument("--sim-stops", type=Path, default=SO101_SIM_STOPS, help="CAD end stops (default: stock SO-101's)")
+    p.add_argument(
+        "--correct",
+        nargs="+",
+        metavar="JOINT=DEG",
+        help="add measured zero errors (reading minus true angle, deg) to the saved calibration (no arm needed)",
+    )
     args = p.parse_args(argv)
     stops = load_sim_stops(args.sim_stops) if args.sim_stops.is_file() else {}
     if not stops:
@@ -400,8 +425,8 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(f"[{args.device}] has driver = {device.get('driver')!r}; this calibrates {DRIVER!r} servos")
     motors = device.get("motors", SO101_MOTORS)  # optional `motors = { name = id, … }` in setup.toml
     path = setup.calibration_path(args.device)
-    if args.align:
-        _realign(path, stops, args.sim_stops)
+    if args.align or args.correct:
+        _realign(path, stops, args.sim_stops, _parse_corrections(args.correct or []))
         return
     port = args.port or find_port(device["usb_serial"])
 
@@ -440,13 +465,33 @@ def _short(path: Path) -> str:
         return str(path)
 
 
-def _realign(path: Path, stops: Stops, stops_path: Path) -> None:
-    """Recompute sim_center in a saved calibration (version 2 or 3) from `stops`, and save it as version 3."""
-    try:
-        cal = Calibration.load(path, KIND, VERSION)
-    except CalibrationError:
-        cal = Calibration.load(path, KIND, 2)
-    cal.data = align(cal.data, stops)
+def _parse_corrections(items: list[str]) -> dict[str, float]:
+    out = {}
+    for item in items:
+        joint, sep, value = item.partition("=")
+        if not sep:
+            raise SystemExit(f"--correct takes JOINT=DEG, got {item!r}")
+        out[joint] = float(value)
+    return out
+
+
+def _realign(path: Path, stops: Stops, stops_path: Path, corrections: dict[str, float] | None = None) -> None:
+    """Recompute sim_center in a saved calibration (version 2 to 4) from `stops`, after adding `corrections`
+    (joint -> deg) to its sim_correction, and save it as the current version."""
+    for version in (VERSION, 3, 2):
+        try:
+            cal = Calibration.load(path, KIND, version)
+            break
+        except CalibrationError:
+            if version == 2:
+                raise
+    joints = cal.data["joints"]
+    if unknown := set(corrections or {}) - set(joints):
+        raise SystemExit(f"--correct: unknown joints {sorted(unknown)}; joints are {joints}")
+    correction = list(cal.data.get("sim_correction", [0.0] * len(joints)))
+    for j, e in (corrections or {}).items():
+        correction[joints.index(j)] = round(correction[joints.index(j)] + e, 2)
+    cal.data = align({**cal.data, "sim_correction": correction}, stops)
     print(alignment_table(cal.data, stops))
     cal.version = VERSION
     cal.method = cal.method.split("; sim_center")[0] + (f"; sim_center from {_short(stops_path)}" if stops else "")
