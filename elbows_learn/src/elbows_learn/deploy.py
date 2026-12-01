@@ -35,12 +35,12 @@ from pathlib import Path
 import numpy as np
 import torch
 from elbows_sim.core.env import TaskEnv
+from elbows_sim.tasks import So101Pose
 
 from elbows_sim import make
 
 from .rl import MLPPolicy
 
-DEPLOYABLE = ("so101_pose",)
 # robotd's hold check after `enable` refuses plans for 0.4 s.
 SETTLE_S = 0.5
 DEFAULT_ENDPOINT = "tcp/127.0.0.1:7447"
@@ -69,12 +69,12 @@ class PolicyController:
         checkpoint = run / "policy.pt" if run.is_dir() else run
         self.policy, saved = MLPPolicy.load(checkpoint)
         self.recipe = saved["recipe"]
-        task_name = self.recipe["task"]
-        if task_name not in DEPLOYABLE:
-            raise ValueError(f"task {task_name!r} can't run from joint state alone (only {DEPLOYABLE})")
         # The task (with a one-env sim) gives the observation, joint names and action mapping; it is never stepped.
-        self.env: TaskEnv = make(task_name, backend="mujoco", num_envs=1, **self.recipe["task_kwargs"])
-        self.task = self.env.task
+        self.env: TaskEnv = make(self.recipe["task"], backend="mujoco", num_envs=1, **self.recipe["task_kwargs"])
+        if not isinstance(self.env.task, So101Pose):
+            task_name = self.recipe["task"]
+            raise TypeError(f"task {task_name!r} can't run from joint state alone (only so101_pose can)")
+        self.task: So101Pose = self.env.task
         self.sim = self.env.sim
         self.joints: list[str] = list(self.task.scene.actuated_joints)
         self.control_dt = self.env.spec.control_dt
@@ -101,7 +101,7 @@ class PolicyController:
 
     def random_target(self, seed: int) -> np.ndarray:
         """A target drawn as in training (within the task's range_fraction)."""
-        return self.task._sample_pose(1, torch.Generator().manual_seed(seed))[0].numpy()
+        return self.task.sample_pose(1, torch.Generator().manual_seed(seed))[0].numpy()
 
     def reset(self) -> None:
         self.previous_positions = None

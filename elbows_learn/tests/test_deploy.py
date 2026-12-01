@@ -55,5 +55,5 @@ def test_refuses_bad_targets_and_tasks(tmp_path):
         controller.set_target(np.zeros(3))
     with pytest.raises(ValueError):
         controller.set_target(controller.upper + 0.5)
-    with pytest.raises(ValueError, match="joint state alone"):
+    with pytest.raises(TypeError, match="joint state alone"):
         PolicyController(_checkpoint(tmp_path, "so101_dance_ppo_smoke"))

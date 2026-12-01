@@ -21,6 +21,8 @@ from ..scenes import ARM_TABLETOP
 
 class So101Pose(Task):
     instruction = "move the arm to the target pose"
+    # Each env's target joint positions (rad) [num_envs, joints], allocated in `bind`.
+    target: torch.Tensor
 
     def __init__(
         self,
@@ -63,16 +65,17 @@ class So101Pose(Task):
     def observation_spec(self) -> dict[str, TensorSpec]:
         return {"policy": TensorSpec((3 * self.num_joints,))}
 
-    def _sample_pose(self, n: int, rng: torch.Generator) -> torch.Tensor:
+    def sample_pose(self, n: int, rng: torch.Generator) -> torch.Tensor:
+        """`n` random poses (rad) [n, joints], within `range_fraction` of each joint's range."""
         u = torch.rand(n, self.num_joints, generator=rng) * 2 - 1
         return (self._mid.cpu() + self.range_fraction * self._half.cpu() * u).to(self.device)
 
     def reset(self, sim: Sim, env_ids: torch.Tensor, rng: torch.Generator) -> None:
         n = len(env_ids)
         sim.reset(env_ids)
-        q = self._sample_pose(n, rng)
+        q = self.sample_pose(n, rng)
         sim.set_joint_state(env_ids, q, torch.zeros_like(q))
-        self.target[env_ids] = self._sample_pose(n, rng)
+        self.target[env_ids] = self.sample_pose(n, rng)
 
     def _normalise(self, q: torch.Tensor) -> torch.Tensor:
         return (q - self._mid) / self._half
