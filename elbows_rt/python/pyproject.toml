@@ -1,0 +1,14 @@
+[project]
+name = "elbows-rt"
+version = "0.1.0"
+description = "Python client for robotd: robot state, plans and commands over Zenoh"
+requires-python = ">=3.11"
+# Same Zenoh release as elbows_rt's Rust crates (Cargo.lock), so the protocols match.
+dependencies = ["eclipse-zenoh==1.10.2", "numpy>=1.26"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/elbows_rt"]
