@@ -28,6 +28,8 @@ This file is the shared agent guide; `CLAUDE.md` is a symlink to it, so edit `AG
 - Lint/format: `uv run --group dev ruff check . && uv run --group dev ruff format .`
 - Tests: `uv run --group dev pytest -q`
 - Use modern typing (`list[str]`, `X | None`) and keep modules small.
+- Never add to or change any README without asking the user first. Put design notes in `docs/`
+  and usage in module docs instead.
 - Rust (in `elbows_rt/`): `cargo fmt && cargo clippy --all-targets && cargo test`. Every `unsafe`
   block gets a `// SAFETY:` comment.
 
