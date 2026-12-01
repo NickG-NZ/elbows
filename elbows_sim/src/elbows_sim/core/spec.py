@@ -26,8 +26,9 @@ class RobotSpec:
 
     Limits: the URDF's joint limits are the *command* range (actions map onto them, a software
     safety margin). `hard_stops` (joint -> (lower, upper) rad) are the physical end stops where the
-    joint actually stops; a position command range reaching past a stop is clipped to it. Joints without
-    one stop at their URDF limits.
+    joint actually stops; a target past one just presses the joint into it. Joints without one stop at
+    their URDF limits. `clip_commands_to_stops` shrinks a position command range reaching past a stop to
+    the stop instead, which changes how actions map onto that joint (off, so policies keep their mapping).
     """
 
     urdf: Path
@@ -35,6 +36,7 @@ class RobotSpec:
     hard_stops: dict[str, tuple[float, float]] = field(default_factory=dict)
     mount: str = "robot_mount"
     self_collision: bool = False
+    clip_commands_to_stops: bool = False
 
 
 @dataclass(frozen=True)

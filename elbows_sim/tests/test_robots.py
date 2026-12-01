@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import math
 import struct
 from pathlib import Path
@@ -86,9 +85,7 @@ def test_custom_urdf_joint_order_follows_the_chain(six_dof_urdf):
 
 def test_stock_actuators_are_sts3215():
     acts = so101_robot().actuators
-    assert set(acts) == set(STOCK_JOINTS)
-    # The same servo everywhere; only how the gripper's action maps onto its range differs.
-    assert len({dataclasses.replace(a, action_origin="zero") for a in acts.values()}) == 1
+    assert set(acts) == set(STOCK_JOINTS) and len(set(acts.values())) == 1
     s = acts["shoulder_pan"]
     assert isinstance(s, PositionServo)
     assert s.stall_torque == pytest.approx(30 * 9.80665 / 100, abs=1e-3)  # 30 kg·cm
@@ -273,31 +270,35 @@ def test_wrist_roll_hard_stop_and_command_range():
     env.close()
 
 
-def test_command_range_is_clipped_to_a_narrower_stop(tmp_path):
+def test_narrower_stop_keeps_the_command_range_unless_clipped(tmp_path):
     f = tmp_path / "stops.toml"
     f.write_text("[wrist_roll]\nlower = -100\nupper = 100\n")  # inside the URDF's -157.2..+162.8 deg
-    sim = _make_with_stops(f)
     j = STOCK_JOINTS.index("wrist_roll")
-    torch.testing.assert_close(sim.joint_limits()[j], torch.tensor([-100.0, 100.0]).deg2rad(), atol=1e-4, rtol=0)
-    act = sim.model.actuator(sim._act_ids[j])
-    np.testing.assert_allclose(np.degrees(act.ctrlrange), [-100, 100], atol=1e-3)  # full command = the stop
+    for clip, command in [(False, [-157.2, 162.8]), (True, [-100, 100])]:
+        sim = _make_with_stops(f, clip=clip)
+        torch.testing.assert_close(sim.joint_limits()[j], torch.tensor([-100.0, 100.0]).deg2rad(), atol=1e-4, rtol=0)
+        np.testing.assert_allclose(np.degrees(sim.model.actuator(sim._act_ids[j]).ctrlrange), command, atol=0.05)
     f.write_text("[wrist_roll]\nlower = 170\nupper = 175\n")  # past the whole command range
     with pytest.raises(ValueError, match="leaves none"):
-        _make_with_stops(f)
+        _make_with_stops(f, clip=True)
 
 
-def test_stock_elbow_command_stops_at_its_stop():
+def test_stock_elbow_command_range_is_the_urdf_limits():
     sim = _make_with_stops(STOCK_HARD_STOPS)
-    act = sim.model.actuator(sim._act_ids[STOCK_JOINTS.index("elbow_flex")])
-    np.testing.assert_allclose(np.degrees(act.ctrlrange), [-96.8, 90.4], atol=0.05)  # URDF +96.8 clipped
+    j = STOCK_JOINTS.index("elbow_flex")
+    np.testing.assert_allclose(np.degrees(sim.model.actuator(sim._act_ids[j]).ctrlrange), [-96.8, 96.8], atol=0.05)
+    np.testing.assert_allclose(np.degrees(sim.joint_limits()[j]), [-96.9, 90.4], atol=0.05)  # the physical stops
 
 
-def _make_with_stops(path):
+def _make_with_stops(path, clip=False):
+    return _make_with_robot(so101_robot(hard_stops=path, clip_commands_to_stops=clip))
+
+
+def _make_with_robot(r):
     from elbows_sim.backends.mujoco_cpu import MujocoSim
     from elbows_sim.core.spec import SceneSpec
     from elbows_sim.scenes import ARM_TABLETOP
 
-    r = so101_robot(hard_stops=path)
     return MujocoSim(SceneSpec("x", {"mjcf": ARM_TABLETOP}, STOCK_JOINTS, robot=r), num_envs=1)
 
 
@@ -334,13 +335,29 @@ def test_dance_accepts_bpm_list():
     env.close()
 
 
-def test_so101_action_zero_is_the_zero_pose_except_the_gripper():
+def test_so101_actions_map_onto_the_urdf_limits_as_before():
+    # Policies trained on the SO-101 depend on this mapping: a = 0 is the middle of each URDF range.
     sim = _make_with_stops(STOCK_HARD_STOPS)
-    for a, elbow, gripper in [(0.0, 0.0, 45.0), (1.0, 90.4, 100.0), (-1.0, -96.8, -10.0), (0.5, 45.2, 72.5)]:
+    for a, elbow, wrist_roll, gripper in [
+        (0.0, 0.0, 2.8, 45.0),
+        (1.0, 96.8, 162.8, 100.0),
+        (-1.0, -96.8, -157.2, -10.0),
+    ]:
         sim.set_action(torch.full((1, 6), a))
         ctrl = np.degrees(sim.datas[0].ctrl[sim._act_ids])
-        assert ctrl[STOCK_JOINTS.index("elbow_flex")] == pytest.approx(elbow, abs=0.05)
-        assert ctrl[STOCK_JOINTS.index("gripper")] == pytest.approx(gripper, abs=0.05)  # "middle"
+        got = [ctrl[STOCK_JOINTS.index(n)] for n in ("elbow_flex", "wrist_roll", "gripper")]
+        np.testing.assert_allclose(got, [elbow, wrist_roll, gripper], atol=0.05)
+
+
+def test_action_origin_zero_is_opt_in(tmp_path):
+    f = tmp_path / "a.toml"
+    f.write_text(f'[default]\n{SERVO}\n[joints.wrist_roll]\naction_origin = "zero"\n')
+    r = so101_robot(actuators=f)
+    sim = _make_with_robot(r)
+    j = STOCK_JOINTS.index("wrist_roll")
+    for a, q in [(0.0, 0.0), (1.0, 162.8), (-1.0, -157.2), (0.5, 81.4)]:
+        sim.set_action(torch.full((1, 6), a))
+        assert np.degrees(sim.datas[0].ctrl[sim._act_ids][j]) == pytest.approx(q, abs=0.05)
 
 
 def test_joint_table_without_type_inherits_default(tmp_path):

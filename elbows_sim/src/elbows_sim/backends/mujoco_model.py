@@ -69,7 +69,7 @@ def _attach_robot(spec: mujoco.MjSpec, robot: RobotSpec) -> None:
     for name, servo in robot.actuators.items():
         if name not in joints:
             raise KeyError(f"joint {name!r} not found in {robot.urdf.name}")
-        add_actuator(spec, joints[name], servo, robot.hard_stops.get(name))
+        add_actuator(spec, joints[name], servo, robot.hard_stops.get(name), robot.clip_commands_to_stops)
 
 
 def _resolve_mesh(file: str, urdf: Path) -> str:

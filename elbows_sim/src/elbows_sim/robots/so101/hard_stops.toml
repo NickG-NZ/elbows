@@ -1,5 +1,6 @@
 # Physical end stops of the stock SO-101 follower (degrees, joint zero as in so101_new_calib.urdf), which the
-# sim enforces. A URDF command limit past a stop is clipped to it (elbow_flex's +96.8 becomes +90.4).
+# sim enforces. The URDF limits stay the command range; a target past a stop presses the joint into it
+# (elbow_flex's +96.8 command limit is past its +90.4 stop).
 # From the CAD unless a source says otherwise: `elbows_sim/scripts/hard_stop_sweep.py` finds where moving and
 # fixed meshes first collide, and each source compares it with the real arm's measured range.
 # `calibrate-joints --align` (hardware/) uses these to put each real joint's zero where the sim's is.

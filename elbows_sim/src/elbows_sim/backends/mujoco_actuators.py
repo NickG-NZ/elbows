@@ -8,11 +8,15 @@ from ..core.actuators import Actuator, DCMotor, PositionServo
 
 
 def add_actuator(
-    spec: mujoco.MjSpec, joint: mujoco.MjsJoint, act: Actuator, hard_stop: tuple[float, float] | None = None
+    spec: mujoco.MjSpec,
+    joint: mujoco.MjsJoint,
+    act: Actuator,
+    hard_stop: tuple[float, float] | None = None,
+    clip_to_stop: bool = False,
 ) -> mujoco.MjsActuator:
     """Set the joint's drivetrain dynamics and add one actuator driving it. With `hard_stop`, the joint travels
-    to the physical stop, and a position command range (the URDF limits) reaching past a stop is clipped to it:
-    a target the joint can't reach would only push it into the stop."""
+    to the physical stop; the command range stays the URDF limits, and a target past the stop presses the joint
+    into it. `clip_to_stop` shrinks a position command range reaching past the stop to the stop instead."""
     if not joint.range[0] < joint.range[1]:
         raise ValueError(f"joint {joint.name!r} needs finite limits")
     joint.armature = act.armature
@@ -38,7 +42,7 @@ def add_actuator(
 
     if hard_stop is not None:
         lo, hi = hard_stop
-        if isinstance(act, PositionServo):
+        if clip_to_stop and isinstance(act, PositionServo):
             cmd = [max(joint.range[0], lo), min(joint.range[1], hi)]
             if not cmd[0] < cmd[1]:
                 raise ValueError(

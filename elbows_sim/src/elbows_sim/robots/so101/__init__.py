@@ -29,9 +29,11 @@ def so101_robot(
     actuators: str | Path | None = None,
     hard_stops: str | Path | None = STOCK_HARD_STOPS,
     self_collision: bool = True,
+    clip_commands_to_stops: bool = False,
 ) -> RobotSpec:
     """`actuators`: the robot's actuator file (default: the stock STS3215s). The stock hard stops are
-    applied to the joints the URDF has, so they also fit modified arms that keep the stock wrist."""
+    applied to the joints the URDF has, so they also fit modified arms that keep the stock wrist.
+    `clip_commands_to_stops`: see RobotSpec (off: actions map onto the URDF limits, as policies expect)."""
     path = Path(urdf).expanduser().resolve() if urdf else STOCK_URDF
     if not path.is_file():
         raise FileNotFoundError(path)
@@ -42,4 +44,5 @@ def so101_robot(
         actuators=load_actuators(Path(actuators or STOCK_ACTUATORS).expanduser(), joints),
         hard_stops={j: s for j, s in stops.items() if j in joints},
         self_collision=self_collision,
+        clip_commands_to_stops=clip_commands_to_stops,
     )
