@@ -377,3 +377,4 @@ def test_action_of_inverts_set_action():
     sim.set_action(a)
     q = torch.as_tensor(sim.datas[0].ctrl[sim._act_ids], dtype=torch.float32)[None]
     torch.testing.assert_close(sim.action_of(q), a, atol=1e-5, rtol=0)
+    torch.testing.assert_close(sim.target_of(a), q, atol=1e-5, rtol=0)

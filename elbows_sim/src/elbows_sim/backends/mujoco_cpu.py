@@ -112,6 +112,10 @@ class MujocoSim(Sim):
         for d, c in zip(self.datas, ctrl):
             d.ctrl[self._act_ids] = c
 
+    def target_of(self, action: torch.Tensor) -> torch.Tensor:
+        a = self._np(action.clamp(-1, 1))
+        return self._tensor(self._ctrl_offset + np.where(a < 0, self._ctrl_gain_neg, self._ctrl_gain_pos) * a)
+
     def action_of(self, q: torch.Tensor) -> torch.Tensor:
         d = self._np(q) - self._ctrl_offset
         return self._tensor(np.clip(d / np.where(d < 0, self._ctrl_gain_neg, self._ctrl_gain_pos), -1, 1))

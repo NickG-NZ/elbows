@@ -45,6 +45,11 @@ class Sim(ABC):
         """The normalised action whose target is joint positions `q` [..., num_actuated_joints] (clamped to
         [-1, 1]): the inverse of `set_action`'s mapping, which each joint's actuator sets."""
 
+    def target_of(self, action: torch.Tensor) -> torch.Tensor:
+        """The joint position targets `set_action` gives normalised actions [..., num_actuated_joints]: what a
+        position-controlled robot is sent for the same action (e.g. `elbows_learn.deploy`)."""
+        raise NotImplementedError(f"{type(self).__name__} has no target_of")
+
     @abstractmethod
     def step(self) -> None:
         """Advance all envs by one control step (`scene.decimation` physics steps)."""

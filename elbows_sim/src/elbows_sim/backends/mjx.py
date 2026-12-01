@@ -105,6 +105,9 @@ class MjxSim(Sim):
         ctrl = self._ctrl_offset + jnp.where(a < 0, self._ctrl_gain_neg, self._ctrl_gain_pos) * a
         self.data = self.data.replace(ctrl=self.data.ctrl.at[:, self._act_ids].set(ctrl))
 
+    def target_of(self, action: torch.Tensor) -> torch.Tensor:
+        return self._cpu.target_of(action.cpu()).to(self.device)
+
     def action_of(self, q: torch.Tensor) -> torch.Tensor:
         return self._cpu.action_of(q.cpu()).to(self.device)
 
