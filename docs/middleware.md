@@ -376,11 +376,19 @@ Built in `elbows_rt/` and tested on macOS (no RT scheduling there), not yet on t
   validation and sampling.
 - `rt-net`: generic Zenoh pub/sub, service server (one owner per service) and client, node
   presence, codecs (raw with layout versions, JSON).
-- `rt-node`: `Node` over both, local and remote (tested both ways).
-- `rt-devices`: setup files, serial-port discovery, calibration files, the device traits. No drivers.
-- `robotd`: supervisor (services and node presence, bridge, stall detection, signals) plus the RT
-  loop with modes, following plans with no devices. `plan-demo` stands in for a policy, locally or
-  remotely (`--remote`). `robotctl` sends commands.
+- `rt-node`: `Node` over both, local and remote (tested both ways). Big messages (camera frames)
+  are written and read in place in shared memory (`publish_with`, `latest_with`).
+- `rt-devices`: setup files, serial-port discovery, calibration files (`<device>_calib.toml`), the
+  device traits, and drivers chosen by each table's `driver`: `feetech` (cyclic; configures the
+  servos and reads calibrated angles, read-only so far) and `uvc` (stream; webcams publishing RGB
+  frames on `camera/<device>`, local only).
+- `robotd`: supervisor (services incl. `describe`, node presence, bridge, stall detection,
+  signals) plus the RT loop with modes, following plans; `[robotd] devices` runs motor buses in the
+  loop and cameras on threads of their own. Read-only devices make it observe only (`enable`
+  refused). `plan_demo` (an `rt-node` example) stands in for a policy, locally or remotely
+  (`--remote`). `robotctl` sends commands; `robotview` shows the robot, joints and cameras in Rerun.
+- Not tested on hardware yet: the Feetech driver and the webcam driver (unit-tested against a
+  simulated servo bus; camera listing checked on macOS).
 - Tested end to end: starts disabled and refuses plans; `enable` → Hold, then Running on plans;
   `hold`/`stop`; a remote policy over Zenoh drives it through the bridge and shows as a node; a
   local policy is refused while the remote one holds `plan`; killing the remote policy → Hold, the

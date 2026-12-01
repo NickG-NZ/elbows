@@ -58,5 +58,21 @@ pub const HOLD: Service<(), Reply> = Service::new("hold");
 /// → Disabled.
 pub const STOP: Service<(), Reply> = Service::new("stop");
 
+/// What robot this is: for nodes that need to know what the joint slots of `JointState` and `Plan`
+/// mean (viewers, policies), wherever they run.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Description {
+    /// Joint names, in message order (the setup's `[robotd] joints`).
+    pub joints: Vec<String>,
+    /// The devices robotd drives (`[robotd] devices`); none means no hardware.
+    pub devices: Vec<String>,
+    /// Those that are cameras, each publishing `camera/<name>` (`rt_core::topics::camera`).
+    pub cameras: Vec<String>,
+    /// Some device can't command its joints: robotd observes but won't enable.
+    pub read_only: bool,
+}
+
+pub const DESCRIBE: Service<(), Description> = Service::new("describe");
+
 /// robotd's operator commands, for CLIs that pick one by name.
 pub const COMMANDS: [&Service<(), Reply>; 4] = [&STATUS, &ENABLE, &HOLD, &STOP];

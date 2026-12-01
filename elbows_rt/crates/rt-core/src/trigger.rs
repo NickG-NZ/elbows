@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::time::{monotonic_ns, sleep_until_ns};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Tick {
     /// Cycle number. Counts skipped cycles too, so `index * period` tracks elapsed time.
     pub index: u64,

@@ -216,6 +216,44 @@ mod tests {
         assert!(a.net.get().is_none(), "topics alone never open the network");
     }
 
+    /// Images are megabytes: they're written and read in place in shared memory, never on the stack
+    /// (this thread's stack is a third of one image).
+    #[test]
+    fn images_go_through_shared_memory_in_place() {
+        use rt_core::msgs::MAX_IMAGE_BYTES;
+        let robot = robot("image");
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(move || {
+                let node = Node::new(&robot, "cam", Link::Local).unwrap();
+                let topic = rt_core::topics::camera("wrist");
+                let publisher = node.publisher(&topic).unwrap();
+                let subscriber = node.subscriber(&topic).unwrap();
+                publisher
+                    .publish_with(|img| {
+                        (img.seq, img.width, img.height) = (4, 1280, 720);
+                        img.len = MAX_IMAGE_BYTES as u32;
+                        img.data[MAX_IMAGE_BYTES - 1] = 7;
+                    })
+                    .unwrap();
+                let got = subscriber
+                    .latest_with(|img| {
+                        (
+                            img.seq,
+                            img.width,
+                            img.pixels().len(),
+                            img.pixels()[MAX_IMAGE_BYTES - 1],
+                        )
+                    })
+                    .unwrap();
+                assert_eq!(got, Some((4, 1280, MAX_IMAGE_BYTES, 7)));
+                assert_eq!(subscriber.latest_with(|_| ()).unwrap(), None, "read once");
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     /// The same calls on remote nodes go over Zenoh; serving announces the node.
     #[test]
     fn remote_nodes_publish_and_call() {

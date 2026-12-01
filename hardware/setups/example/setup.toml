@@ -11,6 +11,18 @@
 driver = "feetech"
 usb_serial = "5C93150591"
 
+# A USB webcam (any UVC camera). `robotctl devices cameras` lists connected ones. Two cameras are
+# two tables, e.g. [wrist_camera] and [top_camera]; each publishes camera/<table name>.
+# [wrist_camera]
+# driver = "uvc"
+# camera = "USB Camera"   # its name, unique ID or index
+# width = 640             # the closest mode the camera has is used
+# height = 480
+# fps = 30
+
 # robotd's description of this robot: its joints, in the order every message and plan uses.
 [robotd]
 joints = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
+# Devices robotd runs (none here, so the example runs without hardware): motor buses in the RT loop,
+# cameras on threads of their own. The motor bus needs its calibration (so101-calibrate) first.
+# devices = ["motor_bus", "wrist_camera"]

@@ -209,6 +209,49 @@ pub struct Status {
     pub last: JointState,
 }
 
+/// Largest image a message carries: 1280×720 RGB.
+pub const MAX_IMAGE_BYTES: usize = 1280 * 720 * 3;
+
+/// How an [`Image`]'s pixels are laid out.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PixelFormat {
+    /// 3 bytes per pixel, R G B, rows top to bottom.
+    Rgb8 = 1,
+}
+
+impl PixelFormat {
+    pub fn from_u32(v: u32) -> Option<Self> {
+        (v == Self::Rgb8 as u32).then_some(Self::Rgb8)
+    }
+}
+
+/// A camera frame. Megabytes: never put one on the stack; publish with `publish_with` and read with
+/// `latest_with`, which work in place.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable, ZeroCopySend)]
+#[type_name("elbows.Image/1")]
+pub struct Image {
+    /// `CLOCK_MONOTONIC` when the driver received the frame.
+    pub stamp_ns: u64,
+    /// Frame counter since the camera started.
+    pub seq: u64,
+    pub width: u32,
+    pub height: u32,
+    /// A [`PixelFormat`].
+    pub format: u32,
+    /// Bytes of `data` in use (width · height · 3 for RGB8).
+    pub len: u32,
+    pub data: [u8; MAX_IMAGE_BYTES],
+}
+
+impl Image {
+    /// The pixel bytes in use.
+    pub fn pixels(&self) -> &[u8] {
+        &self.data[..(self.len as usize).min(MAX_IMAGE_BYTES)]
+    }
+}
+
 // Raw-byte messages assume little-endian peers (x86-64 and ARM64 both are).
 const _: () = assert!(cfg!(target_endian = "little"));
 
@@ -333,6 +376,15 @@ mod tests {
             (40, 296)
         );
 
+        assert_eq!(type_name::<Image>(), "elbows.Image/1");
+        assert_eq!(
+            (
+                size_of::<Image>(),
+                offset_of!(Image, len),
+                offset_of!(Image, data)
+            ),
+            (32 + MAX_IMAGE_BYTES, 28, 32)
+        );
         assert_eq!(type_name::<Status>(), "elbows.Status/3");
         assert_eq!((size_of::<Status>(), offset_of!(Status, last)), (968, 416));
         assert_eq!(type_name::<CycleStats>(), "elbows.CycleStats/1");

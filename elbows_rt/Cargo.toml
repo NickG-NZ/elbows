@@ -14,7 +14,7 @@ rt-ipc = { path = "crates/rt-ipc" }
 rt-devices = { path = "crates/rt-devices" }
 rt-net = { path = "crates/rt-net" }
 rt-node = { path = "crates/rt-node" }
-bytemuck = { version = "1.16", features = ["derive", "min_const_generics"] }
+bytemuck = { version = "1.16", features = ["derive", "min_const_generics", "extern_crate_alloc"] }
 iceoryx2 = "0.10.1"
 iceoryx2-bb-derive-macros = "0.10.1"
 iceoryx2-bb-elementary-traits = "0.10.1"
@@ -22,6 +22,7 @@ libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serialport = "4.10"
+nokhwa = { version = "0.10.11", features = ["input-native"] }
 signal-hook = "0.3"
 thiserror = "2"
 toml = "0.8"

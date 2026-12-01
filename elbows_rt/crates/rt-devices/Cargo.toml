@@ -9,8 +9,11 @@ publish.workspace = true
 
 [dependencies]
 rt-core.workspace = true
+rt-node.workspace = true
 serde.workspace = true
 serialport.workspace = true
+nokhwa.workspace = true
+bytemuck.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 

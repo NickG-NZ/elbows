@@ -27,6 +27,8 @@ pub struct Controller {
     plan: Option<Plan>,
     target: Joints,
     rejected: u32,
+    /// Why `enable` is refused, if it is (e.g. the devices can't command the joints).
+    no_enable: Option<&'static str>,
 }
 
 impl Controller {
@@ -37,6 +39,21 @@ impl Controller {
             plan: None,
             target: initial,
             rejected: 0,
+            no_enable: None,
+        }
+    }
+
+    /// Observe only: refuse `enable`, saying `why`. For devices that can't command the joints.
+    pub fn observe_only(mut self, why: &'static str) -> Self {
+        self.no_enable = Some(why);
+        self
+    }
+
+    /// The measured pose, every cycle. While disabled nothing is commanded, so the commanded pose
+    /// follows the measured one (and `enable` holds it).
+    pub fn observe(&mut self, measured: &Joints) {
+        if self.mode == Mode::Disabled {
+            self.target = *measured;
         }
     }
 
@@ -45,6 +62,9 @@ impl Controller {
     pub fn command(&mut self, cmd: ModeCommand, measured: &Joints) -> Result<(), &'static str> {
         match (cmd, self.mode) {
             (_, Mode::Fault) => Err("fault latched; restart robotd"),
+            (ModeCommand::Enable, Mode::Disabled) if self.no_enable.is_some() => {
+                Err(self.no_enable.unwrap_or_default())
+            }
             (ModeCommand::Enable, Mode::Disabled) => {
                 self.target = *measured;
                 self.mode = Mode::Hold;
@@ -186,6 +206,23 @@ mod tests {
         let mut c = Controller::new(limits(), ZERO);
         c.command(ModeCommand::Enable, &joints(0.1)).unwrap();
         assert_eq!((c.mode(), c.step(0)), (Mode::Hold, joints(0.1)));
+    }
+
+    #[test]
+    fn disabled_commanded_follows_measured_and_holding_does_not() {
+        let mut c = Controller::new(limits(), ZERO);
+        c.observe(&joints(0.2));
+        assert_eq!(c.step(0), joints(0.2));
+        c.command(ModeCommand::Enable, &joints(0.2)).unwrap();
+        c.observe(&joints(0.5)); // pushed away while holding: the target stays
+        assert_eq!(c.step(0), joints(0.2));
+    }
+
+    #[test]
+    fn observe_only_refuses_enable() {
+        let mut c = Controller::new(limits(), ZERO).observe_only("read-only");
+        assert_eq!(c.command(ModeCommand::Enable, &ZERO), Err("read-only"));
+        assert_eq!(c.mode(), Mode::Disabled);
     }
 
     #[test]

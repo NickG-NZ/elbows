@@ -5,7 +5,7 @@
 use std::marker::PhantomData;
 
 use crate::Message;
-use crate::msgs::{JointState, Plan, Status};
+use crate::msgs::{Image, JointState, Plan, Status};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pattern {
@@ -47,6 +47,13 @@ pub const PLAN: Topic<Plan> = Topic::latest("plan");
 pub const STATE: Topic<JointState> = Topic::latest("state");
 /// Cycle timing and mode, ~10 Hz: RT thread → supervisor, `robotctl`.
 pub const STATUS: Topic<Status> = Topic::latest("status");
+
+/// Frames from the camera whose setup table is `device`: `camera/<device>`, one topic per camera.
+/// Built at run time, so the name is leaked: call once per camera, during setup. Not bridged to the
+/// network (a frame is megabytes; compress first).
+pub fn camera(device: &str) -> Topic<Image> {
+    Topic::latest(Box::leak(format!("camera/{device}").into_boxed_str()))
+}
 
 /// Something that wants to see every declared topic with its type, e.g. to bridge the ones a setup
 /// file names.

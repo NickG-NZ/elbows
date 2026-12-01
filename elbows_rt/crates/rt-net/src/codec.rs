@@ -11,6 +11,11 @@ use crate::NetError;
 pub trait Codec<T> {
     fn encode(value: &T) -> Vec<u8>;
     fn decode(bytes: &[u8]) -> Result<T, NetError>;
+    /// Decode over `out`, for values too big for the stack.
+    fn decode_into(bytes: &[u8], out: &mut T) -> Result<(), NetError> {
+        *out = Self::decode(bytes)?;
+        Ok(())
+    }
 }
 
 /// The message's own `#[repr(C)]` bytes, prefixed by its versioned type name (`elbows.Plan/1\0`),
@@ -29,6 +34,18 @@ impl<T: Message> Codec<T> for Raw {
     }
 
     fn decode(bytes: &[u8]) -> Result<T, NetError> {
+        Ok(bytemuck::pod_read_unaligned(raw_body::<T>(bytes)?))
+    }
+
+    fn decode_into(bytes: &[u8], out: &mut T) -> Result<(), NetError> {
+        bytemuck::bytes_of_mut(out).copy_from_slice(raw_body::<T>(bytes)?);
+        Ok(())
+    }
+}
+
+/// The message bytes after a matching type name.
+fn raw_body<T: Message>(bytes: &[u8]) -> Result<&[u8], NetError> {
+    {
         let split = bytes
             .iter()
             .position(|&b| b == 0)
@@ -43,7 +60,7 @@ impl<T: Message> Codec<T> for Raw {
                 size_of::<T>()
             )));
         }
-        Ok(bytemuck::pod_read_unaligned(body))
+        Ok(body)
     }
 }
 

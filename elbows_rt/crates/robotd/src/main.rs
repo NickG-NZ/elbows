@@ -15,6 +15,7 @@
 mod bridge;
 mod config;
 mod controller;
+mod devices;
 mod rt_loop;
 mod supervisor;
 
@@ -27,6 +28,7 @@ use std::sync::mpsc::sync_channel;
 
 use rt_core::msgs::MAX_JOINTS;
 use rt_core::rt::{RT_STACK_BYTES, setup_current_thread};
+use rt_core::services::Description;
 use rt_core::trigger::ClockTrigger;
 use rt_node::{Link, Node};
 
@@ -110,6 +112,38 @@ fn run() -> Result<(), String> {
         heartbeat: heartbeat.clone(),
     };
 
+    // Devices: opened and started here (may block), then moved to the RT thread.
+    let devices::Opened {
+        cyclic: devices,
+        streams,
+    } = devices::open(&args.setup, &cfg.devices, &cfg.joints)?;
+    let cameras: Vec<String> = streams.iter().map(|s| s.name().to_string()).collect();
+    let streams = devices::Streams::spawn(&args.robot, streams)?;
+    let read_only: Vec<&str> = devices
+        .iter()
+        .filter(|d| !d.device.commands_joints())
+        .map(|d| d.device.name())
+        .collect();
+    let mut controller = Controller::new(cfg.plan_limits(), [0.0; MAX_JOINTS]);
+    if !read_only.is_empty() {
+        eprintln!("robotd: {read_only:?} read-only (torque off): observing; enable is refused");
+        controller =
+            controller.observe_only("read-only devices: robotd observes but can't command");
+    }
+    let description = Description {
+        joints: cfg.joints.clone(),
+        devices: cfg.devices.clone(),
+        cameras,
+        read_only: !read_only.is_empty(),
+    };
+    for d in &devices {
+        eprintln!(
+            "robotd: [{}] drives {:?}",
+            d.device.name(),
+            d.device.joints()
+        );
+    }
+
     // The RT thread: real-time setup first, then its node and ports, then the loop.
     let rt_stop = Arc::new(AtomicBool::new(false));
     let rt_cfg = cfg.rt_config();
@@ -136,8 +170,8 @@ fn run() -> Result<(), String> {
                 let built = RtLoop::new(
                     &robot,
                     Box::new(ClockTrigger::from_hz(cfg.rate_hz)),
-                    Vec::new(), // drivers (Feetech first) go here, after `start()`
-                    Controller::new(cfg.plan_limits(), [0.0; MAX_JOINTS]),
+                    devices,
+                    controller,
                     rt_link,
                     cfg.max_consecutive_overruns,
                 );
@@ -184,7 +218,7 @@ fn run() -> Result<(), String> {
                 heartbeat,
             };
             let bridge = Bridge::from_names(node.clone(), &cfg.net.out, &cfg.net.inbound)?;
-            Supervisor::new(node, rt, bridge)
+            Supervisor::new(node, rt, bridge, description)
         });
     let mut supervisor = match supervisor {
         Ok(s) => s,
@@ -200,6 +234,7 @@ fn run() -> Result<(), String> {
     supervisor.run(&term, || rt_thread.is_finished());
 
     stop_rt(rt_thread)?;
+    streams.stop();
     eprintln!("robotd: stopped");
     Ok(())
 }

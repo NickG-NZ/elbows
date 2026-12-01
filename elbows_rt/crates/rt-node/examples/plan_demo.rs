@@ -4,9 +4,10 @@
 //! The same code either way: only the node's `Link` differs.
 //!
 //! Usage:
-//! - `plan-demo --robot so101` — a local policy, over iceoryx2 shared memory.
-//! - `plan-demo --robot so101 --remote [ENDPOINT]` — a remote policy, over Zenoh, as one on another
-//!   machine would be (default endpoint `tcp/127.0.0.1:7447`).
+//! - `cargo run --release --example plan_demo -- --robot so101`: a local policy, over iceoryx2 shared
+//!   memory.
+//! - `cargo run --release --example plan_demo -- --robot so101 --remote [ENDPOINT]`: a remote
+//!   policy, over Zenoh, as one on another machine would be (default endpoint `tcp/127.0.0.1:7447`).
 //!
 //! robotd must be enabled (`robotctl --robot so101 enable`). Stop this and robotd drops to Hold.
 //!
@@ -31,7 +32,7 @@ const RAMP_S: f64 = 2.0;
 const MAX_STATE_AGE: Duration = Duration::from_millis(200);
 
 fn main() -> Result<(), String> {
-    let usage = "usage: plan-demo --robot NAME [--remote [ENDPOINT]] [--amp RAD]";
+    let usage = "usage: plan_demo --robot NAME [--remote [ENDPOINT]] [--amp RAD]";
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (mut robot, mut remote, mut amp) = (None, None, 0.3);
     let mut i = 0;

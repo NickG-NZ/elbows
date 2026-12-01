@@ -15,7 +15,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
 use rt_core::msgs::{Mode, Status};
-use rt_core::services::{self, Reply, StatusReport};
+use rt_core::services::{self, Description, Reply, StatusReport};
 use std::rc::Rc;
 
 use rt_node::Node;
@@ -43,6 +43,7 @@ pub struct RtLink {
 /// What service handlers act on.
 pub struct Core {
     rt: RtLink,
+    description: Description,
     status: Option<Status>,
     nodes: BTreeSet<String>,
     next_command_id: u64,
@@ -59,12 +60,22 @@ pub struct Supervisor {
 
 impl Supervisor {
     /// `node` is robotd's network-facing node (local, listening); `bridge` routes through it.
-    pub fn new(node: Rc<Node>, rt: RtLink, bridge: Bridge) -> Result<Self, String> {
+    pub fn new(
+        node: Rc<Node>,
+        rt: RtLink,
+        bridge: Bridge,
+        description: Description,
+    ) -> Result<Self, String> {
         let mut server = node.server().map_err(|e| e.to_string())?;
         let claim = |e: rt_node::NetError| format!("{e} (is another robotd running?)");
         server
             .handle(&services::STATUS, |c: &mut Core, ()| {
                 c.reply(true, String::new())
+            })
+            .map_err(claim)?;
+        server
+            .handle(&services::DESCRIBE, |c: &mut Core, ()| {
+                c.description.clone()
             })
             .map_err(claim)?;
         for (service, cmd) in [
@@ -80,6 +91,7 @@ impl Supervisor {
         let nodes = node.watch_nodes().map_err(|e| e.to_string())?;
         let core = Core {
             rt,
+            description,
             status: None,
             nodes: BTreeSet::new(),
             next_command_id: 0,

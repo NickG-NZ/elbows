@@ -9,15 +9,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender};
 
-use rt_core::msgs::{JointState, Mode, Plan, Status};
+use rt_core::msgs::{JointState, Joints, MAX_JOINTS, Mode, Plan, Status};
 use rt_core::stats::CycleStats;
 use rt_core::time::monotonic_ns;
 use rt_core::topics::{PLAN, STATE, STATUS};
 use rt_core::trigger::Trigger;
-use rt_devices::CyclicDevice;
 use rt_node::{Link, Node, NodeError, Publisher, Subscriber};
 
 use crate::controller::{Controller, ModeCommand};
+use crate::devices::Mapped;
 
 const STATUS_PERIOD_NS: u64 = 100_000_000;
 /// Commands applied per cycle at most, so a flood can't stretch a cycle.
@@ -45,7 +45,9 @@ pub struct SupervisorLink {
 
 pub struct RtLoop {
     trigger: Box<dyn Trigger>,
-    devices: Vec<Box<dyn CyclicDevice>>,
+    devices: Vec<Mapped>,
+    /// Measured joints, assembled from the devices each cycle.
+    measured: Joints,
     controller: Controller,
     plans: Subscriber<Plan>,
     state: Publisher<JointState>,
@@ -60,7 +62,7 @@ impl RtLoop {
     pub fn new(
         robot: &str,
         trigger: Box<dyn Trigger>,
-        devices: Vec<Box<dyn CyclicDevice>>,
+        devices: Vec<Mapped>,
         controller: Controller,
         link: SupervisorLink,
         max_consecutive_overruns: u32,
@@ -73,6 +75,7 @@ impl RtLoop {
             status: node.publisher(&STATUS)?,
             trigger,
             devices,
+            measured: [0.0; MAX_JOINTS],
             controller,
             link,
             max_consecutive_overruns,
@@ -92,11 +95,22 @@ impl RtLoop {
             // 1. Read inputs.
             let mut device_failed = false;
             for d in &mut self.devices {
-                device_failed |= d.read(&tick).is_err();
+                device_failed |= d.device.read(&tick).is_err();
             }
 
-            // 2. State estimation. No devices yet: measured = commanded (an ideal servo).
-            let q_meas = q_prev;
+            // 2. State estimation: joint positions from the devices (the last good read if one
+            // failed). No devices: measured = commanded (an ideal servo).
+            let q_meas = if self.devices.is_empty() {
+                q_prev
+            } else {
+                for d in &self.devices {
+                    for (&j, &q) in d.joints.iter().zip(d.device.positions()) {
+                        self.measured[j] = q;
+                    }
+                }
+                self.measured
+            };
+            self.controller.observe(&q_meas);
 
             // Mode commands from the supervisor, applied at the cycle boundary. We decide.
             for req in self.link.commands.try_iter().take(MAX_COMMANDS_PER_CYCLE) {
@@ -123,7 +137,7 @@ impl RtLoop {
 
             // 5. Bus I/O.
             for d in &mut self.devices {
-                device_failed |= d.write(&tick).is_err();
+                device_failed |= d.device.write(&tick).is_err();
             }
 
             // Safety: latched faults.
@@ -157,6 +171,10 @@ impl RtLoop {
                 let _ = self.link.status.try_send(status);
                 last_status_ns = now;
             }
+        }
+        // Off the clock now: bring the devices to a safe state.
+        for d in &mut self.devices {
+            let _ = d.device.stop();
         }
     }
 }

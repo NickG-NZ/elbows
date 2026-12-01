@@ -25,6 +25,20 @@ impl<T: Message> Publisher<T> {
         }
         Ok(())
     }
+
+    /// Fill a message in place (it starts zeroed) and send it: zero-copy in shared memory. For
+    /// messages too big for the stack, like images.
+    pub fn publish_with(&self, fill: impl FnOnce(&mut T)) -> Result<(), NodeError> {
+        match self {
+            Self::Ipc(p) => p.publish_with(fill)?,
+            Self::Net(p) => {
+                let mut value: Box<T> = bytemuck::zeroed_box();
+                fill(&mut value);
+                p.publish(&value)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 pub enum Subscriber<T: Message> {
@@ -39,6 +53,18 @@ impl<T: Message> Subscriber<T> {
         match self {
             Self::Ipc(s) => Ok(s.latest()?),
             Self::Net(s) => Ok(s.latest()),
+        }
+    }
+
+    /// Like `latest`, but `f` reads the message in place (in shared memory, when local). For messages
+    /// too big for the stack, like images.
+    pub fn latest_with<R>(&self, f: impl FnOnce(&T) -> R) -> Result<Option<R>, NodeError> {
+        match self {
+            Self::Ipc(s) => Ok(s.latest_with(f)?),
+            Self::Net(s) => {
+                let mut value: Box<T> = bytemuck::zeroed_box();
+                Ok(s.latest_into(&mut value).then(|| f(&value)))
+            }
         }
     }
 

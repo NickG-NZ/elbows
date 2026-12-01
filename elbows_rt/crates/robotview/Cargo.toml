@@ -1,0 +1,18 @@
+[package]
+name = "robotview"
+description = "Viewer node: renders the robot and plots its joints from robotd's state (Rerun)"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rt-core.workspace = true
+rt-node.workspace = true
+glam = "0.33"
+rerun = { version = "0.43.2", default-features = false, features = ["sdk", "glam"] }
+urdf-rs = "0.10"
+
+[lints]
+workspace = true

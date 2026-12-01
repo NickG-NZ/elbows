@@ -71,6 +71,16 @@ impl<T, C: Codec<T>> NetSubscriber<T, C> {
     pub fn latest(&self) -> Option<T> {
         self.drain().filter_map(Result::ok).last()
     }
+
+    /// Like `latest`, decoding over `out` (for values too big for the stack). Whether there was one.
+    pub fn latest_into(&self, out: &mut T) -> bool {
+        let samples = std::iter::from_fn(|| self.subscriber.try_recv().ok().flatten());
+        let mut got = false;
+        for s in samples {
+            got |= C::decode_into(&s.payload().to_bytes(), out).is_ok();
+        }
+        got
+    }
 }
 
 #[cfg(test)]

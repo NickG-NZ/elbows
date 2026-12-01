@@ -4,6 +4,7 @@
 //! robotctl --robot NAME status|enable|hold|stop [--connect ENDPOINT] [--json]
 //! robotctl devices list                          connected serial ports and their USB serial numbers
 //! robotctl devices port --setup DIR <device>     current port of a device in a robot setup
+//! robotctl devices cameras                       connected cameras: index, name, unique ID
 //! ```
 //!
 //! Commands go to robotd over Zenoh (default endpoint `tcp/127.0.0.1:7447`); robotd's RT thread
@@ -15,20 +16,22 @@
 use std::process::ExitCode;
 
 use rt_core::services::{COMMANDS, Reply};
-use rt_devices::serial_ports;
 use rt_devices::setup::Setup;
+use rt_devices::{camera, serial_ports};
 use rt_node::{Link, Node};
 
 const USAGE: &str = "usage:
   robotctl --robot NAME status|enable|hold|stop [--connect ENDPOINT] [--json]
   robotctl devices list
-  robotctl devices port --setup DIR DEVICE";
+  robotctl devices port --setup DIR DEVICE
+  robotctl devices cameras";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
         ["devices", "list"] => list(),
+        ["devices", "cameras"] => cameras(),
         ["devices", "port", "--setup", setup, device]
         | ["devices", "port", device, "--setup", setup] => port(setup, device),
         ["-h" | "--help" | "help"] => {
@@ -107,6 +110,14 @@ fn list() -> Result<(), String> {
     for p in serial_ports::list().map_err(|e| e.to_string())? {
         let serial = p.usb_serial.as_deref().unwrap_or("-");
         println!("{}\tserial={serial}\t{}", p.path, p.description);
+    }
+    Ok(())
+}
+
+/// Doesn't open any camera.
+fn cameras() -> Result<(), String> {
+    for c in camera::list()? {
+        println!("{}\t{}\tunique_id={}", c.index, c.name, c.unique_id);
     }
     Ok(())
 }

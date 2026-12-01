@@ -7,6 +7,7 @@
 //! ```toml
 //! [robotd]
 //! joints = ["shoulder", "elbow", "wrist"]
+//! devices = ["motor_bus"]   # device tables robotd drives; none: no hardware, measured = commanded
 //! rate_hz = 200
 //!
 //! [robotd.rt]
@@ -39,6 +40,9 @@ use serde::Deserialize;
 pub struct Config {
     /// The robot's joints, in message order. Required.
     pub joints: Vec<String>,
+    /// Device tables (in the same setup file) whose drivers robotd runs in the RT loop. Together
+    /// they must cover every joint. Empty: no hardware; robotd reports measured = commanded.
+    pub devices: Vec<String>,
     pub rate_hz: f64,
     /// Consecutive overrunning cycles before the loop latches Fault.
     pub max_consecutive_overruns: u32,
@@ -70,6 +74,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             joints: Vec::new(),
+            devices: Vec::new(),
             rate_hz: 200.0,
             max_consecutive_overruns: 10,
             rt: RtSection::default(),

@@ -4,7 +4,7 @@
 [calibration]
 kind = "example"                  # what [data] holds; each kind defines its own layout
 version = 1                       # version of that kind's [data] layout
-device = "motor_bus"                    # device name in the setup's setup.toml
+device = "motor_bus"               # device name in the setup's setup.toml
 serial = "5C93150591"             # the physical unit measured (optional for in-situ calibration)
 created = 2026-11-25T10:00:00Z
 method = "format example"

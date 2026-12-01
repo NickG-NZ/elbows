@@ -146,6 +146,19 @@ impl<T: Message> IpcPublisher<T> {
             .map(|_| ())
             .map_err(|_| IpcError::Send)
     }
+
+    /// Fill a message in place in shared memory (it starts zeroed) and send it. For messages too big
+    /// to copy through the stack, like images.
+    pub fn publish_with(&self, fill: impl FnOnce(&mut T)) -> Result<(), IpcError> {
+        let mut sample = self.port.loan_uninit().map_err(|_| IpcError::Send)?;
+        let payload = sample.payload_mut().as_mut_ptr();
+        // SAFETY: `payload` points to one whole, writable `T` in the loaned sample.
+        unsafe { payload.write_bytes(0, 1) };
+        // SAFETY: zeroed just above, and all-zero bytes are a valid `T` (it is `Pod`).
+        let mut sample = unsafe { sample.assume_init() };
+        fill(sample.payload_mut());
+        sample.send().map(|_| ()).map_err(|_| IpcError::Send)
+    }
 }
 
 pub struct IpcSubscriber<T: Message> {
@@ -162,6 +175,16 @@ impl<T: Message> IpcSubscriber<T> {
             last = Some(*sample);
         }
         Ok(last)
+    }
+
+    /// Like `latest`, but `f` reads the newest sample in place in shared memory, without copying it.
+    /// For messages too big to copy through the stack, like images.
+    pub fn latest_with<R>(&self, f: impl FnOnce(&T) -> R) -> Result<Option<R>, IpcError> {
+        let mut last = None;
+        while let Some(sample) = self.port.receive().map_err(|_| IpcError::Receive)? {
+            last = Some(sample);
+        }
+        Ok(last.map(|sample| f(&sample)))
     }
 
     /// Every unread sample, oldest first. Returns how many there were.

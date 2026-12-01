@@ -1,0 +1,893 @@
+//! Feetech STS servos (e.g. the STS3215) on a half-duplex serial bus. **Read-only for now**: it
+//! configures the servos and measures joint angles with torque off, so the robot can be moved by
+//! hand and observed; it never sends position commands.
+//!
+//! Setup table (`driver = "feetech"`); every key but `driver` and `usb_serial`/`port` is optional:
+//!
+//! ```toml
+//! [motor_bus]
+//! driver = "feetech"
+//! usb_serial = "5C93150591"   # or port = "/dev/ttyACM0"
+//! baud = 1000000
+//! timeout_ms = 10             # per-cycle read timeout
+//! # Servo settings, written at start (shown: the defaults). Raw STS3215 register values.
+//! p_gain = 16                 # P_Coefficient. LeRobot's value; the factory 32 is shakier
+//! i_gain = 0                  # I_Coefficient
+//! d_gain = 32                 # D_Coefficient
+//! acceleration = 254          # Acceleration, in 100 steps/s² (a step is 360°/4096); 0 = no ramp
+//! max_speed = 0               # Goal_Speed, in steps/s; 0 = the servo's top speed
+//! return_delay = 0            # Return_Delay_Time, in 2 µs: how long a servo waits to reply
+//!
+//! [motor_bus.joint.gripper]   # per-joint overrides of the settings
+//! p_gain = 8
+//! ```
+//!
+//! At start every servo is put in position mode (Operating_Mode 0) and given these settings. Each
+//! register is read first and written only if it differs, then read back. Gains, mode and return
+//! delay live in EEPROM (they persist, and rewriting them every start would wear it); acceleration
+//! and speed are RAM, reset at power-up.
+//!
+//! Which joints are on the bus, their servo IDs, zero and direction come from the bus's
+//! `joint_ranges` calibration (`<setup>/calibration/<device>_calib.toml`, version 4, written
+//! by `so101-calibrate` for an SO-101). robotd won't read uncalibrated angles. Joint angle (rad),
+//! matching the robot model = direction · wrap(position - sim_center) · 2π / ticks_per_rev, where
+//! sim_center is the reading at the model's q = 0 and direction is -1 if the motor turns opposite to
+//! the joint's positive (URDF) direction, else +1.
+//!
+//! Protocol: packets `FF FF id len instr params… checksum`, replies `FF FF id len error params…
+//! checksum`, checksum = !(id + len + …), values little-endian. Each cycle reads every servo's
+//! position with one SYNC READ (one request, one reply per servo, in request order).
+
+use std::f32::consts::TAU;
+use std::time::Duration;
+
+use rt_core::trigger::Tick;
+use serde::Deserialize;
+
+use crate::calibration::Calibration;
+use crate::serial::SerialTransport;
+use crate::setup::Setup;
+use crate::{CyclicDevice, DeviceError, OpenError, Transport, serial_ports};
+
+/// The `driver` of a Feetech bus's setup table.
+pub const DRIVER: &str = "feetech";
+/// The calibration this driver needs, and the `[data]` layout version it understands.
+pub const CALIBRATION: (&str, u32) = ("joint_ranges", 4);
+pub const TICKS_PER_REV: i32 = 4096;
+
+const BROADCAST: u8 = 0xFE;
+const PING: u8 = 0x01;
+const READ: u8 = 0x02;
+const WRITE: u8 = 0x03;
+const SYNC_READ: u8 = 0x82;
+/// STS control table: (address, bytes). Below address 40 is EEPROM, from 40 on RAM.
+const RETURN_DELAY: (u8, u8) = (7, 1);
+const P_GAIN: (u8, u8) = (21, 1);
+const D_GAIN: (u8, u8) = (22, 1);
+const I_GAIN: (u8, u8) = (23, 1);
+const HOMING_OFFSET: (u8, u8) = (31, 2);
+const OPERATING_MODE: (u8, u8) = (33, 1);
+const TORQUE_ENABLE: (u8, u8) = (40, 1);
+const ACCELERATION: (u8, u8) = (41, 1);
+const GOAL_SPEED: (u8, u8) = (46, 2);
+/// 0 lets EEPROM writes persist; set back to 1 after.
+const LOCK: (u8, u8) = (55, 1);
+const PRESENT_POSITION: (u8, u8) = (56, 2);
+const EEPROM_END: u8 = 40;
+const POSITION_MODE: u32 = 0;
+
+/// Settings a setup table can give, bus-wide or per joint: (key, register, default, max).
+const SETTINGS: [(&str, (u8, u8), u32, u32); 6] = [
+    ("p_gain", P_GAIN, 16, 254),
+    ("i_gain", I_GAIN, 0, 254),
+    ("d_gain", D_GAIN, 32, 254),
+    ("acceleration", ACCELERATION, 254, 254),
+    ("max_speed", GOAL_SPEED, 0, 32767),
+    ("return_delay", RETURN_DELAY, 0, 254),
+];
+/// What a bus's setup table says, checked.
+struct BusConfig {
+    timeout: Duration,
+    sign: Vec<f32>,
+    settings: Vec<Vec<Setting>>,
+}
+
+/// A register `start` sets: (setup key, register, value).
+type Setting = (&'static str, (u8, u8), u32);
+
+/// The other keys of the bus's table (`motors` is read by `so101-calibrate`).
+const BUS_KEYS: [&str; 7] = [
+    "driver",
+    "usb_serial",
+    "port",
+    "baud",
+    "timeout_ms",
+    "motors",
+    "joint",
+];
+/// One servo's reply to a 2-byte SYNC READ: FF FF id len error lo hi checksum.
+const POSITION_REPLY: usize = 8;
+/// Bring-up exchanges aren't time-critical.
+const SETUP_TIMEOUT: Duration = Duration::from_millis(100);
+
+/// `[data]` of a `joint_ranges` calibration (see `hardware/src/hardware/so101/calibrate.py`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct JointRanges {
+    pub joints: Vec<String>,
+    pub ids: Vec<u8>,
+    /// Each servo's Homing_Offset register when calibrated; positions depend on it.
+    pub homing_offset: Vec<i32>,
+    /// Present_Position at the middle of the joint's range (2048 once homed). A hardware reference;
+    /// angles are measured from `sim_center`.
+    pub center: Vec<i32>,
+    /// Present_Position at the robot model's q = 0: the joint's zero.
+    pub sim_center: Vec<i32>,
+    /// Whether `sim_center` came from the model's end stops; if not, it is `center`.
+    pub sim_aligned: Vec<bool>,
+    /// +1 if the motor turns the same way as the joint's positive (URDF) direction, -1 if not.
+    pub direction: Vec<i32>,
+    pub ticks_per_rev: i32,
+}
+
+impl JointRanges {
+    fn check(&self) -> Result<(), String> {
+        let n = self.joints.len();
+        if n == 0 {
+            return Err("no joints".into());
+        }
+        let lengths = [
+            self.ids.len(),
+            self.homing_offset.len(),
+            self.center.len(),
+            self.sim_center.len(),
+            self.sim_aligned.len(),
+            self.direction.len(),
+        ];
+        if lengths != [n; 6] {
+            return Err(
+                "joints, ids, homing_offset, center, sim_center, sim_aligned and direction differ \
+                 in length"
+                    .into(),
+            );
+        }
+        if self.direction.iter().any(|d| d.abs() != 1) {
+            return Err("direction entries must be 1 or -1".into());
+        }
+        if self.ticks_per_rev != TICKS_PER_REV {
+            return Err(format!(
+                "ticks_per_rev {} (expected {TICKS_PER_REV})",
+                self.ticks_per_rev
+            ));
+        }
+        let mut ids = self.ids.clone();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.len() != n || ids.iter().any(|&id| id >= BROADCAST) {
+            return Err(format!("servo IDs must be unique and below {BROADCAST}"));
+        }
+        Ok(())
+    }
+}
+
+pub struct FeetechBus {
+    name: String,
+    io: Box<dyn Transport>,
+    timeout: Duration,
+    cal: JointRanges,
+    /// Per servo: its calibrated direction (±1).
+    sign: Vec<f32>,
+    /// Per servo: the registers `start` sets, as (key, register, value).
+    settings: Vec<Vec<Setting>>,
+    positions: Vec<f32>,
+    /// The SYNC READ request, built once.
+    request: Vec<u8>,
+    reply: Vec<u8>,
+}
+
+impl FeetechBus {
+    /// The bus in the setup's table `name`, with its calibration. Opens the serial port.
+    pub fn open(setup: &Setup, name: &str) -> Result<Self, OpenError> {
+        let table = setup.device(name)?;
+        let config = |msg: String| OpenError::Config {
+            device: name.into(),
+            msg,
+        };
+        let int = |key: &str, default: i64| -> Result<i64, OpenError> {
+            match table.get(key) {
+                None => Ok(default),
+                Some(v) => v
+                    .as_integer()
+                    .ok_or_else(|| config(format!("{key} must be an integer"))),
+            }
+        };
+        let baud = u32::try_from(int("baud", 1_000_000)?).map_err(|_| config("bad baud".into()))?;
+        let usb_serial = table.get("usb_serial").and_then(|v| v.as_str());
+        let port = match (table.get("port").and_then(|v| v.as_str()), usb_serial) {
+            (Some(port), _) => port.to_string(),
+            (None, Some(serial)) => serial_ports::find_port(serial)?,
+            (None, None) => return Err(config("set usb_serial (or port)".into())),
+        };
+
+        let (kind, version) = CALIBRATION;
+        let path = setup.calibration_path(name);
+        let cal = Calibration::load(&path, kind, version)?;
+        let bad = |msg: String| config(format!("{}: {msg}", path.display()));
+        if let (Some(cal_serial), Some(serial)) = (cal.header.serial.as_deref(), usb_serial)
+            && cal_serial != serial
+        {
+            return Err(bad(format!(
+                "calibrated on board {cal_serial}, but the setup's board is {serial}; recalibrate"
+            )));
+        }
+        let ranges: JointRanges = cal.data_as().map_err(|e| bad(e.to_string()))?;
+
+        // Check the table before opening the port.
+        Self::check_table(&ranges, table).map_err(&config)?;
+        let io = SerialTransport::open(&port, baud).map_err(|e| config(e.to_string()))?;
+        Self::new(name, ranges, table, Box::new(io)).map_err(config)
+    }
+
+    /// A bus configured by its setup `table`, over any transport (tests use a simulated one).
+    pub fn new(
+        name: &str,
+        cal: JointRanges,
+        table: &toml::Table,
+        io: Box<dyn Transport>,
+    ) -> Result<Self, String> {
+        let BusConfig {
+            timeout,
+            sign,
+            settings,
+        } = Self::check_table(&cal, table)?;
+        let n = cal.ids.len();
+        let mut params = vec![PRESENT_POSITION.0, PRESENT_POSITION.1];
+        params.extend(&cal.ids);
+        Ok(Self {
+            name: name.into(),
+            io,
+            timeout,
+            request: packet(BROADCAST, SYNC_READ, &params),
+            reply: vec![0; n * POSITION_REPLY],
+            positions: vec![0.0; n],
+            sign,
+            settings,
+            cal,
+        })
+    }
+
+    /// Validate the calibration and the setup table: the read timeout, each servo's sign and its
+    /// settings.
+    fn check_table(cal: &JointRanges, table: &toml::Table) -> Result<BusConfig, String> {
+        cal.check()?;
+        let is_setting = |k: &str| SETTINGS.iter().any(|s| s.0 == k);
+        if let Some(k) = table
+            .keys()
+            .find(|k| !BUS_KEYS.contains(&k.as_str()) && !is_setting(k))
+        {
+            return Err(format!("unknown key {k:?}"));
+        }
+        let timeout_ms = match table.get("timeout_ms") {
+            None => 10,
+            Some(v) => v
+                .as_integer()
+                .and_then(|v| u64::try_from(v).ok())
+                .ok_or("timeout_ms must be a positive integer")?,
+        };
+        let joint = |name: &str| {
+            cal.joints.iter().position(|j| j == name).ok_or_else(|| {
+                format!(
+                    "{name:?} isn't a joint on this bus (calibrated: {:?})",
+                    cal.joints
+                )
+            })
+        };
+
+        let sign = cal.direction.iter().map(|&d| d as f32).collect();
+
+        let bus = read_settings(table, SETTINGS.map(|s| s.2), "")?;
+        let mut per_joint = vec![bus; cal.joints.len()];
+        if let Some(v) = table.get("joint") {
+            let joints = v
+                .as_table()
+                .ok_or("joint must be a table of per-joint tables")?;
+            for (name, overrides) in joints {
+                let at = format!("joint.{name}.");
+                let overrides = overrides
+                    .as_table()
+                    .ok_or(format!("{at} must be a table"))?;
+                if let Some(k) = overrides.keys().find(|k| !is_setting(k)) {
+                    return Err(format!("unknown key {at}{k}"));
+                }
+                let j = joint(name).map_err(|e| format!("joint: {e}"))?;
+                per_joint[j] = read_settings(overrides, bus, &at)?;
+            }
+        }
+        let settings = per_joint
+            .iter()
+            .map(|values| {
+                let mut s = vec![("operating_mode", OPERATING_MODE, POSITION_MODE)];
+                s.extend(SETTINGS.iter().zip(values).map(|(s, &v)| (s.0, s.1, v)));
+                s
+            })
+            .collect();
+        Ok(BusConfig {
+            timeout: Duration::from_millis(timeout_ms),
+            sign,
+            settings,
+        })
+    }
+
+    /// One request and its reply's parameters. Bring-up only: allocates.
+    fn exchange(&mut self, id: u8, instr: u8, params: &[u8]) -> Result<Vec<u8>, DeviceError> {
+        self.io.discard_input()?;
+        self.io.write_all(&packet(id, instr, params))?;
+        let mut head = [0u8; 4];
+        self.io
+            .read_exact_timeout(&mut head, SETUP_TIMEOUT)
+            .map_err(|e| timeout_or(e, id))?;
+        if head[..2] != [0xFF, 0xFF] || head[2] != id || head[3] < 2 {
+            return Err(DeviceError::Reply {
+                id,
+                problem: "malformed reply",
+            });
+        }
+        let mut rest = vec![0u8; head[3] as usize];
+        self.io
+            .read_exact_timeout(&mut rest, SETUP_TIMEOUT)
+            .map_err(|e| timeout_or(e, id))?;
+        let (body, sum) = rest.split_at(rest.len() - 1);
+        if checksum(&[&head[2..], body]) != sum[0] {
+            return Err(DeviceError::Reply {
+                id,
+                problem: "bad checksum",
+            });
+        }
+        if body[0] != 0 {
+            return Err(DeviceError::Status { id, flags: body[0] });
+        }
+        Ok(body[1..].to_vec())
+    }
+
+    fn read_register(&mut self, id: u8, (address, size): (u8, u8)) -> Result<u32, DeviceError> {
+        let data = self.exchange(id, READ, &[address, size])?;
+        if data.len() != size as usize {
+            return Err(DeviceError::Reply {
+                id,
+                problem: "wrong reply length",
+            });
+        }
+        Ok(data.iter().rev().fold(0, |v, &b| v << 8 | u32::from(b)))
+    }
+
+    fn write_register(
+        &mut self,
+        id: u8,
+        (address, size): (u8, u8),
+        value: u32,
+    ) -> Result<(), DeviceError> {
+        let mut params = vec![address];
+        params.extend(&value.to_le_bytes()[..size as usize]);
+        self.exchange(id, WRITE, &params).map(drop)
+    }
+
+    /// Put every servo in position mode with its settings. Writes only registers that differ
+    /// (EEPROM unlocked just for the write), then reads each back.
+    fn configure(&mut self) -> Result<(), DeviceError> {
+        for i in 0..self.cal.ids.len() {
+            let (joint, id) = (self.cal.joints[i].clone(), self.cal.ids[i]);
+            for (key, register, want) in self.settings[i].clone() {
+                let have = self.read_register(id, register)?;
+                if have == want {
+                    continue;
+                }
+                let eeprom = register.0 < EEPROM_END;
+                if eeprom {
+                    self.write_register(id, LOCK, 0)?;
+                }
+                let wrote = self.write_register(id, register, want);
+                if eeprom {
+                    self.write_register(id, LOCK, 1)?;
+                }
+                wrote?;
+                let now = self.read_register(id, register)?;
+                if now != want {
+                    return Err(DeviceError::Protocol(format!(
+                        "{joint} (servo {id}): {key} reads {now} after writing {want}"
+                    )));
+                }
+                if eeprom {
+                    eprintln!(
+                        "{}: {joint} (servo {id}): {key} {have} -> {want} (saved in the servo)",
+                        self.name
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn torque_off(&mut self) -> Result<(), DeviceError> {
+        for id in self.cal.ids.clone() {
+            self.write_register(id, TORQUE_ENABLE, 0)?;
+        }
+        Ok(())
+    }
+}
+
+impl CyclicDevice for FeetechBus {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn joints(&self) -> &[String] {
+        &self.cal.joints
+    }
+
+    fn positions(&self) -> &[f32] {
+        &self.positions
+    }
+
+    fn commands_joints(&self) -> bool {
+        false
+    }
+
+    /// Ping every servo, check each still has the Homing_Offset it was calibrated with, turn torque
+    /// off (read-only, so the robot is moved by hand), then configure it.
+    fn start(&mut self) -> Result<(), DeviceError> {
+        let joints: Vec<(String, u8, i32)> = (0..self.cal.ids.len())
+            .map(|i| {
+                (
+                    self.cal.joints[i].clone(),
+                    self.cal.ids[i],
+                    self.cal.homing_offset[i],
+                )
+            })
+            .collect();
+        for (joint, id, calibrated) in joints {
+            self.exchange(id, PING, &[]).map_err(|e| {
+                DeviceError::Protocol(format!(
+                    "{joint} (servo {id}): {e}; check power, cabling and IDs"
+                ))
+            })?;
+            let offset = from_sign_magnitude(self.read_register(id, HOMING_OFFSET)?, 11);
+            if offset != calibrated {
+                return Err(DeviceError::Protocol(format!(
+                    "{joint} (servo {id}): Homing_Offset is {offset}, calibrated with {calibrated}; \
+                     recalibrate"
+                )));
+            }
+        }
+        let unaligned: Vec<&String> = self
+            .cal
+            .joints
+            .iter()
+            .zip(&self.cal.sim_aligned)
+            .filter_map(|(j, &aligned)| (!aligned).then_some(j))
+            .collect();
+        if !unaligned.is_empty() {
+            eprintln!(
+                "{}: {unaligned:?}: zero is the middle of the measured range, not aligned to the \
+                 model's",
+                self.name
+            );
+        }
+        self.torque_off()?;
+        self.configure()?;
+        self.read(&Tick::default())
+    }
+
+    /// Every servo's position in one SYNC READ. No allocation; bounded by the timeout.
+    fn read(&mut self, _tick: &Tick) -> Result<(), DeviceError> {
+        self.io.write_all(&self.request)?;
+        if let Err(e) = self.io.read_exact_timeout(&mut self.reply, self.timeout) {
+            let _ = self.io.discard_input();
+            return Err(timeout_or(e, self.cal.ids[0]));
+        }
+        for (i, r) in self
+            .reply
+            .as_chunks::<POSITION_REPLY>()
+            .0
+            .iter()
+            .enumerate()
+        {
+            let id = self.cal.ids[i];
+            if r[..4] != [0xFF, 0xFF, id, 4] {
+                let _ = self.io.discard_input();
+                return Err(DeviceError::Reply {
+                    id,
+                    problem: "malformed position reply",
+                });
+            }
+            if checksum(&[&r[2..7]]) != r[7] {
+                return Err(DeviceError::Reply {
+                    id,
+                    problem: "bad checksum",
+                });
+            }
+            if r[4] != 0 {
+                return Err(DeviceError::Status { id, flags: r[4] });
+            }
+        }
+        for (i, r) in self
+            .reply
+            .as_chunks::<POSITION_REPLY>()
+            .0
+            .iter()
+            .enumerate()
+        {
+            let raw = from_sign_magnitude(u32::from(u16::from_le_bytes([r[5], r[6]])), 15);
+            self.positions[i] = self.sign[i] * wrap(raw - self.cal.sim_center[i]) as f32 * TAU
+                / TICKS_PER_REV as f32;
+        }
+        Ok(())
+    }
+
+    /// Read-only: commands nothing.
+    fn write(&mut self, _tick: &Tick) -> Result<(), DeviceError> {
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<(), DeviceError> {
+        self.torque_off()
+    }
+}
+
+/// The settings in `table`, defaulting to `base`. `at` prefixes keys in errors.
+fn read_settings(table: &toml::Table, base: [u32; 6], at: &str) -> Result<[u32; 6], String> {
+    let mut values = base;
+    for (value, (key, _, _, max)) in values.iter_mut().zip(SETTINGS) {
+        if let Some(v) = table.get(key) {
+            *value = v
+                .as_integer()
+                .and_then(|v| u32::try_from(v).ok())
+                .filter(|&v| v <= max)
+                .ok_or(format!("{at}{key} must be an integer from 0 to {max}"))?;
+        }
+    }
+    Ok(values)
+}
+
+fn packet(id: u8, instr: u8, params: &[u8]) -> Vec<u8> {
+    let len = params.len() as u8 + 2;
+    let mut p = vec![0xFF, 0xFF, id, len, instr];
+    p.extend(params);
+    p.push(checksum(&[&p[2..]]));
+    p
+}
+
+fn checksum(parts: &[&[u8]]) -> u8 {
+    !parts
+        .iter()
+        .flat_map(|p| p.iter())
+        .fold(0u8, |s, &b| s.wrapping_add(b))
+}
+
+fn from_sign_magnitude(raw: u32, sign_bit: u32) -> i32 {
+    let magnitude = (raw & ((1 << sign_bit) - 1)) as i32;
+    if raw & (1 << sign_bit) != 0 {
+        -magnitude
+    } else {
+        magnitude
+    }
+}
+
+/// Into [-ticks/2, ticks/2).
+fn wrap(ticks: i32) -> i32 {
+    (ticks + TICKS_PER_REV / 2).rem_euclid(TICKS_PER_REV) - TICKS_PER_REV / 2
+}
+
+fn timeout_or(e: std::io::Error, id: u8) -> DeviceError {
+    if e.kind() == std::io::ErrorKind::TimedOut {
+        DeviceError::Reply {
+            id,
+            problem: "no reply (timed out)",
+        }
+    } else {
+        DeviceError::Io(e)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{BTreeMap, VecDeque};
+    use std::io;
+    use std::sync::{Arc, Mutex};
+
+    /// STS servos behind a serial port: registers per ID, replies queued as a real bus would.
+    #[derive(Clone, Default)]
+    struct Servos(Arc<Mutex<Bus>>);
+
+    #[derive(Default)]
+    struct Bus {
+        regs: BTreeMap<u8, BTreeMap<u8, u8>>,
+        out: VecDeque<u8>,
+        /// Writes to EEPROM addresses, to check they aren't repeated needlessly.
+        eeprom_writes: usize,
+    }
+
+    impl Servos {
+        fn with(ids: &[u8]) -> Self {
+            let s = Self::default();
+            for &id in ids {
+                s.0.lock().unwrap().regs.insert(id, BTreeMap::new());
+            }
+            s
+        }
+        fn set(&self, id: u8, (address, size): (u8, u8), value: u32) {
+            let mut bus = self.0.lock().unwrap();
+            let regs = bus.regs.get_mut(&id).unwrap();
+            for i in 0..size {
+                regs.insert(address + i, (value >> (8 * i)) as u8);
+            }
+        }
+        fn get(&self, id: u8, address: u8) -> u8 {
+            self.0.lock().unwrap().regs[&id]
+                .get(&address)
+                .copied()
+                .unwrap_or(0)
+        }
+    }
+
+    fn reply(id: u8, data: &[u8]) -> Vec<u8> {
+        let mut p = vec![0xFF, 0xFF, id, data.len() as u8 + 2, 0];
+        p.extend(data);
+        p.push(checksum(&[&p[2..]]));
+        p
+    }
+
+    impl Transport for Servos {
+        fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
+            let mut bus = self.0.lock().unwrap();
+            let (id, instr, params) = (buf[2], buf[4], &buf[5..buf.len() - 1]);
+            let read = |bus: &Bus, id: u8, addr: u8, n: u8| -> Vec<u8> {
+                (0..n)
+                    .map(|i| bus.regs[&id].get(&(addr + i)).copied().unwrap_or(0))
+                    .collect()
+            };
+            let out: Vec<u8> = match instr {
+                SYNC_READ => params[2..]
+                    .iter()
+                    .filter(|id| bus.regs.contains_key(id))
+                    .flat_map(|&id| reply(id, &read(&bus, id, params[0], params[1])))
+                    .collect(),
+                _ if !bus.regs.contains_key(&id) => Vec::new(),
+                PING => reply(id, &[]),
+                READ => reply(id, &read(&bus, id, params[0], params[1])),
+                WRITE => {
+                    if params[0] < EEPROM_END && params[0] != LOCK.0 {
+                        bus.eeprom_writes += 1;
+                    }
+                    for (i, &b) in params[1..].iter().enumerate() {
+                        bus.regs
+                            .get_mut(&id)
+                            .unwrap()
+                            .insert(params[0] + i as u8, b);
+                    }
+                    reply(id, &[])
+                }
+                _ => Vec::new(),
+            };
+            bus.out.extend(out);
+            Ok(())
+        }
+        fn read_exact_timeout(&mut self, buf: &mut [u8], _: Duration) -> io::Result<()> {
+            let mut bus = self.0.lock().unwrap();
+            if bus.out.len() < buf.len() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            for b in buf.iter_mut() {
+                *b = bus.out.pop_front().unwrap();
+            }
+            Ok(())
+        }
+        fn discard_input(&mut self) -> io::Result<()> {
+            self.0.lock().unwrap().out.clear();
+            Ok(())
+        }
+    }
+
+    fn ranges() -> JointRanges {
+        JointRanges {
+            joints: vec!["a".into(), "b".into()],
+            ids: vec![1, 2],
+            homing_offset: vec![-100, 0],
+            center: vec![2048, 2048],
+            sim_center: vec![2048, 4000],
+            sim_aligned: vec![true, false],
+            direction: vec![1, 1],
+            ticks_per_rev: TICKS_PER_REV,
+        }
+    }
+
+    fn table(toml: &str) -> toml::Table {
+        toml.parse().unwrap()
+    }
+
+    fn bus_with(servos: &Servos, setup: &str) -> FeetechBus {
+        servos.set(1, HOMING_OFFSET, 100 | 1 << 11); // -100, sign-magnitude
+        FeetechBus::new("bus", ranges(), &table(setup), Box::new(servos.clone())).unwrap()
+    }
+
+    fn bus(servos: &Servos) -> FeetechBus {
+        bus_with(servos, "driver = \"feetech\"")
+    }
+
+    #[test]
+    fn reads_calibrated_angles_with_torque_off() {
+        let servos = Servos::with(&[1, 2]);
+        servos.set(1, TORQUE_ENABLE, 1);
+        servos.set(1, PRESENT_POSITION, 2048 + 1024); // a quarter turn past centre
+        servos.set(2, PRESENT_POSITION, 100); // just across the wrap from 4000: +196 ticks
+        let mut bus = bus(&servos);
+        bus.start().unwrap();
+        assert_eq!(
+            servos.get(1, TORQUE_ENABLE.0),
+            0,
+            "torque off: moved by hand"
+        );
+        let [a, b] = bus.positions() else { panic!() };
+        assert!((a - TAU / 4.0).abs() < 1e-6, "{a}");
+        assert!((b - 196.0 * TAU / 4096.0).abs() < 1e-6, "{b}");
+
+        servos.set(2, PRESENT_POSITION, 3488); // an eighth turn the other way
+        bus.read(&Tick::default()).unwrap();
+        assert!((bus.positions()[1] + TAU / 8.0).abs() < 1e-6);
+        assert!(!bus.commands_joints());
+    }
+
+    #[test]
+    fn refuses_missing_servos_and_stale_calibration() {
+        let mut missing = bus(&Servos::with(&[1]));
+        let e = missing.start().unwrap_err().to_string();
+        assert!(e.contains("b (servo 2)"), "{e}");
+
+        let servos = Servos::with(&[1, 2]);
+        let mut stale = bus(&servos);
+        servos.set(1, HOMING_OFFSET, 7);
+        let e = stale.start().unwrap_err().to_string();
+        assert!(e.contains("recalibrate"), "{e}");
+    }
+
+    #[test]
+    fn a_silent_servo_fails_the_cycle_read() {
+        let servos = Servos::with(&[1, 2]);
+        let mut bus = bus(&servos);
+        bus.start().unwrap();
+        servos.0.lock().unwrap().regs.remove(&2);
+        assert!(matches!(
+            bus.read(&Tick::default()),
+            Err(DeviceError::Reply { .. })
+        ));
+    }
+
+    #[test]
+    fn packets_and_sign_magnitude() {
+        // Ping servo 1: FF FF 01 02 01 FB (checksum from the STS manual).
+        assert_eq!(packet(1, PING, &[]), [0xFF, 0xFF, 0x01, 0x02, 0x01, 0xFB]);
+        assert_eq!(from_sign_magnitude(100 | 1 << 11, 11), -100);
+        assert_eq!(from_sign_magnitude(100, 11), 100);
+        assert_eq!((wrap(2048), wrap(-2049), wrap(5)), (-2048, 2047, 5));
+    }
+
+    #[test]
+    fn configures_position_mode_and_settings_once() {
+        let servos = Servos::with(&[1, 2]);
+        for id in [1, 2] {
+            servos.set(id, P_GAIN, 32); // factory values
+            servos.set(id, RETURN_DELAY, 250);
+            servos.set(id, OPERATING_MODE, 3);
+            servos.set(id, LOCK, 1);
+        }
+        let setup = "max_speed = 1000\n[joint.b]\np_gain = 8\n";
+        bus_with(&servos, setup).start().unwrap();
+        for (id, p) in [(1, 16), (2, 8)] {
+            assert_eq!(servos.get(id, P_GAIN.0), p);
+            assert_eq!(servos.get(id, D_GAIN.0), 32);
+            assert_eq!(servos.get(id, RETURN_DELAY.0), 0);
+            assert_eq!(servos.get(id, OPERATING_MODE.0), 0, "position mode");
+            assert_eq!(servos.get(id, ACCELERATION.0), 254);
+            let speed = u16::from_le_bytes([servos.get(id, 46), servos.get(id, 47)]);
+            assert_eq!(speed, 1000);
+            assert_eq!(servos.get(id, LOCK.0), 1, "EEPROM locked again");
+        }
+        // Already configured: a restart writes no EEPROM.
+        servos.0.lock().unwrap().eeprom_writes = 0;
+        bus_with(&servos, setup).start().unwrap();
+        assert_eq!(servos.0.lock().unwrap().eeprom_writes, 0);
+    }
+
+    #[test]
+    fn reversed_joints_read_negated() {
+        let servos = Servos::with(&[1, 2]);
+        servos.set(1, HOMING_OFFSET, 100 | 1 << 11);
+        servos.set(1, PRESENT_POSITION, 2048 + 1024);
+        let cal = JointRanges {
+            direction: vec![-1, 1],
+            ..ranges()
+        };
+        let mut bus = FeetechBus::new("bus", cal, &table(""), Box::new(servos.clone())).unwrap();
+        bus.start().unwrap();
+        assert!((bus.positions()[0] + TAU / 4.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn refuses_bad_setup_tables() {
+        for (setup, error) in [
+            ("p_gian = 16", "unknown key \"p_gian\""),
+            ("p_gain = 300", "p_gain must be an integer from 0 to 254"),
+            ("inverted = [\"a\"]", "unknown key \"inverted\""),
+            ("[joint.c]\np_gain = 8", "\"c\" isn't a joint"),
+            ("[joint.a]\nbaud = 9600", "unknown key joint.a.baud"),
+        ] {
+            let e = FeetechBus::new("bus", ranges(), &table(setup), Box::new(Servos::default()))
+                .err()
+                .unwrap_or_else(|| panic!("{setup} accepted"));
+            assert!(e.contains(error), "{setup}: {e}");
+        }
+    }
+
+    /// A `joint_ranges` v4 file exactly as `so101-calibrate` writes it (tomli_w).
+    #[test]
+    fn reads_the_calibration_python_writes() {
+        let file = r#"[calibration]
+kind = "joint_ranges"
+version = 4
+device = "motor_bus"
+created = 2026-11-30 22:02:06+00:00
+serial = "X"
+method = "hand sweep"
+
+[calibration.quality]
+min_range_rad = 1.0
+
+[data]
+joints = ["a", "b"]
+ids = [1, 2]
+homing_offset = [-100, 0]
+center = [2048, 2048]
+min = [1000, 1500]
+max = [3000, 2600]
+ticks_per_rev = 4096
+direction = [1, -1]
+sim_center = [2048, 2068]
+sim_aligned = [true, false]
+sim_correction = [0.0, -1.5]
+"#;
+        let path = std::env::temp_dir().join(format!("feetech-cal-{}.toml", std::process::id()));
+        std::fs::write(&path, file).unwrap();
+        let (kind, version) = CALIBRATION;
+        let cal = Calibration::load(&path, kind, version);
+        std::fs::remove_file(&path).unwrap();
+        let ranges: JointRanges = cal.unwrap().data_as().unwrap();
+        assert_eq!(ranges.direction, [1, -1]);
+        assert_eq!(ranges.sim_center, [2048, 2068]);
+        ranges.check().unwrap();
+    }
+
+    #[test]
+    fn calibration_must_be_consistent() {
+        let bad = [
+            JointRanges {
+                ids: vec![1, 1],
+                ..ranges()
+            },
+            JointRanges {
+                direction: vec![1, 0],
+                ..ranges()
+            },
+            JointRanges {
+                direction: vec![1],
+                ..ranges()
+            },
+            JointRanges {
+                sim_center: vec![2048],
+                ..ranges()
+            },
+        ];
+        for cal in bad {
+            let io = Box::new(Servos::default());
+            assert!(FeetechBus::new("bus", cal, &table(""), io).is_err());
+        }
+    }
+}
