@@ -1,56 +1,12 @@
 from __future__ import annotations
 
 import pytest
+from fake_servos import FakeServos
 from hardware.feetech import FeetechBus, FeetechError
 from hardware.so101 import calibrate
 from hardware.so101.calibrate import Arm, RangeTracker, average_position, record, summarize, wrap
 
 from hardware import feetech
-
-
-class FakeServos:
-    """Simulated STS3215s behind a serial port: register memory, Homing_Offset and the EEPROM lock."""
-
-    def __init__(self, actual: dict[int, int]):
-        self.actual = dict(actual)  # true encoder reading per motor ID, 0..4095
-        self.mem = {m: {} for m in actual}
-        self.eeprom_writes: list[tuple[int, int]] = []
-        self.out = b""
-
-    def present(self, motor: int) -> int:
-        offset = feetech.from_sign_magnitude(self.mem[motor].get(31, 0) | self.mem[motor].get(32, 0) << 8, 11)
-        return (self.actual[motor] - offset) % feetech.TICKS_PER_REV
-
-    def reset_input_buffer(self) -> None:
-        self.out = b""
-
-    def read(self, size: int) -> bytes:
-        chunk, self.out = self.out[:size], self.out[size:]
-        return chunk
-
-    def write(self, data: bytes) -> int:
-        assert data[:2] == b"\xff\xff" and feetech.checksum(data[2:-1]) == data[-1]
-        motor, instr, params = data[2], data[4], data[5:-1]
-        if motor not in self.mem:
-            return len(data)  # nobody answers
-        reply = b""
-        if instr == feetech.READ:
-            address, size = params
-            if address == 56:
-                reply = self.present(motor).to_bytes(2, "little")
-            else:
-                reply = bytes(self.mem[motor].get(address + k, 0) for k in range(size))
-        elif instr == feetech.WRITE:
-            address = params[0]
-            if address < 40 and self.mem[motor].get(55, 1):
-                raise AssertionError("EEPROM written while locked")
-            for k, b in enumerate(params[1:]):
-                self.mem[motor][address + k] = b
-            if address < 40:
-                self.eeprom_writes.append((motor, address))
-        body = bytes([motor, len(reply) + 2, 0]) + reply
-        self.out = b"\xff\xff" + body + bytes([feetech.checksum(body)])
-        return len(data)
 
 
 def test_packet_and_sign_magnitude():

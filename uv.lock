@@ -668,12 +668,15 @@ name = "elbows-hardware"
 version = "0.1.0"
 source = { editable = "hardware" }
 dependencies = [
+    { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "pyserial" },
     { name = "tomli-w" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "numpy", specifier = ">=1.26" },
     { name = "pyserial", specifier = ">=3.5" },
     { name = "tomli-w", specifier = ">=1.0" },
 ]

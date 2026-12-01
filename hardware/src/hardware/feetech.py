@@ -16,10 +16,15 @@ MIN_POSITION_LIMIT = (9, 2)
 MAX_POSITION_LIMIT = (11, 2)
 HOMING_OFFSET = (31, 2)  # sign-magnitude, sign bit 11; Present_Position = actual - offset
 TORQUE_ENABLE = (40, 1)
+ACCELERATION = (41, 1)  # 100 ticks/s^2 per unit; 0 = no limit
+GOAL_POSITION = (42, 2)
+GOAL_SPEED = (46, 2)  # ticks/s; in position mode, the speed limit towards the goal (0 = no limit)
+TORQUE_LIMIT = (48, 2)  # 0.1 % of rated torque, 0..1000 (RAM; the EEPROM default is at 16)
 LOCK = (55, 1)  # 0 lets EEPROM writes persist; set back to 1 afterwards
 PRESENT_POSITION = (56, 2)  # sign-magnitude, sign bit 15
 
-PING, READ, WRITE = 0x01, 0x02, 0x03
+PING, READ, WRITE, SYNC_WRITE = 0x01, 0x02, 0x03, 0x83
+BROADCAST = 0xFE
 
 
 class FeetechError(IOError):
@@ -101,6 +106,14 @@ class FeetechBus:
     def write(self, motor: int, register: tuple[int, int], value: int) -> None:
         address, size = register
         self._exchange(motor, WRITE, bytes([address]) + value.to_bytes(size, "little"))
+
+    def sync_write(self, register: tuple[int, int], values: dict[int, int]) -> None:
+        """Write one register on several motors in a single packet (no reply)."""
+        address, size = register
+        params = bytes([address, size])
+        for motor, value in values.items():
+            params += bytes([motor]) + value.to_bytes(size, "little")
+        self.io.write(packet(BROADCAST, SYNC_WRITE, params))
 
     def position(self, motor: int) -> int:
         return from_sign_magnitude(self.read(motor, PRESENT_POSITION), 15)

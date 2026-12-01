@@ -98,6 +98,21 @@ servos, and the file alone records the centre and range (unwrapped across 0/4095
 the stock SO-101 (1–6); a different arm sets `motors = { shoulder_pan = 1, … }` in its `setup.toml`
 device table. The data layout is documented in `src/hardware/so101/calibrate.py`.
 
+### SO-101: pre-programmed motions (`so101-move`)
+
+Runs a joint-waypoint motion (`src/hardware/so101/motions/*.toml`, sim degrees) in the sim first, then on
+the arm, over the same trajectory: a slow approach from the arm's current pose, the waypoints, and back.
+
+```bash
+uv run so101-move --setup hardware/setups/so101 --preview   # sim video in hardware/outputs/, from the arm's pose
+uv run so101-move --setup hardware/setups/so101             # on the arm (asks first)
+```
+
+Each joint is kept under `--max-speed` (30 deg/s), and targets 5 deg or more inside the calibrated
+ranges. On the arm, the servos' torque (60 %) and speed are capped. A joint more than 15 deg behind its
+target for 0.3 s (a collision, or not enough torque) stops the run and holds, as does Ctrl-C. At the end
+it holds until you press Enter to release torque, so support the arm then.
+
 ## Camera discovery
 
 From the repository root, run LeRobot's OpenCV discovery and capture tool:

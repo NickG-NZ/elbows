@@ -1,0 +1,59 @@
+# A slow tour of every joint, for a first run of the real SO-101 (preview it in sim first: so101-move --preview).
+#
+# Joint targets in degrees, sim coordinates (so101_new_calib.urdf: 0 = upper arm vertical, forearm forward).
+# Each waypoint is reached in `t` seconds with a smooth start and stop, then held `hold` seconds. Joints a
+# waypoint leaves out keep their previous target. so101-move adds a slow approach from wherever the arm is to
+# the first waypoint, and a return to there at the end, and stretches any segment that would exceed its
+# speed limit.
+
+hold = 0.5  # default for every waypoint
+
+[[waypoint]]  # the zero pose
+q = { shoulder_pan = 0, shoulder_lift = 0, elbow_flex = 0, wrist_flex = 0, wrist_roll = 0, gripper = 0 }
+t = 6
+hold = 1.0
+
+[[waypoint]]  # pan right, then left
+q = { shoulder_pan = 30 }
+t = 3
+[[waypoint]]
+q = { shoulder_pan = -30 }
+t = 5
+[[waypoint]]
+q = { shoulder_pan = 0 }
+t = 3
+
+[[waypoint]]  # lean forward, keeping the forearm level
+q = { shoulder_lift = 20, elbow_flex = -20 }
+t = 3
+[[waypoint]]
+q = { shoulder_lift = 0, elbow_flex = 0 }
+t = 3
+
+[[waypoint]]  # wrist down, then up
+q = { wrist_flex = 40 }
+t = 3
+[[waypoint]]
+q = { wrist_flex = -40 }
+t = 5
+[[waypoint]]
+q = { wrist_flex = 0 }
+t = 3
+
+[[waypoint]]  # wrist roll both ways
+q = { wrist_roll = 60 }
+t = 3
+[[waypoint]]
+q = { wrist_roll = -60 }
+t = 5
+[[waypoint]]
+q = { wrist_roll = 0 }
+t = 3
+
+[[waypoint]]  # open and close the gripper
+q = { gripper = 60 }
+t = 2
+[[waypoint]]
+q = { gripper = 0 }
+t = 2
+hold = 1.0
