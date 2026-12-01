@@ -6,23 +6,87 @@
 # `driver` says what kind of device it is; the other keys are whatever that driver needs. A robot
 # with BLDC drives on CAN, say, has a table per bus with its own driver and keys.
 # USB serials: `robotctl devices list` shows those of connected boards (see hardware/README.md).
+#
+# Every key is shown. Values are the defaults unless marked otherwise; optional keys can be left
+# out. This example is an SO-101 follower arm with a wrist camera.
 
-[motor_bus]  # the SO-101's Feetech servos, on one USB serial bus
+# --- Devices ---------------------------------------------------------------------------------------
+
+# Feetech STS servos (e.g. STS3215) on one USB serial bus. Needs a `joint_ranges` calibration,
+# calibration/motor_bus_calib.toml (so101-calibrate for an SO-101), which gives the joints on the
+# bus, their servo IDs, zero, direction and range.
+[motor_bus]
 driver = "feetech"
-usb_serial = "5C93150591"
+usb_serial = "0123456789"     # required (placeholder): this board's serial; or port = "/dev/ttyACM0"
+baud = 1000000
+timeout_ms = 10               # per-cycle read timeout
+limit_margin = 30             # goals stay this many steps (360°/4096 each) inside the calibrated range
+# motors = { shoulder_pan = 1, shoulder_lift = 2, elbow_flex = 3, wrist_flex = 4, wrist_roll = 5, gripper = 6 }
+#                             # servo IDs, for so101-calibrate; default: the stock SO-101's 1–6
+
+# Servo settings, written at start: raw STS3215 register values. Each register is read first and
+# written only if it differs. Gains, mode and return delay persist in the servo (EEPROM); the rest
+# reset at power-up.
+configure = true              # false: write none of these, leave the servos' settings as they are
+p_gain = 16                   # P_Coefficient (factory 32 is shakier)
+i_gain = 0                    # I_Coefficient
+d_gain = 32                   # D_Coefficient
+acceleration = 254            # in 100 steps/s²; 0 = no ramp
+max_speed = 0                 # Goal_Speed cap, in steps/s; 0 = the servo's top speed
+torque_limit = 1000           # Torque_Limit, in 0.1 % of rated torque (so101-move uses 600)
+return_delay = 0              # in 2 µs: how long a servo waits to reply
+
+[motor_bus.joint.gripper]     # optional per-joint overrides of the settings above
+p_gain = 8
 
 # A USB webcam (any UVC camera). `robotctl devices cameras` lists connected ones. Two cameras are
 # two tables, e.g. [wrist_camera] and [top_camera]; each publishes camera/<table name>.
-# [wrist_camera]
-# driver = "uvc"
-# camera = "USB Camera"   # its name, unique ID or index
-# width = 640             # the closest mode the camera has is used
-# height = 480
-# fps = 30
+[wrist_camera]
+driver = "uvc"
+camera = "USB Camera"         # required (placeholder): its name, unique ID or index
+width = 640                   # requested; the closest mode the camera has is used
+height = 480
+fps = 30
+
+# --- robotd ----------------------------------------------------------------------------------------
 
 # robotd's description of this robot: its joints, in the order every message and plan uses.
 [robotd]
 joints = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
-# Devices robotd runs (none here, so the example runs without hardware): motor buses in the RT loop,
-# cameras on threads of their own. The motor bus needs its calibration (so101-calibrate) first.
+# Devices robotd runs: motor buses in the RT loop, cameras on threads of their own. Together the
+# motor buses must cover every joint. Empty (the default, kept here so the example runs without
+# hardware): no devices, and robotd reports measured = commanded.
+devices = []
 # devices = ["motor_bus", "wrist_camera"]
+rate_hz = 200                 # RT loop rate; USB serial servo buses manage ~100–300 Hz
+max_consecutive_overruns = 10 # late cycles in a row before Fault
+
+# Real-time scheduling (Linux; ignored on macOS unless `required`).
+[robotd.rt]
+# cpu = 3                     # pin the RT thread to this core (default: not pinned)
+# priority = 80               # SCHED_FIFO priority (default: normal scheduling)
+lock_memory = false           # mlockall
+required = false              # fail rather than run without RT scheduling
+
+# Zenoh: services (robotctl, policies) and topics leaving the host.
+[robotd.net]
+listen = ["tcp/127.0.0.1:7447"]   # "tcp/0.0.0.0:7447" to accept other machines
+out = ["state", "status"]         # local topics published to Zenoh (any in rt_core::topics)
+in = ["plan"]                     # Zenoh topics republished locally (a remote policy's plans)
+
+# Plan checks: a plan that fails any is refused, and the previous one keeps running.
+[robotd.plan]
+max_obs_age_ms = 500          # refuse plans computed from robot state older than this
+max_jump_rad = 0.3            # refuse plans whose target now is further than this from the commanded one
+# Joint limits (rad, joint order above); default ±π. Waypoints outside are refused. Set them from
+# the rig's calibrated ranges, less a margin.
+# q_min = [-2.0, -1.7, -1.7, -1.7, -2.8, -0.17]
+# q_max = [2.0, 1.7, 1.5, 1.7, 2.9, 1.9]
+
+# Safety checks on every joint (robotd's controller).
+[robotd.safety]
+max_speed_rad_s = 1.0         # commanded joint speed limit
+hold_check_s = 0.4            # after enable, joints must hold still (0: no check)...
+hold_check_drift_deg = 3.0    # ...within this, else torque off (power-cycle the servos)
+max_tracking_error_deg = 15.0 # lagging the target by more than this...
+tracking_error_s = 0.3        # ...for this long: Fault, hold; still lagging: torque off
