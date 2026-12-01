@@ -56,8 +56,9 @@ class TaskController(ABC):
         """How far the joints are from the goal, for progress reports; None if the task has no such measure."""
         return None
 
-    def targets(self, joints: JointObservation) -> np.ndarray:
-        """Joint position targets (rad, controller order) for this observation, within the joints' ranges."""
+    def compute_action(self, joints: JointObservation) -> np.ndarray:
+        """Run the policy on this observation: joint position targets (rad, controller order), within the joints'
+        ranges. The policy's own normalised action becomes positions through the sim's actuator mapping."""
         action = self.policy.act(self.observe(joints))
         targets = self.env.sim.target_of(action)[0].numpy()
         return np.clip(targets, self.lower, self.upper)

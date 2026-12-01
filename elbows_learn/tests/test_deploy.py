@@ -58,7 +58,7 @@ def test_targets_stay_in_range_and_steps_are_limited(tmp_path):
     commanded = np.zeros(len(controller.joints), dtype=np.float32)
     for _ in range(5):
         joints = JointObservation(commanded, np.zeros_like(commanded))
-        targets = controller.targets(joints)
+        targets = controller.compute_action(joints)
         assert np.all(targets >= controller.lower)
         assert np.all(targets <= controller.upper)
         limited = limit_step(targets, commanded, 0.02)

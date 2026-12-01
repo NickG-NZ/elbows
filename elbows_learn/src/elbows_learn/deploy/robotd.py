@@ -95,7 +95,7 @@ class PlanMaker:
         joints = JointObservation(positions, self.velocity.update(positions, self.seconds_since_last(state)))
         targets = commanded.copy()
         targets[self.joint_index] = limit_step(
-            self.controller.targets(joints), commanded[self.joint_index], self.max_step
+            self.controller.compute_action(joints), commanded[self.joint_index], self.max_step
         )
         waypoints = np.stack([commanded] + [targets] * (1 + self.hold_steps))
         self.seq += 1

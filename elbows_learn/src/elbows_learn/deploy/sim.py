@@ -29,7 +29,7 @@ def validate_in_sim(controller: TaskController, episodes: int, seed: int, max_st
         for _ in range(env.spec.max_episode_steps - 1):
             positions = env.sim.joint_pos()[0].numpy()
             joints = JointObservation(positions, velocity.update(positions, controller.control_dt))
-            commanded = limit_step(controller.targets(joints), commanded, max_step)
+            commanded = limit_step(controller.compute_action(joints), commanded, max_step)
             env.step(env.sim.action_of(torch.as_tensor(commanded)[None]))
         successes.append(float(env.task.metrics(env.sim)["success"][0]))
     return {"success": float(np.mean(successes))}
