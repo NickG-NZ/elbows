@@ -46,18 +46,11 @@ SETTLE_S = 0.5
 DEFAULT_ENDPOINT = "tcp/127.0.0.1:7447"
 
 
-class JointStateView:
-    """Stands in for the Sim in `task.observe`: joint positions and velocities from the robot, [1, joints]."""
-
-    def __init__(self, num_joints: int):
-        self.positions = torch.zeros(1, num_joints)
-        self.velocities = torch.zeros(1, num_joints)
-
-    def joint_pos(self) -> torch.Tensor:
-        return self.positions
-
-    def joint_vel(self) -> torch.Tensor:
-        return self.velocities
+def pose_task(env: TaskEnv) -> So101Pose:
+    """The env's task, if it can run from joint state alone (only so101_pose can)."""
+    if not isinstance(env.task, So101Pose):
+        raise TypeError(f"task {type(env.task).__name__} can't run from joint state alone (only so101_pose can)")
+    return env.task
 
 
 class PolicyController:
@@ -70,11 +63,8 @@ class PolicyController:
         self.policy, saved = MLPPolicy.load(checkpoint)
         self.recipe = saved["recipe"]
         # The task (with a one-env sim) gives the observation, joint names and action mapping; it is never stepped.
-        self.env: TaskEnv = make(self.recipe["task"], backend="mujoco", num_envs=1, **self.recipe["task_kwargs"])
-        if not isinstance(self.env.task, So101Pose):
-            task_name = self.recipe["task"]
-            raise TypeError(f"task {task_name!r} can't run from joint state alone (only so101_pose can)")
-        self.task: So101Pose = self.env.task
+        self.env = make(self.recipe["task"], backend="mujoco", num_envs=1, **self.recipe["task_kwargs"])
+        self.task = pose_task(self.env)
         self.sim = self.env.sim
         self.joints: list[str] = list(self.task.scene.actuated_joints)
         self.control_dt = self.env.spec.control_dt
@@ -83,7 +73,8 @@ class PolicyController:
         self.upper = extremes.max(0).values.numpy()
         self.max_step = max_step
         self.velocity_smoothing = velocity_smoothing
-        self.view = JointStateView(len(self.joints))
+        # Estimated from successive positions, [1, joints].
+        self.velocities = torch.zeros(1, len(self.joints))
         self.previous_positions: np.ndarray | None = None
 
     def set_target(self, target: np.ndarray) -> None:
@@ -105,15 +96,15 @@ class PolicyController:
 
     def reset(self) -> None:
         self.previous_positions = None
-        self.view.velocities.zero_()
+        self.velocities.zero_()
 
     def targets(self, positions: np.ndarray, commanded: np.ndarray, dt: float) -> np.ndarray:
         """Joint targets for measured `positions`, kept within max_step of the `commanded` pose. `dt` is the time
         since the previous call, for the velocity estimate."""
         positions = np.asarray(positions, dtype=np.float32)
         self.update_velocity(positions, dt)
-        self.view.positions[0] = torch.as_tensor(positions)
-        action = self.policy.act(self.task.observe(self.view))
+        observation = self.task.observe_joints(torch.as_tensor(positions)[None], self.velocities)
+        action = self.policy.act(observation)
         target = self.sim.target_of(action)[0].numpy()
         target = np.clip(target, self.lower, self.upper)
         return np.clip(target, commanded - self.max_step, commanded + self.max_step)
@@ -121,8 +112,8 @@ class PolicyController:
     def update_velocity(self, positions: np.ndarray, dt: float) -> None:
         if self.previous_positions is not None and dt > 0:
             measured = torch.as_tensor((positions - self.previous_positions) / dt)
-            smoothed = self.velocity_smoothing * self.view.velocities[0]
-            self.view.velocities[0] = smoothed + (1 - self.velocity_smoothing) * measured
+            smoothed = self.velocity_smoothing * self.velocities[0]
+            self.velocities[0] = smoothed + (1 - self.velocity_smoothing) * measured
         self.previous_positions = positions
 
     def error(self, positions: np.ndarray) -> float:
@@ -135,20 +126,21 @@ def validate_in_sim(controller: PolicyController, episodes: int = 16, seed: int 
     turned back into actions), on the task's own random starts and targets. Success as the task measures it."""
     recipe = controller.recipe
     env = make(recipe["task"], backend="mujoco", num_envs=1, seed=seed, **recipe["task_kwargs"])
+    task = pose_task(env)
     successes = []
     errors = []
     for episode in range(episodes):
         env.reset(seed=seed + episode)
-        controller.set_target(env.task.target[0].numpy())
+        controller.set_target(task.target[0].numpy())
         controller.reset()
         commanded = env.sim.joint_pos()[0].numpy()
-        for _ in range(env.task.max_episode_steps - 1):
+        for _ in range(task.max_episode_steps - 1):
             positions = env.sim.joint_pos()[0].numpy()
             commanded = controller.targets(positions, commanded, controller.control_dt)
             env.step(env.sim.action_of(torch.as_tensor(commanded)[None]))
         error = controller.error(env.sim.joint_pos()[0].numpy())
         errors.append(error)
-        successes.append(error < env.task.success_threshold)
+        successes.append(error < task.success_threshold)
     env.close()
     return {"success": float(np.mean(successes)), "max_joint_error": float(np.mean(errors))}
 

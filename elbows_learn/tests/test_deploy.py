@@ -30,9 +30,7 @@ def test_observation_matches_the_sims(tmp_path):
     positions = env.sim.joint_pos()
     env.sim.set_joint_state(torch.tensor([0]), positions, torch.zeros_like(positions))
     controller.set_target(env.task.target[0].numpy())
-    controller.view.positions[:] = positions
-    controller.view.velocities.zero_()
-    from_robot = controller.task.observe(controller.view)["policy"]
+    from_robot = controller.task.observe_joints(positions, torch.zeros_like(positions))["policy"]
     torch.testing.assert_close(from_robot, env.task.observe(env.sim)["policy"])
     env.close()
 

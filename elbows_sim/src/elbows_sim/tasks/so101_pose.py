@@ -81,9 +81,14 @@ class So101Pose(Task):
         return (q - self._mid) / self._half
 
     def observe(self, sim: Sim) -> dict[str, torch.Tensor]:
-        q = self._normalise(sim.joint_pos())
+        return self.observe_joints(sim.joint_pos(), sim.joint_vel())
+
+    def observe_joints(self, positions: torch.Tensor, velocities: torch.Tensor) -> dict[str, torch.Tensor]:
+        """The observation from joint positions and velocities [num_envs, joints] alone, so a real robot's
+        joint state gives the same observation as the sim's."""
+        normalised = self._normalise(positions)
         target = self._normalise(self.target)
-        return {"policy": torch.cat([q, 0.1 * sim.joint_vel(), target - q], dim=-1)}
+        return {"policy": torch.cat([normalised, 0.1 * velocities, target - normalised], dim=-1)}
 
     def _error(self, sim: Sim) -> torch.Tensor:
         return (sim.joint_pos() - self.target).abs().max(dim=-1).values
