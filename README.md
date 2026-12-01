@@ -76,18 +76,18 @@ uv run ar ledger cartpole-swingup
 To run many research agents in parallel in the cloud, see
 [`autoresearch/README.md`](autoresearch/README.md) and [`docs/agent-infra.md`](docs/agent-infra.md).
 
-**Run the real-time runtime with a robot and camera.** With Rust 1.89+ installed, build the
-runtime and discover the connected devices:
+**Run the real-time runtime with a robot and camera.** With Rust 1.89+ installed, install the
+runtime's programs (on your `PATH`, in `~/.cargo/bin`) and discover the connected devices:
 
 ```bash
-cd elbows_rt
-cargo build --release
-./target/release/robotctl devices list
-./target/release/robotctl devices cameras
+for c in robotd robotctl robotview; do cargo install --path elbows_rt/crates/$c; done
+uv tool install rerun-sdk==0.43.2      # the Rerun viewer robotview opens
+robotctl devices list                  # serial ports and their USB serials
+robotctl devices cameras               # cameras and their names and unique IDs
 ```
 
-For a calibrated SO-101, configure `hardware/setups/so101/setup.toml` with the USB serial and
-camera name or unique ID reported above:
+Describe the robot in a setup file, e.g. `hardware/setups/so101/setup.toml` for an SO-101, using
+the USB serial and camera reported above:
 
 ```toml
 [motor_bus]
@@ -106,28 +106,21 @@ joints = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_ro
 devices = ["motor_bus", "wrist_camera"]
 ```
 
-The motor bus requires `calibration/motor_bus_calib.toml` in that setup directory; see
-[hardware setup and calibration](hardware/README.md#calibration). Setup files and calibration
-are local to your rig. From `elbows_rt/`, run:
+The motor bus needs a calibration file in the setup directory; see
+[calibration](hardware/README.md#calibration). Then, from the repository root:
 
 ```bash
-# Terminal 1: robot runtime; also starts the robotd-wrist_camera node
-./target/release/robotd --robot so101 --setup ../hardware/setups/so101 --rate-hz 100
+# Terminal 1: the robot process; runs the motor bus and the camera
+robotd --robot so101 --setup hardware/setups/so101 --rate-hz 100
 
-# Terminal 2 (also in elbows_rt/): view the robot's joints and camera feed
-uv tool install rerun-sdk==0.43.2  # once: viewer version matching the Rust SDK
-./target/release/robotview --robot so101 \
-  --urdf ../elbows_sim/src/elbows_sim/robots/so101/upstream/so101_new_calib.urdf
+# Terminal 2: the robot model, joint plots and camera feed
+robotview --robot so101 --urdf elbows_sim/src/elbows_sim/robots/so101/upstream/so101_new_calib.urdf
 
-# Terminal 3 (also in elbows_rt/): inspect runtime status and connected nodes
-./target/release/robotctl --robot so101 status
+# Terminal 3: mode, timing and connected nodes
+robotctl --robot so101 status
 ```
 
-The Feetech driver currently observes joint positions with torque off and refuses `enable`;
-support the arm and move it by hand to see the model update. The camera node publishes RGB
-frames on `so101/camera/wrist_camera`; run the viewer on the same host to see them. On macOS,
-allow camera access for your terminal when prompted. Press Ctrl-C in the `robotd` terminal to
-shut down the runtime and camera. See [`elbows_rt/README.md`](elbows_rt/README.md) for more options.
+See [`elbows_rt/README.md`](elbows_rt/README.md) for more.
 
 **Secrets.** Credentials (e.g. for Modal) are managed in [Doppler](https://www.doppler.com). Run
 commands that need them as `doppler run -- <cmd>`. Never commit `.env` files.
