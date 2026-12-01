@@ -24,7 +24,7 @@
 Robot policies trained in simulation often fail on real hardware. The simulator's model of the
 robot and its world differs from reality: actuator dynamics, friction, contact, latency, sensing.
 It is rarely clear which of those differences impact a given task most.  
-**elbows** has three modules to tackle this problem:
+**elbows** tackles this problem from three directions:
 
 - **Model the gap.** Tools to measure where and why simulation and reality diverge, and which
   discrepancies change policy behaviour.
