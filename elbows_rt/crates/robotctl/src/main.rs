@@ -87,6 +87,9 @@ fn print_reply(r: &Reply) {
     }
     let s = &r.status;
     println!("mode      {}", s.mode);
+    if !s.fault.is_empty() {
+        println!("fault     {} (restart robotd to clear)", s.fault);
+    }
     println!(
         "plan      seq {}, {} rejected",
         s.plan_seq, s.plans_rejected

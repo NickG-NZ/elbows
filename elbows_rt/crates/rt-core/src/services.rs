@@ -48,6 +48,9 @@ pub struct StatusReport {
     pub exec_p99_us: u64,
     /// Nodes on the network, as `<name>/<id>` (local nodes that only use topics don't appear).
     pub nodes: Vec<String>,
+    /// Why robotd latched Fault (cycle and cause), or empty.
+    #[serde(default)]
+    pub fault: String,
 }
 
 pub const STATUS: Service<(), Reply> = Service::new("status");

@@ -18,7 +18,7 @@ use rt_node::{Link, Node, NodeError, Publisher, Subscriber};
 
 use crate::controller::{Controller, ModeCommand};
 use crate::devices::{CONTROL_MODE, Mapped};
-use rt_devices::{JointCommand, Readings};
+use rt_devices::{DeviceError, JointCommand, Readings};
 
 const STATUS_PERIOD_NS: u64 = 100_000_000;
 /// Commands applied per cycle at most, so a flood can't stretch a cycle.
@@ -35,11 +35,102 @@ pub struct CommandOutcome {
     pub mode: Mode,
 }
 
+/// Why the RT loop latched Fault. Built without allocating, on the RT thread.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FaultCause {
+    /// This many cycles in a row started late.
+    Overruns { consecutive: u32 },
+    /// A device's read or write failed. `device` indexes the RT loop's devices.
+    Device {
+        device: usize,
+        op: DeviceOp,
+        error: ErrorDetail,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceOp {
+    Read,
+    Write,
+}
+
+/// The parts of a `DeviceError` that can be copied out without allocating.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorDetail {
+    Reply {
+        id: u8,
+        problem: &'static str,
+    },
+    Status {
+        id: u8,
+        flags: u8,
+    },
+    Io(std::io::ErrorKind),
+    Timeout,
+    /// An error with a message (not expected on the RT path).
+    Other,
+}
+
+impl From<&DeviceError> for ErrorDetail {
+    fn from(e: &DeviceError) -> Self {
+        match e {
+            DeviceError::Reply { id, problem } => Self::Reply { id: *id, problem },
+            DeviceError::Status { id, flags } => Self::Status {
+                id: *id,
+                flags: *flags,
+            },
+            DeviceError::Io(e) => Self::Io(e.kind()),
+            DeviceError::Timeout => Self::Timeout,
+            DeviceError::Protocol(_) | DeviceError::Fault(_) => Self::Other,
+        }
+    }
+}
+
+/// The moment the RT loop latched Fault, and why. Sent once per fault.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FaultEvent {
+    pub cycle: u64,
+    pub cause: FaultCause,
+}
+
+impl FaultEvent {
+    /// For people: `devices` are the RT loop's device names, in order.
+    pub fn describe(&self, devices: &[String]) -> String {
+        let why = match self.cause {
+            FaultCause::Overruns { consecutive } => format!(
+                "{consecutive} late cycle{} in a row (CPU starved: no RT scheduling, or another \
+                 heavy process)",
+                if consecutive == 1 { "" } else { "s" }
+            ),
+            FaultCause::Device { device, op, error } => {
+                let name = devices.get(device).map_or("?", String::as_str);
+                let op = match op {
+                    DeviceOp::Read => "read",
+                    DeviceOp::Write => "write",
+                };
+                let detail = match error {
+                    ErrorDetail::Reply { id, problem } => format!("motor {id}: {problem}"),
+                    ErrorDetail::Status { id, flags } => {
+                        format!("motor {id} reported status 0x{flags:02x}")
+                    }
+                    ErrorDetail::Io(kind) => format!("I/O error: {kind}"),
+                    ErrorDetail::Timeout => "timed out".into(),
+                    ErrorDetail::Other => "error".into(),
+                };
+                format!("[{name}] {op} failed: {detail}")
+            }
+        };
+        format!("cycle {}: {why}", self.cycle)
+    }
+}
+
 /// The RT thread's ends of its in-process links to the supervisor.
 pub struct SupervisorLink {
     pub commands: Receiver<CommandRequest>,
     pub outcomes: SyncSender<CommandOutcome>,
     pub status: SyncSender<Status>,
+    /// Why the loop faulted, once per fault.
+    pub faults: SyncSender<FaultEvent>,
     /// Last tick index; the supervisor checks that it advances.
     pub heartbeat: Arc<AtomicU64>,
 }
@@ -93,9 +184,9 @@ impl RtLoop {
             let tick = self.trigger.wait();
             let now = tick.now_ns;
 
-            // 1. Read inputs.
-            let mut device_failed = false;
-            for d in &mut self.devices {
+            // 1. Read inputs. The first failure this cycle is the fault's cause.
+            let mut failure = None;
+            for (i, d) in self.devices.iter_mut().enumerate() {
                 let mut out = Readings {
                     joints: &mut d.readings,
                     sensors: &mut d.sensor_values,
@@ -108,7 +199,13 @@ impl RtLoop {
                             self.measured[j] = r.position;
                         }
                     }
-                    Err(_) => device_failed = true,
+                    Err(e) => {
+                        failure.get_or_insert(FaultCause::Device {
+                            device: i,
+                            op: DeviceOp::Read,
+                            error: ErrorDetail::from(&e),
+                        });
+                    }
                 }
             }
             // No devices: measured = commanded (an ideal servo).
@@ -145,7 +242,7 @@ impl RtLoop {
             // 5. Bus I/O: position targets while enabled (every joint accepts that mode, or enable
             // was refused); otherwise no command, and devices leave their joints as they are.
             let mode = self.controller.commanding().then_some(CONTROL_MODE);
-            for d in &mut self.devices {
+            for (i, d) in self.devices.iter_mut().enumerate() {
                 for (c, &j) in d.commands.iter_mut().zip(&d.joints) {
                     *c = JointCommand {
                         mode,
@@ -153,7 +250,13 @@ impl RtLoop {
                         ..JointCommand::default()
                     };
                 }
-                device_failed |= d.device.write(&tick, &d.commands).is_err();
+                if let Err(e) = d.device.write(&tick, &d.commands) {
+                    failure.get_or_insert(FaultCause::Device {
+                        device: i,
+                        op: DeviceOp::Write,
+                        error: ErrorDetail::from(&e),
+                    });
+                }
             }
 
             // Safety: latched faults.
@@ -162,7 +265,19 @@ impl RtLoop {
             } else {
                 0
             };
-            if device_failed || consecutive_overruns >= self.max_consecutive_overruns {
+            if failure.is_none() && consecutive_overruns >= self.max_consecutive_overruns {
+                failure = Some(FaultCause::Overruns {
+                    consecutive: consecutive_overruns,
+                });
+            }
+            if let Some(cause) = failure {
+                if self.controller.mode() != Mode::Fault {
+                    let event = FaultEvent {
+                        cycle: tick.index,
+                        cause,
+                    };
+                    let _ = self.link.faults.try_send(event);
+                }
                 self.controller.fault();
             }
 
@@ -192,5 +307,38 @@ impl RtLoop {
         for d in &mut self.devices {
             let _ = d.device.stop();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn faults_say_why() {
+        let names = ["motor_bus".to_string()];
+        let read = FaultEvent {
+            cycle: 7,
+            cause: FaultCause::Device {
+                device: 0,
+                op: DeviceOp::Read,
+                error: ErrorDetail::from(&DeviceError::Reply {
+                    id: 3,
+                    problem: "no reply (timed out)",
+                }),
+            },
+        };
+        assert_eq!(
+            read.describe(&names),
+            "cycle 7: [motor_bus] read failed: motor 3: no reply (timed out)"
+        );
+        let late = FaultEvent {
+            cycle: 9,
+            cause: FaultCause::Overruns { consecutive: 10 },
+        };
+        assert!(
+            late.describe(&names)
+                .starts_with("cycle 9: 10 cycles in a row started late")
+        );
     }
 }

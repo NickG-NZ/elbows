@@ -23,7 +23,7 @@ use rt_node::{NodeWatch, Server};
 
 use crate::bridge::Bridge;
 use crate::controller::ModeCommand;
-use crate::rt_loop::{CommandOutcome, CommandRequest};
+use crate::rt_loop::{CommandOutcome, CommandRequest, FaultEvent};
 
 const POLL: Duration = Duration::from_millis(1);
 const HEALTH_PERIOD: Duration = Duration::from_millis(100);
@@ -37,12 +37,17 @@ pub struct RtLink {
     pub commands: SyncSender<CommandRequest>,
     pub outcomes: Receiver<CommandOutcome>,
     pub status: Receiver<Status>,
+    pub faults: Receiver<FaultEvent>,
+    /// The RT loop's devices, in its order, to name them in faults.
+    pub device_names: Vec<String>,
     pub heartbeat: Arc<AtomicU64>,
 }
 
 /// What service handlers act on.
 pub struct Core {
     rt: RtLink,
+    /// Why the RT loop latched Fault, if it has.
+    fault: Option<String>,
     description: Description,
     status: Option<Status>,
     nodes: BTreeSet<String>,
@@ -91,6 +96,7 @@ impl Supervisor {
         let nodes = node.watch_nodes().map_err(|e| e.to_string())?;
         let core = Core {
             rt,
+            fault: None,
             description,
             status: None,
             nodes: BTreeSet::new(),
@@ -117,6 +123,11 @@ impl Supervisor {
             self.server.poll(&mut self.core, POLL); // the wait for requests paces the loop
             if let Some(status) = self.core.rt.status.try_iter().last() {
                 self.core.status = Some(status);
+            }
+            while let Ok(event) = self.core.rt.faults.try_recv() {
+                let why = event.describe(&self.core.rt.device_names);
+                eprintln!("robotd: FAULT at {why}; restart robotd to clear it");
+                self.core.fault = Some(why);
             }
             self.track_nodes();
             self.bridge.step();
@@ -223,6 +234,7 @@ impl Core {
             latency_max_us: s.stats.latency.max_ns / 1000,
             exec_p99_us: s.stats.exec.quantile_us(0.99),
             nodes,
+            fault: self.fault.clone().unwrap_or_default(),
         }
     }
 
