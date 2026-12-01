@@ -338,7 +338,7 @@ mod tests {
         };
         assert!(
             late.describe(&names)
-                .starts_with("cycle 9: 10 cycles in a row started late")
+                .starts_with("cycle 9: 10 late cycles in a row")
         );
     }
 }
