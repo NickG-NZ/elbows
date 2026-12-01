@@ -1,7 +1,7 @@
 """PPO on elbows_sim's `so101_pose`: drive every joint of the SO-101 to a random target pose, from state.
 
 The first policy meant for the real arm: its observation (joint positions, velocities and the target)
-is all robotd reports, so `elbows-learn deploy` can run it on the robot (see `elbows_learn.deploy`).
+is all robotd reports, so `elbows-deploy` can run it on the robot (see `elbows_learn.deploy`).
 
     uv run elbows-learn train so101_pose_ppo
 """
@@ -12,7 +12,7 @@ from .base import Recipe
 SO101_POSE_PPO = Recipe(
     name="so101_pose_ppo",
     task="so101_pose",
-    description="SO-101 to a random joint pose, from state. Deployable with `elbows-learn deploy`.",
+    description="SO-101 to a random joint pose, from state. Deployable with `elbows-deploy`.",
     num_envs=64,
     ppo=PPOConfig(
         total_steps=5_000_000,

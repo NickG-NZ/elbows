@@ -1,9 +1,10 @@
-"""The deploy controller: same observation as the sim, targets kept within reach of robotd's command."""
+"""Deploy controllers: the robot's joints give the sim's observation; goals and steps are checked."""
 
 import numpy as np
 import pytest
 import torch
-from elbows_learn.deploy import PolicyController
+from elbows_learn.deploy import JointObservation, VelocityEstimator, limit_step, load_controller
+from elbows_learn.deploy.so101_pose import So101PoseController
 from elbows_learn.recipes import RECIPES
 from elbows_learn.rl import MLPPolicy
 from elbows_learn.rl.ppo import ActorCritic
@@ -11,7 +12,7 @@ from elbows_learn.rl.ppo import ActorCritic
 from elbows_sim import make
 
 
-def _checkpoint(tmp_path, recipe_name="so101_pose_ppo_smoke"):
+def save_checkpoint(tmp_path, recipe_name="so101_pose_ppo_smoke"):
     recipe = RECIPES[recipe_name]
     env = make(recipe.task, num_envs=1, **recipe.task_kwargs)
     obs_dim = env.spec.observations["policy"].shape[0]
@@ -23,35 +24,50 @@ def _checkpoint(tmp_path, recipe_name="so101_pose_ppo_smoke"):
     return path
 
 
+def test_loads_the_tasks_controller(tmp_path):
+    assert isinstance(load_controller(save_checkpoint(tmp_path)), So101PoseController)
+    with pytest.raises(ValueError, match="no controller"):
+        load_controller(save_checkpoint(tmp_path, "so101_dance_ppo_smoke"))
+
+
 def test_observation_matches_the_sims(tmp_path):
-    controller = PolicyController(_checkpoint(tmp_path))
-    env = make("so101_pose", num_envs=1, seed=3)
-    env.reset()
+    controller = load_controller(save_checkpoint(tmp_path))
+    env = controller.env
+    env.reset(seed=3)
     positions = env.sim.joint_pos()
     env.sim.set_joint_state(torch.tensor([0]), positions, torch.zeros_like(positions))
-    controller.set_target(env.task.target[0].numpy())
-    from_robot = controller.task.observe_joints(positions, torch.zeros_like(positions))["policy"]
-    torch.testing.assert_close(from_robot, env.task.observe(env.sim)["policy"])
-    env.close()
+    joints = JointObservation(positions[0].numpy(), np.zeros(len(controller.joints), dtype=np.float32))
+    torch.testing.assert_close(controller.observe(joints)["policy"], env.task.observe(env.sim)["policy"])
 
 
-def test_targets_stay_within_max_step_of_the_command(tmp_path):
-    controller = PolicyController(_checkpoint(tmp_path), max_step=0.02)
-    controller.set_target(controller.random_target(0))
+def test_goals_are_checked(tmp_path):
+    controller = load_controller(save_checkpoint(tmp_path))
+    controller.set_goal([0, -30, 30, 60, 0, 10], seed=0)
+    np.testing.assert_allclose(np.degrees(controller.goal()), [0, -30, 30, 60, 0, 10], atol=1e-4)
+    with pytest.raises(ValueError, match="needs 6 angles"):
+        controller.set_goal([0, 0, 0], seed=0)
+    with pytest.raises(ValueError, match="outside"):
+        controller.set_goal([400, 0, 0, 0, 0, 0], seed=0)
+    controller.set_goal(None, seed=1)
+    assert np.all(controller.goal() >= controller.lower)
+
+
+def test_targets_stay_in_range_and_steps_are_limited(tmp_path):
+    controller = load_controller(save_checkpoint(tmp_path))
+    controller.set_goal(None, seed=0)
     commanded = np.zeros(len(controller.joints), dtype=np.float32)
     for _ in range(5):
-        targets = controller.targets(commanded, commanded, controller.control_dt)
-        assert np.all(np.abs(targets - commanded) <= 0.02 + 1e-6)
+        joints = JointObservation(commanded, np.zeros_like(commanded))
+        targets = controller.targets(joints)
         assert np.all(targets >= controller.lower)
         assert np.all(targets <= controller.upper)
-        commanded = targets
+        limited = limit_step(targets, commanded, 0.02)
+        assert np.all(np.abs(limited - commanded) <= 0.02 + 1e-6)
+        commanded = limited
 
 
-def test_refuses_bad_targets_and_tasks(tmp_path):
-    controller = PolicyController(_checkpoint(tmp_path))
-    with pytest.raises(ValueError):
-        controller.set_target(np.zeros(3))
-    with pytest.raises(ValueError):
-        controller.set_target(controller.upper + 0.5)
-    with pytest.raises(TypeError, match="joint state alone"):
-        PolicyController(_checkpoint(tmp_path, "so101_dance_ppo_smoke"))
+def test_velocity_estimate_is_smoothed():
+    velocity = VelocityEstimator(1, smoothing=0.5)
+    assert velocity.update(np.array([0.0]), dt=0.1)[0] == 0
+    assert velocity.update(np.array([0.1]), dt=0.1)[0] == pytest.approx(0.5)
+    assert velocity.update(np.array([0.2]), dt=0.1)[0] == pytest.approx(0.75)
