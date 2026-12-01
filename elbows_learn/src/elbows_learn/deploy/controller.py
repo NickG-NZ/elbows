@@ -22,7 +22,7 @@ class JointObservation:
 
     # rad
     positions: np.ndarray
-    # rad/s, estimated from successive positions (see `VelocityEstimator`)
+    # rad/s
     velocities: np.ndarray
 
 
@@ -62,26 +62,6 @@ class TaskController(ABC):
         action = self.policy.act(self.observe(joints))
         targets = self.env.sim.target_of(action)[0].numpy()
         return np.clip(targets, self.lower, self.upper)
-
-
-class VelocityEstimator:
-    """Joint velocities from successive positions, exponentially smoothed (`smoothing` of the old estimate)."""
-
-    def __init__(self, num_joints: int, smoothing: float = 0.5):
-        self.smoothing = smoothing
-        self.velocities = np.zeros(num_joints, dtype=np.float32)
-        self.previous: np.ndarray | None = None
-
-    def reset(self) -> None:
-        self.velocities[:] = 0
-        self.previous = None
-
-    def update(self, positions: np.ndarray, dt: float) -> np.ndarray:
-        if self.previous is not None and dt > 0:
-            measured = (positions - self.previous) / dt
-            self.velocities = self.smoothing * self.velocities + (1 - self.smoothing) * measured
-        self.previous = positions.copy()
-        return self.velocities.copy()
 
 
 def limit_step(targets: np.ndarray, commanded: np.ndarray, max_step: float) -> np.ndarray:

@@ -8,8 +8,8 @@
 The goal is the task's (see its controller's `goal_help`); `--random` picks one as training did. Ctrl-C (or
 `--duration`) puts robotd in Hold.
 
-Each control step (the task's rate) the runner reads robotd's latest state, gets joint targets from the task's
-controller (velocities estimated from positions), keeps them within `--max-step` of robotd's commanded pose
+Each control step (the task's rate) the runner reads robotd's latest state (positions and velocities, from robotd's
+state estimator), gets joint targets from the task's controller, keeps them within `--max-step` of robotd's commanded pose
 (q_cmd) so robotd's jump check and speed limit stay satisfied, and publishes a plan. The plan starts at the
 state's stamp from q_cmd (robotd's target then), reaches the targets one control step later and holds them for
 `--hold-steps` more, so a late plan is still valid; a plan starting in the future would be replaced before
@@ -30,7 +30,7 @@ import numpy as np
 
 from elbows_rt import JointState, Node, Plan, StateSubscriber
 
-from .controller import JointObservation, TaskController, VelocityEstimator, limit_step
+from .controller import JointObservation, TaskController, limit_step
 from .registry import load_controller
 
 # robotd's hold check after `enable` refuses plans for 0.4 s.
@@ -84,15 +84,12 @@ class PlanMaker:
         self.max_step = options.max_step
         self.hold_steps = options.hold_steps
         self.dt_ns = round(controller.control_dt * 1e9)
-        self.velocity = VelocityEstimator(len(controller.joints))
         # Sequence numbers only need to increase; starting from the time keeps them increasing across runs.
         self.seq = int(time.time() * 1000)
-        self.last_stamp_ns: int | None = None
 
     def next_plan(self, state: JointState) -> Plan:
-        positions = state.q_meas[self.joint_index]
         commanded = state.q_cmd
-        joints = JointObservation(positions, self.velocity.update(positions, self.seconds_since_last(state)))
+        joints = JointObservation(state.q_meas[self.joint_index], state.qd_meas[self.joint_index])
         targets = commanded.copy()
         targets[self.joint_index] = limit_step(
             self.controller.compute_action(joints), commanded[self.joint_index], self.max_step
@@ -100,13 +97,6 @@ class PlanMaker:
         waypoints = np.stack([commanded] + [targets] * (1 + self.hold_steps))
         self.seq += 1
         return Plan(self.seq, t0_ns=state.stamp_ns, obs_stamp_ns=state.stamp_ns, dt_ns=self.dt_ns, waypoints=waypoints)
-
-    def seconds_since_last(self, state: JointState) -> float:
-        previous = self.last_stamp_ns
-        self.last_stamp_ns = state.stamp_ns
-        if previous is None:
-            return self.controller.control_dt
-        return (state.stamp_ns - previous) / 1e9
 
 
 class Progress:

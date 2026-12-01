@@ -8,14 +8,13 @@
 Each deployable task has a `TaskController` (the interface, in `controller.py`), registered in `registry.py`.
 """
 
-from .controller import JointObservation, TaskController, VelocityEstimator, limit_step
+from .controller import JointObservation, TaskController, limit_step
 from .registry import CONTROLLERS, load_controller
 
 __all__ = [
     "CONTROLLERS",
     "JointObservation",
     "TaskController",
-    "VelocityEstimator",
     "limit_step",
     "load_controller",
 ]

@@ -1,5 +1,5 @@
-"""Check a deployable policy in the sim exactly as it will run on a robot: velocities estimated from positions,
-targets limited per step, and targets turned back into the sim's actions, on the task's own random episodes.
+"""Check a deployable policy in the sim as it will run on a robot: through its task controller, with targets
+limited per step and turned back into the sim's actions, on the task's own random episodes.
 
     uv run elbows-learn deploy-sim runs/so101_pose_ppo-mujoco-s0 [--episodes 16] [--max-step 0.02]
 
@@ -14,21 +14,19 @@ import json
 import numpy as np
 import torch
 
-from .controller import JointObservation, TaskController, VelocityEstimator, limit_step
+from .controller import JointObservation, TaskController, limit_step
 from .registry import load_controller
 
 
 def validate_in_sim(controller: TaskController, episodes: int, seed: int, max_step: float) -> dict[str, float]:
     env = controller.env
-    velocity = VelocityEstimator(len(controller.joints))
     successes = []
     for episode in range(episodes):
         env.reset(seed=seed + episode)
-        velocity.reset()
         commanded = env.sim.joint_pos()[0].numpy()
         for _ in range(env.spec.max_episode_steps - 1):
             positions = env.sim.joint_pos()[0].numpy()
-            joints = JointObservation(positions, velocity.update(positions, controller.control_dt))
+            joints = JointObservation(positions, env.sim.joint_vel()[0].numpy())
             commanded = limit_step(controller.compute_action(joints), commanded, max_step)
             env.step(env.sim.action_of(torch.as_tensor(commanded)[None]))
         successes.append(float(env.task.metrics(env.sim)["success"][0]))

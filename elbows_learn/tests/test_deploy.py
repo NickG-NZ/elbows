@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 import torch
-from elbows_learn.deploy import JointObservation, VelocityEstimator, limit_step, load_controller
+from elbows_learn.deploy import JointObservation, limit_step, load_controller
 from elbows_learn.deploy.so101_pose import So101PoseController
 from elbows_learn.recipes import RECIPES
 from elbows_learn.rl import MLPPolicy
@@ -66,10 +66,3 @@ def test_targets_stay_in_range_and_steps_are_limited(tmp_path):
         limited = limit_step(targets, commanded, 0.02)
         assert np.all(np.abs(limited - commanded) <= 0.02 + 1e-6)
         commanded = limited
-
-
-def test_velocity_estimate_is_smoothed():
-    velocity = VelocityEstimator(1, smoothing=0.5)
-    assert velocity.update(np.array([0.0]), dt=0.1)[0] == 0
-    assert velocity.update(np.array([0.1]), dt=0.1)[0] == pytest.approx(0.5)
-    assert velocity.update(np.array([0.2]), dt=0.1)[0] == pytest.approx(0.75)
