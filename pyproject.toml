@@ -2,9 +2,10 @@
 name = "elbows"
 version = "0.0.0"
 requires-python = ">=3.11"
-dependencies = ["autoresearch[modal]", "elbows-sim[mujoco,video]", "elbows-learn[modal,robot]", "elbows-hardware", "elbows-rt"]
+dependencies = ["autoresearch[modal]", "elbows-sim[mujoco,video]", "elbows-learn[modal]", "elbows-hardware"]
 
 [project.optional-dependencies]
+robot = ["elbows-learn[robot]"]  # uv sync --extra robot: robotd's Python bindings (builds Rust)
 lerobot = ["elbows-learn[lerobot]"]  # uv sync --extra lerobot
 mjx = ["elbows-sim[mjx]"]  # uv sync --extra mjx
 

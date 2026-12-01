@@ -23,3 +23,5 @@ elbows_rt/target/
 # working notes: local, not committed (rig-specific notes go in hardware/setups/<setup>/)
 notes/
 .vscode/
+# rt-py extension built in place by maturin
+elbows_rt/python/src/elbows_rt/*.so

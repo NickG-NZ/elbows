@@ -1,0 +1,325 @@
+//! Python bindings for `rt-node`: Python processes take part in a robot's messaging through the
+//! same `Node` as Rust ones, with the same topics, messages and services. Built by maturin as
+//! `elbows_rt._rt` (see `elbows_rt/python/`).
+//!
+//! ```python
+//! from elbows_rt import Node, Plan
+//!
+//! node = Node("so101", "policy")                       # on the robot's host: shared memory
+//! node = Node("so101", "policy", remote="tcp/10.0.0.5:7447")  # another machine: Zenoh via robotd
+//! states = node.subscriber("state")
+//! plans = node.publisher("plan")
+//! state = states.latest()                              # JointState or None
+//! plans.publish(Plan(seq, t0_ns=state.stamp_ns, obs_stamp_ns=state.stamp_ns, dt_ns=20_000_000,
+//!                    waypoints=waypoints))             # [n, joints] array, rad
+//! node.call("enable")                                  # robotd's reply, as a dict
+//! ```
+//!
+//! Topics are picked by name; each name has one message type, as in `rt_core::topics`. Ports are
+//! bound to the thread that made them (iceoryx2 ports aren't `Send`).
+
+use bytemuck::Zeroable;
+use numpy::{AllowTypeChange, PyArray1, PyArray2, PyArrayLike2, PyUntypedArrayMethods};
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::prelude::*;
+use rt_core::msgs::{self, MAX_JOINTS, MAX_WAYPOINTS, Mode};
+use rt_core::services::{COMMANDS, DESCRIBE};
+use rt_core::topics::{PLAN, STATE};
+use rt_node::{Link, NodeError};
+
+fn runtime_error(error: NodeError) -> PyErr {
+    PyRuntimeError::new_err(error.to_string())
+}
+
+/// One participant in a robot's messaging: publishes and subscribes to topics and calls services.
+#[pyclass(unsendable, module = "elbows_rt")]
+struct Node {
+    inner: rt_node::Node,
+}
+
+#[pymethods]
+impl Node {
+    /// A node named `name` on robot `robot`. Without `remote` it is on the robot's host (topics in
+    /// shared memory); with `remote` (a Zenoh endpoint such as `tcp/10.0.0.5:7447`) it reaches
+    /// the robot through robotd over the network.
+    #[new]
+    #[pyo3(signature = (robot, name, remote = None))]
+    fn new(robot: &str, name: &str, remote: Option<String>) -> PyResult<Self> {
+        let link = remote.map_or(Link::Local, Link::Remote);
+        let inner = rt_node::Node::new(robot, name, link).map_err(runtime_error)?;
+        Ok(Self { inner })
+    }
+
+    #[getter]
+    fn robot(&self) -> &str {
+        self.inner.robot()
+    }
+
+    #[getter]
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    /// Publish `topic` ("plan"). A topic has one publisher: this fails if another holds it.
+    fn publisher(&self, py: Python<'_>, topic: &str) -> PyResult<Py<PyAny>> {
+        match topic {
+            "plan" => {
+                let inner = self.inner.publisher(&PLAN).map_err(runtime_error)?;
+                Ok(Py::new(py, PlanPublisher { inner })?.into_any())
+            }
+            other => Err(PyValueError::new_err(format!(
+                "no Python publisher for topic {other:?} (have: \"plan\")"
+            ))),
+        }
+    }
+
+    /// Subscribe to `topic` ("state" or "plan").
+    fn subscriber(&self, py: Python<'_>, topic: &str) -> PyResult<Py<PyAny>> {
+        match topic {
+            "state" => {
+                let inner = self.inner.subscriber(&STATE).map_err(runtime_error)?;
+                Ok(Py::new(py, StateSubscriber { inner })?.into_any())
+            }
+            "plan" => {
+                let inner = self.inner.subscriber(&PLAN).map_err(runtime_error)?;
+                Ok(Py::new(py, PlanSubscriber { inner })?.into_any())
+            }
+            other => Err(PyValueError::new_err(format!(
+                "no Python subscriber for topic {other:?} (have: \"state\", \"plan\")"
+            ))),
+        }
+    }
+
+    /// Call robotd's service `service` ("status", "enable", "hold", "stop" or "describe") and
+    /// return its reply as a dict. Commands that were refused come back with `ok` false.
+    fn call<'py>(&self, py: Python<'py>, service: &str) -> PyResult<Bound<'py, PyAny>> {
+        let reply = if service == DESCRIBE.name {
+            let description = self.inner.call(&DESCRIBE, &()).map_err(runtime_error)?;
+            serde_json::to_string(&description)
+        } else {
+            let command = COMMANDS
+                .iter()
+                .find(|command| command.name == service)
+                .ok_or_else(|| PyValueError::new_err(format!("no service {service:?}")))?;
+            let reply = self.inner.call(command, &()).map_err(runtime_error)?;
+            serde_json::to_string(&reply)
+        };
+        let json = reply.map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        py.import("json")?.call_method1("loads", (json,))
+    }
+
+    fn __repr__(&self) -> String {
+        format!("Node({:?}, {:?})", self.inner.robot(), self.inner.name())
+    }
+}
+
+/// The robot's state, every RT cycle: measured and commanded joint positions, mode, plan progress.
+#[pyclass(frozen, module = "elbows_rt")]
+struct JointState {
+    inner: msgs::JointState,
+}
+
+impl JointState {
+    fn joints<'py>(&self, py: Python<'py>, values: &msgs::Joints) -> Bound<'py, PyArray1<f32>> {
+        let n = (self.inner.n_joints as usize).min(MAX_JOINTS);
+        PyArray1::from_slice(py, &values[..n])
+    }
+}
+
+#[pymethods]
+impl JointState {
+    /// The robot's `CLOCK_MONOTONIC` time of the cycle; plans echo it as `obs_stamp_ns`.
+    #[getter]
+    fn stamp_ns(&self) -> u64 {
+        self.inner.stamp_ns
+    }
+
+    #[getter]
+    fn cycle(&self) -> u64 {
+        self.inner.cycle
+    }
+
+    /// `seq` of the plan being followed, 0 if none.
+    #[getter]
+    fn plan_seq(&self) -> u64 {
+        self.inner.plan_seq
+    }
+
+    /// "disabled", "hold", "running" or "fault".
+    #[getter]
+    fn mode(&self) -> &'static str {
+        Mode::from_u32(self.inner.mode).map_or("unknown", Mode::name)
+    }
+
+    #[getter]
+    fn plans_rejected(&self) -> u32 {
+        self.inner.plans_rejected
+    }
+
+    #[getter]
+    fn n_joints(&self) -> u32 {
+        self.inner.n_joints
+    }
+
+    /// Commanded positions (rad), one per joint.
+    #[getter]
+    fn q_cmd<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f32>> {
+        self.joints(py, &self.inner.q_cmd)
+    }
+
+    /// Measured positions (rad), one per joint.
+    #[getter]
+    fn q_meas<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f32>> {
+        self.joints(py, &self.inner.q_meas)
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "JointState(stamp_ns={}, mode={:?}, plan_seq={}, n_joints={})",
+            self.inner.stamp_ns,
+            self.mode(),
+            self.inner.plan_seq,
+            self.inner.n_joints
+        )
+    }
+}
+
+/// A timed chunk of joint position targets: waypoint k applies at `t0_ns + k * dt_ns` on the
+/// robot's clock (see `docs/realtime-control.md`).
+#[pyclass(frozen, module = "elbows_rt")]
+struct Plan {
+    inner: Box<msgs::Plan>,
+}
+
+#[pymethods]
+impl Plan {
+    /// `waypoints` is [n, joints] positions (rad) in the robot's joint order, n from 1 to
+    /// MAX_WAYPOINTS; its width sets `n_joints`.
+    #[new]
+    #[pyo3(signature = (seq, t0_ns, obs_stamp_ns, dt_ns, waypoints))]
+    fn new(
+        seq: u64,
+        t0_ns: u64,
+        obs_stamp_ns: u64,
+        dt_ns: u32,
+        waypoints: PyArrayLike2<'_, f32, AllowTypeChange>,
+    ) -> PyResult<Self> {
+        let n = waypoints.shape()[0];
+        let joints = waypoints.shape()[1];
+        if !(1..=MAX_WAYPOINTS).contains(&n) || joints == 0 || joints > MAX_JOINTS {
+            return Err(PyValueError::new_err(format!(
+                "waypoints must be [1..={MAX_WAYPOINTS}, 1..={MAX_JOINTS}], got [{n}, {joints}]"
+            )));
+        }
+        let mut plan = Box::new(msgs::Plan::zeroed());
+        plan.seq = seq;
+        plan.t0_ns = t0_ns;
+        plan.obs_stamp_ns = obs_stamp_ns;
+        plan.dt_ns = dt_ns;
+        plan.n = n as u32;
+        plan.n_joints = joints as u32;
+        let values = waypoints.as_array();
+        for (k, row) in values.rows().into_iter().enumerate() {
+            for (j, value) in row.iter().enumerate() {
+                plan.q[k][j] = *value;
+            }
+        }
+        Ok(Self { inner: plan })
+    }
+
+    #[getter]
+    fn seq(&self) -> u64 {
+        self.inner.seq
+    }
+
+    #[getter]
+    fn t0_ns(&self) -> u64 {
+        self.inner.t0_ns
+    }
+
+    #[getter]
+    fn obs_stamp_ns(&self) -> u64 {
+        self.inner.obs_stamp_ns
+    }
+
+    #[getter]
+    fn dt_ns(&self) -> u32 {
+        self.inner.dt_ns
+    }
+
+    /// [n, n_joints] positions (rad).
+    #[getter]
+    fn waypoints<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f32>>> {
+        let joints = self.inner.n_joints as usize;
+        let rows: Vec<Vec<f32>> = self
+            .inner
+            .waypoints()
+            .iter()
+            .map(|q| q[..joints].to_vec())
+            .collect();
+        PyArray2::from_vec2(py, &rows).map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "Plan(seq={}, t0_ns={}, n={}, n_joints={})",
+            self.inner.seq, self.inner.t0_ns, self.inner.n, self.inner.n_joints
+        )
+    }
+}
+
+#[pyclass(unsendable, module = "elbows_rt")]
+struct PlanPublisher {
+    inner: rt_node::Publisher<msgs::Plan>,
+}
+
+#[pymethods]
+impl PlanPublisher {
+    fn publish(&self, plan: &Plan) -> PyResult<()> {
+        self.inner.publish(&plan.inner).map_err(runtime_error)
+    }
+}
+
+#[pyclass(unsendable, module = "elbows_rt")]
+struct PlanSubscriber {
+    inner: rt_node::Subscriber<msgs::Plan>,
+}
+
+#[pymethods]
+impl PlanSubscriber {
+    /// The newest plan, or None if none arrived.
+    fn latest(&self) -> PyResult<Option<Plan>> {
+        let plan = self.inner.latest().map_err(runtime_error)?;
+        Ok(plan.map(|plan| Plan {
+            inner: Box::new(plan),
+        }))
+    }
+}
+
+#[pyclass(unsendable, module = "elbows_rt")]
+struct StateSubscriber {
+    inner: rt_node::Subscriber<msgs::JointState>,
+}
+
+#[pymethods]
+impl StateSubscriber {
+    /// The newest state, or None if none arrived.
+    fn latest(&self) -> PyResult<Option<JointState>> {
+        let state = self.inner.latest().map_err(runtime_error)?;
+        Ok(state.map(|inner| JointState { inner }))
+    }
+}
+
+#[pymodule]
+fn _rt(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<Node>()?;
+    module.add_class::<JointState>()?;
+    module.add_class::<Plan>()?;
+    module.add_class::<PlanPublisher>()?;
+    module.add_class::<PlanSubscriber>()?;
+    module.add_class::<StateSubscriber>()?;
+    module.add("MAX_JOINTS", MAX_JOINTS)?;
+    module.add("MAX_WAYPOINTS", MAX_WAYPOINTS)?;
+    module.add("DEFAULT_ENDPOINT", rt_node::DEFAULT_ENDPOINT)?;
+    Ok(())
+}

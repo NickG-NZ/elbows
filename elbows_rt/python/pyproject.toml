@@ -1,14 +1,21 @@
 [project]
 name = "elbows-rt"
 version = "0.1.0"
-description = "Python client for robotd: robot state, plans and commands over Zenoh"
+description = "Python bindings for elbows_rt: robot Nodes, topics, messages and services (rt-py)"
 requires-python = ">=3.11"
-# Same Zenoh release as elbows_rt's Rust crates (Cargo.lock), so the protocols match.
-dependencies = ["eclipse-zenoh==1.10.2", "numpy>=1.26"]
+dependencies = ["numpy>=1.26"]
 
+# Built from the Rust crate elbows_rt/crates/rt-py (needs a Rust toolchain).
 [build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
 
-[tool.hatch.build.targets.wheel]
-packages = ["src/elbows_rt"]
+[tool.maturin]
+manifest-path = "../crates/rt-py/Cargo.toml"
+module-name = "elbows_rt._rt"
+python-source = "src"
+features = ["pyo3/extension-module"]
+
+# Rebuild when the Rust sources change, not only this file.
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "../Cargo.lock" }, { file = "../crates/**/*.rs" }, { file = "../crates/**/Cargo.toml" }]
