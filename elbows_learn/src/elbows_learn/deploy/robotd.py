@@ -1,9 +1,13 @@
 """Run a trained policy on a robot through robotd: robot state in, plans out. Needs the robotd bindings
 (`uv sync --extra robot`) and robotd enabled (`robotctl --robot so101 enable`, or `--enable`).
 
-    uv run elbows-deploy runs/so101_pose_ppo-mujoco-s0 --goal 0 -45 20 40 0 10 --dry-run
-    uv run elbows-deploy runs/so101_pose_ppo-mujoco-s0 --goal 0 -45 20 40 0 10 --duration 10
-    uv run elbows-deploy runs/so101_pose_ppo-mujoco-s0 --random --remote tcp/10.0.0.5:7447
+    uv sync --extra robot                                              # build first, then run without syncing
+    uv run --no-sync elbows-deploy runs/so101_pose_ppo-mujoco-s0 --goal 0 -45 20 40 0 10 --dry-run
+    uv run --no-sync elbows-deploy runs/so101_pose_ppo-mujoco-s0 --goal 0 -45 20 40 0 10 --duration 10
+    uv run --no-sync elbows-deploy runs/so101_pose_ppo-mujoco-s0 --random --remote tcp/10.0.0.5:7447
+
+Before it enables robotd or sends a plan, it shows robotd's mode, the robot's pose and the goal, and waits for
+Enter (`--yes` skips this), so nothing moves unexpectedly, e.g. after a long build.
 
 The goal is the task's (see its controller's `goal_help`); `--random` picks one as training did. Ctrl-C (or
 `--duration`) puts robotd in Hold.
@@ -54,6 +58,8 @@ class RunOptions:
     dry_run: bool = False
     # Enable robotd if it is disabled.
     enable: bool = False
+    # Start without asking.
+    yes: bool = False
 
 
 class StateReader:
@@ -132,6 +138,20 @@ def task_joint_index(robot_joints: list[str], task_joints: list[str]) -> np.ndar
     return np.array([robot_joints.index(joint) for joint in task_joints])
 
 
+def confirm_start(controller: TaskController, state: JointState, joint_index: np.ndarray, robot: str) -> None:
+    """Show what is about to happen and wait for Enter; Ctrl-C (or end of input) cancels."""
+    pose = np.degrees(state.q_meas[joint_index]).round(1)
+    print(f"robotd ({robot}) is {state.mode}; joints {controller.joints}")
+    print(f"  pose {pose} deg")
+    goal = controller.goal_pose()
+    if goal is not None:
+        print(f"  goal {np.degrees(goal).round(1)} deg")
+    try:
+        input("Press Enter to run the policy on the robot (Ctrl-C to cancel): ")
+    except (KeyboardInterrupt, EOFError):
+        raise SystemExit("\ncancelled; nothing sent") from None
+
+
 def ensure_enabled(node: Node, states: StateReader, enable: bool) -> None:
     """Return once robotd accepts plans: already holding or running, or (with `enable`) enabled now."""
     mode = states.next().mode
@@ -176,6 +196,8 @@ def run(controller: TaskController, options: RunOptions) -> None:
     states = StateReader(node.subscriber("state"))
     joint_index = task_joint_index(node.call("describe")["joints"], controller.joints)
     if not options.dry_run:
+        if not options.yes:
+            confirm_start(controller, states.next(), joint_index, options.robot)
         ensure_enabled(node, states, options.enable)
     plans = PlanMaker(controller, joint_index, options)
     progress = Progress(controller, joint_index)
@@ -204,6 +226,7 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="print plans, publish nothing")
     parser.add_argument("--enable", action="store_true", help="enable robotd if it is disabled")
     parser.add_argument("--deadband", type=float, default=2.0, help="deg: hold the goal pose once this close")
+    parser.add_argument("--yes", action="store_true", help="start without asking for Enter")
     args = parser.parse_args()
 
     controller = load_controller(args.run, deadband=math.radians(args.deadband))
@@ -217,6 +240,7 @@ def main() -> None:
         hold_steps=args.hold_steps,
         dry_run=args.dry_run,
         enable=args.enable,
+        yes=args.yes,
     )
     run(controller, options)
 
