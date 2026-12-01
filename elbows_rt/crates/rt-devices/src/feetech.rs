@@ -34,6 +34,19 @@
 //! sim_center is the reading at the model's q = 0 and direction is -1 if the motor turns opposite to
 //! the joint's positive (URDF) direction, else +1.
 //!
+//! **Before this driver commands positions**, it needs these safeguards. STS3215s have been seen
+//! ignoring goals written with torque on and driving at full speed toward a stale internal target
+//! (shoulder_pan and wrist_flex swung ~60° after calibration wrote EEPROM while powered; only a
+//! power cycle cleared it; see `docs/learning-log.md`). `start` here writes EEPROM too.
+//! 1. Before torque on, write Goal_Position = present position on every servo.
+//! 2. Hold check at enable: with torque on, keep sending goal = present for ~0.4 s through the
+//!    normal write path. If any joint moves more than ~3°, torque off and fault, telling the user to
+//!    power-cycle the servos (unplug their 12 V supply). As `hold_check` in
+//!    `hardware/src/hardware/so101/motion.py` (`HOLD_CHECK_S`, `HOLD_CHECK_DEG`).
+//! 3. While commanding: |measured − commanded| above ~15° for ~0.3 s latches Fault (catches the same
+//!    failure mid-run, and collisions). This one belongs in robotd's RT loop, for every device.
+//! 4. Test it: model the failure in the fake bus (like `hardware/tests/fake_servos.py`'s `stale`).
+//!
 //! Protocol: packets `FF FF id len instr params… checksum`, replies `FF FF id len error params…
 //! checksum`, checksum = !(id + len + …), values little-endian. Each cycle reads every servo's
 //! position with one SYNC READ (one request, one reply per servo, in request order).
