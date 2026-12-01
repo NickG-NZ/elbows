@@ -14,8 +14,8 @@ import json
 import numpy as np
 import torch
 
-from . import load_controller
 from .controller import JointObservation, TaskController, VelocityEstimator, limit_step
+from .registry import load_controller
 
 
 def validate_in_sim(controller: TaskController, episodes: int, seed: int, max_step: float) -> dict[str, float]:

@@ -30,8 +30,8 @@ import numpy as np
 
 from elbows_rt import JointState, Node, Plan, StateSubscriber
 
-from . import load_controller
 from .controller import JointObservation, TaskController, VelocityEstimator, limit_step
+from .registry import load_controller
 
 # robotd's hold check after `enable` refuses plans for 0.4 s.
 SETTLE_S = 0.5
