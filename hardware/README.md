@@ -65,15 +65,19 @@ shows the format.
 - Drivers read the same files with `rt-devices`' `calibration` module, and refuse a kind or layout
   version they don't understand. Both readers test against the example file above.
 
-### Joint centring and ranges (`joint_ranges`)
+### SO-101: joint centring, ranges and sim alignment (`so101-calibrate`)
+
+Specific to the SO-101 and its Feetech STS3215 servos (`src/hardware/so101/`): motor IDs, joint directions
+and the sim's end stops are this robot's. It writes a `joint_ranges` calibration, a format another robot's
+procedure could also produce.
 
 Talks to the servos directly over serial (`feetech.py`), so stop anything else using the port. Torque
 goes off: support the arm.
 
 ```bash
-uv run calibrate-joints --setup hardware/setups/so101 --write-servos
-uv run calibrate-joints --setup hardware/setups/so101 --check    # live angles from the saved file
-uv run calibrate-joints --setup hardware/setups/so101 --align    # recompute sim_center (no arm needed)
+uv run so101-calibrate --setup hardware/setups/so101 --write-servos
+uv run so101-calibrate --setup hardware/setups/so101 --check    # live angles from the saved file
+uv run so101-calibrate --setup hardware/setups/so101 --align    # recompute sim_center (no arm needed)
 ```
 
 1. Move each joint slowly from end stop to end stop, firmly into both stops, then press Enter. Each
@@ -92,7 +96,7 @@ difference means that joint's real stop probably isn't the CAD contact, so its z
 the servo turn the long way round, through its end stop. Without the flag, nothing is written to the
 servos, and the file alone records the centre and range (unwrapped across 0/4095). Motor IDs default to
 the stock SO-101 (1–6); a different arm sets `motors = { shoulder_pan = 1, … }` in its `setup.toml`
-device table. The data layout is documented in `src/hardware/joint_ranges.py`.
+device table. The data layout is documented in `src/hardware/so101/calibrate.py`.
 
 ## Camera discovery
 

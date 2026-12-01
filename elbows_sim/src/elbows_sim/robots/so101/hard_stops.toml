@@ -3,7 +3,7 @@
 # (elbow_flex's +96.8 command limit is past its +90.4 stop).
 # From the CAD unless a source says otherwise: `elbows_sim/scripts/hard_stop_sweep.py` finds where moving and
 # fixed meshes first collide, and each source compares it with the real arm's measured range.
-# `calibrate-joints --align` (hardware/) uses these to put each real joint's zero where the sim's is.
+# `so101-calibrate --align` (hardware/) uses these to put each real joint's zero where the sim's is.
 # cad/<joint>_stops.png shows each joint at its stops (elbows_sim/scripts/render_stops.py), to check by eye.
 
 [wrist_roll]
@@ -18,7 +18,7 @@ The URDF command limits (-157.2, +162.8) leave 6-8 deg of margin. Not yet checke
 [shoulder_pan]
 lower = -119.2
 upper = 119.2
-source = """Measured on our arm (calibrate-joints, 2026-11-30): 238.4 deg end to end, centred by symmetry. The CAD
+source = """Measured on our arm (so101-calibrate, 2026-11-30): 238.4 deg end to end, centred by symmetry. The CAD
 sweep (0.6 mm voxels) has rotation_pitch hit the base STS3215 at -106.9 and +106.9 deg, 24.6 deg narrower, so
 the real stop must be some other contact; the CAD's would cut into the URDF's +-110 command range."""
 

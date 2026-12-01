@@ -1,14 +1,14 @@
-"""Joint centering and range calibration for a Feetech servo arm (SO-101), by hand.
+"""SO-101 calibration, by hand: joint centring, ranges, direction and alignment with the sim.
 
 With torque off you move every joint through its full range, end stop to end stop, while positions
 stream; each joint's zero is the midpoint of its range. Then you move each joint a little in its positive
 direction, which records whether its motor turns the same way as the joint.
 
-    uv run calibrate-joints --setup hardware/setups/so101                 # record, then save
-    uv run calibrate-joints --setup hardware/setups/so101 --write-servos  # also centre the servos
-    uv run calibrate-joints --setup hardware/setups/so101 --check         # live angles from the saved file
-    uv run calibrate-joints --setup hardware/setups/so101 --align         # redo sim_center, no arm needed
-    uv run calibrate-joints --setup hardware/setups/so101 --correct elbow_flex=3.9  # a measured zero error
+    uv run so101-calibrate --setup hardware/setups/so101                 # record, then save
+    uv run so101-calibrate --setup hardware/setups/so101 --write-servos  # also centre the servos
+    uv run so101-calibrate --setup hardware/setups/so101 --check         # live angles from the saved file
+    uv run so101-calibrate --setup hardware/setups/so101 --align         # redo sim_center, no arm needed
+    uv run so101-calibrate --setup hardware/setups/so101 --correct elbow_flex=3.9  # a measured zero error
 
 `--write-servos` centres each servo: it writes Homing_Offset to EEPROM so the midpoint of the joint's range
 reads 2048 (half a turn from the 0/4095 wrap, so no range under 360 deg crosses it), then writes the range
@@ -57,14 +57,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import feetech
-from .calibration import Calibration, CalibrationError
-from .feetech import TICKS_PER_REV, FeetechBus
-from .setup import Setup
+from .. import feetech
+from ..calibration import Calibration, CalibrationError
+from ..feetech import TICKS_PER_REV, FeetechBus
+from ..setup import Setup
 
 # The stock SO-101's CAD end stops, in sim joint coordinates (degrees). Read as a file: hardware doesn't
 # depend on elbows_sim.
-SO101_SIM_STOPS = Path(__file__).parents[3] / "elbows_sim/src/elbows_sim/robots/so101/hard_stops.toml"
+SO101_SIM_STOPS = Path(__file__).parents[4] / "elbows_sim/src/elbows_sim/robots/so101/hard_stops.toml"
 
 KIND, VERSION = "joint_ranges", 4
 DRIVER = "feetech"  # the `driver` of the setup.toml table this calibrates
