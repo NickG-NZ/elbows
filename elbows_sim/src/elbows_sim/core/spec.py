@@ -26,8 +26,8 @@ class RobotSpec:
 
     Limits: the URDF's joint limits are the *command* range (actions map onto them, a software
     safety margin). `hard_stops` (joint -> (lower, upper) rad) are the physical end stops where the
-    joint actually stops, and must contain the command range. Joints without one stop at their URDF
-    limits.
+    joint actually stops; a position command range reaching past a stop is clipped to it. Joints without
+    one stop at their URDF limits.
     """
 
     urdf: Path

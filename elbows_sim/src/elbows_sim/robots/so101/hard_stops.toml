@@ -1,5 +1,9 @@
-# Physical end stops of the stock SO-101 follower (degrees, joint zero as in so101_new_calib.urdf).
-# The URDF limits stay the command range; these are where the joint physically stops.
+# Physical end stops of the stock SO-101 follower (degrees, joint zero as in so101_new_calib.urdf), which the
+# sim enforces. A URDF command limit past a stop is clipped to it (elbow_flex's +96.8 becomes +90.4).
+# From the CAD unless a source says otherwise: `elbows_sim/scripts/hard_stop_sweep.py` finds where moving and
+# fixed meshes first collide, and each source compares it with the real arm's measured range.
+# `calibrate-joints --align` (hardware/) uses these to put each real joint's zero where the sim's is.
+# cad/<joint>_stops.png shows each joint at its stops (elbows_sim/scripts/render_stops.py), to check by eye.
 
 [wrist_roll]
 lower = -163.4
@@ -9,3 +13,37 @@ gripper_link meshes (Wrist_Roll_Follower, gripper servo, moving jaw) about wrist
 mesh, a tab on Wrist_Roll_Follower first overlaps Wrist_Roll_Pitch at -163.4 and +170.4 deg (0.3 mm voxels,
 3 mm^3 threshold; a manual sweep put the onset about 1 deg earlier). It blocks a ~26 deg arc around 180 deg.
 The URDF command limits (-157.2, +162.8) leave 6-8 deg of margin. Not yet checked on the printed part."""
+
+[shoulder_pan]
+lower = -119.2
+upper = 119.2
+source = """Measured on our arm (calibrate-joints, 2026-11-30): 238.4 deg end to end, centred by symmetry. The CAD
+sweep (0.6 mm voxels) has rotation_pitch hit the base STS3215 at -106.9 and +106.9 deg, 24.6 deg narrower, so
+the real stop must be some other contact; the CAD's would cut into the URDF's +-110 command range."""
+
+[shoulder_lift]
+lower = -104.6
+upper = 101.1
+source = """CAD sweep (2026-11-30, 0.6 mm voxels): upper_arm hits motor_holder_so101_base at -104.6 and +101.1 deg.
+That holder mesh isn't watertight, so its overlap is less certain. Real arm: 208.0 deg (CAD 205.7)."""
+
+[wrist_flex]
+lower = -102.9
+upper = 100.1
+source = """CAD sweep (2026-11-30, 0.6 mm voxels): wrist_roll_pitch hits motor_holder_so101_wrist at -102.9 and
++100.1 deg. Real arm: 205.5 deg (CAD 203.0)."""
+
+[gripper]
+lower = -11.4
+upper = 113.1
+source = """CAD sweep (2026-11-30, 0.6 mm voxels): the moving jaw hits wrist_roll_follower at -11.4 deg (jaws
+closed) and +113.1 deg (open). Real arm: 131.0 deg (CAD 124.5), the extra mostly squeezing the jaws shut."""
+
+[elbow_flex]
+lower = -96.9
+upper = 90.4
+source = """CAD sweep (2026-11-30, 0.6 mm voxels, --parent-only): the forearm hits the upper arm, its parent: under_arm on
+the upper arm's STS3215 at -96.9 deg, and the wrist motor holder on upper_arm at +90.4 deg (folded). Without
+--parent-only, folding hits other parts first, depending on the pose: other joints at 0, gripper on base at
++85.1; shoulder_lift -60 or wrist_flex -90, wrist holder on the shoulder servo at +89.4 / +89.9. The lower stop
+is the same in every pose. Real arm: 195.0 deg (CAD 187.3)."""

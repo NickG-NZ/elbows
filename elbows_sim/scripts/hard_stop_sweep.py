@@ -16,8 +16,8 @@ pins down the angle.
 `--parent-only` checks the moving parts against the joint's parent link only. Use it when some other part
 collides first in every pose (the SO-101's folded forearm hits the shoulder before the upper arm).
 
-Meshes must be watertight. Record results in the robot's cad_stops.toml, and in hard_stops.toml only if
-the sim should enforce them (see robots/so101/).
+Meshes must be watertight. Record results in the robot's hard_stops.toml (see robots/so101/), and re-render
+its images with render_stops.py.
 """
 
 from __future__ import annotations

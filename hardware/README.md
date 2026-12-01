@@ -83,7 +83,7 @@ uv run calibrate-joints --setup hardware/setups/so101 --align    # recompute sim
 
 Joint angles match the sim through `sim_center`, the tick reading at the URDF's zero. It assumes the
 real range's midpoint is the CAD range's midpoint, using the CAD end stops in
-`elbows_sim/.../so101/cad_stops.toml` (from `elbows_sim/scripts/hard_stop_sweep.py`). Joints without
+`elbows_sim/.../so101/hard_stops.toml` (from `elbows_sim/scripts/hard_stop_sweep.py`). Joints without
 CAD stops use the range midpoint. `--align` prints each real range next to its CAD range: a large width
 difference means that joint's real stop probably isn't the CAD contact, so its zero is less certain.
 

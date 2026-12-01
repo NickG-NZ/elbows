@@ -1,12 +1,12 @@
 """Render each joint at its CAD end stops, to check by eye that the sweep found the right contact.
 
-For every joint in a stops file (default: the stock SO-101's cad_stops.toml), one image with a row per stop
+For every joint in a stops file (default: the stock SO-101's hard_stops.toml), one image with a row per stop
 it has:
 the whole arm, and a close-up looking along the joint's axis at the joint. Parts that move with the joint
 are orange, the rest grey. Other joints sit at the joint's `pose` (degrees, tree order) if its table has one,
 else at 0, as in the sweep.
 
-    uv run --with matplotlib python elbows_sim/scripts/render_stops.py                      # all, into so101/cad_stops/
+    uv run --with matplotlib python elbows_sim/scripts/render_stops.py                      # all, into so101/cad/
     uv run --with matplotlib python elbows_sim/scripts/render_stops.py --joint elbow_flex
 """
 
@@ -91,14 +91,14 @@ def render_joint(m, d, renderer, names, joint, stops, pose, out: Path) -> Path:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--out", type=Path, default=HERE / "cad_stops", help="image directory (default: next to the stops)")
-    p.add_argument("--stops", type=Path, default=HERE / "cad_stops.toml")
+    p.add_argument("--out", type=Path, default=HERE / "cad", help="image directory (default: the robot's cad/)")
+    p.add_argument("--stops", type=Path, default=HERE / "hard_stops.toml")
     p.add_argument("--urdf", default=None, help="default: stock SO-101")
     p.add_argument("--joint", action="append", help="only these joints (repeatable); default: all in --stops")
     a = p.parse_args()
 
     with a.stops.open("rb") as f:
-        tables = tomllib.load(f)
+        tables = {j: t for j, t in tomllib.load(f).items() if isinstance(t, dict)}
     robot = so101_robot(a.urdf, hard_stops=None, self_collision=False)
     names = [j.name for j in urdf_joints(robot.urdf)]
     sim = MujocoSim(SceneSpec("stops", {"mjcf": ARM_TABLETOP}, tuple(names), robot=robot), num_envs=1)

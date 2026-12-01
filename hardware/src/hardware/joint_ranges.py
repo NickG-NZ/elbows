@@ -35,7 +35,7 @@ All positions are motor ticks. Joint angle (rad), matching the sim = direction *
 * 2π / ticks_per_rev, with wrap into [-ticks/2, ticks/2).
 
 sim_center assumes the real range's midpoint is the CAD range's midpoint: with the CAD end stops at
-`lower`..`upper` deg in sim coordinates (`--sim-stops`, the robot's cad_stops.toml), the real midpoint
+`lower`..`upper` deg in sim coordinates (`--sim-stops`, the robot's hard_stops.toml), the real midpoint
 `center` is at sim angle b = (lower + upper) / 2, so sim_center = center - direction * b (in ticks). A
 joint with only one CAD stop (the other side's contact isn't its own) puts that real stop at the CAD one
 instead. This corrects where the URDF's zero sits in the joint's range; it can't see CAD-vs-reality errors
@@ -64,7 +64,7 @@ from .setup import Setup
 
 # The stock SO-101's CAD end stops, in sim joint coordinates (degrees). Read as a file: hardware doesn't
 # depend on elbows_sim.
-SO101_SIM_STOPS = Path(__file__).parents[3] / "elbows_sim/src/elbows_sim/robots/so101/cad_stops.toml"
+SO101_SIM_STOPS = Path(__file__).parents[3] / "elbows_sim/src/elbows_sim/robots/so101/hard_stops.toml"
 
 KIND, VERSION = "joint_ranges", 4
 DRIVER = "feetech"  # the `driver` of the setup.toml table this calibrates
@@ -208,7 +208,7 @@ Stops = dict[str, tuple[float | None, float | None]]
 
 
 def load_sim_stops(path: Path) -> Stops:
-    """Joint -> (lower, upper) CAD end stops in sim degrees, from a cad_stops.toml. A joint may have only one:
+    """Joint -> (lower, upper) CAD end stops in sim degrees, from a hard_stops.toml. A joint may have only one:
     the other side's stop isn't the joint's own (another part collides first)."""
     with path.open("rb") as f:
         tables = tomllib.load(f)
@@ -252,7 +252,7 @@ def align(data: dict, stops: Stops) -> dict:
 def alignment_table(data: dict, stops: Stops) -> str:
     """Each joint's real range in sim coordinates next to its CAD range."""
     rows = [
-        f"{'joint':<15}{'real range':>17}{'CAD range':>17}{'width diff':>12}{'sim at mid':>12}{'measured':>10}   (deg)"
+        f"{'joint':<15}{'real range':>17}{'stop range':>17}{'width diff':>12}{'sim at mid':>12}{'measured':>10}   (deg)"
     ]
     correction = data.get("sim_correction", [0.0] * len(data["joints"]))
     for n, c, sc, a, b, s, e in zip(

@@ -6,11 +6,13 @@ import math
 import struct
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 from elbows_sim.core.actuators import DCMotor, PositionServo
 from elbows_sim.formats import load_actuators, urdf_joints
 from elbows_sim.robots import SO101_STOCK_URDF, so101_robot
+from elbows_sim.robots.so101 import STOCK_HARD_STOPS
 
 import elbows_sim
 
@@ -268,11 +270,23 @@ def test_wrist_roll_hard_stop_and_command_range():
     env.close()
 
 
-def test_hard_stops_must_contain_command_range(tmp_path):
+def test_command_range_is_clipped_to_a_narrower_stop(tmp_path):
     f = tmp_path / "stops.toml"
-    f.write_text("[wrist_roll]\nlower = -100\nupper = 100\n")  # inside the URDF's +-157 deg
-    with pytest.raises(ValueError):
+    f.write_text("[wrist_roll]\nlower = -100\nupper = 100\n")  # inside the URDF's -157.2..+162.8 deg
+    sim = _make_with_stops(f)
+    j = STOCK_JOINTS.index("wrist_roll")
+    torch.testing.assert_close(sim.joint_limits()[j], torch.tensor([-100.0, 100.0]).deg2rad(), atol=1e-4, rtol=0)
+    act = sim.model.actuator(sim._act_ids[j])
+    np.testing.assert_allclose(np.degrees(act.ctrlrange), [-100, 100], atol=1e-3)  # full command = the stop
+    f.write_text("[wrist_roll]\nlower = 170\nupper = 175\n")  # past the whole command range
+    with pytest.raises(ValueError, match="leaves none"):
         _make_with_stops(f)
+
+
+def test_stock_elbow_command_stops_at_its_stop():
+    sim = _make_with_stops(STOCK_HARD_STOPS)
+    act = sim.model.actuator(sim._act_ids[STOCK_JOINTS.index("elbow_flex")])
+    np.testing.assert_allclose(np.degrees(act.ctrlrange), [-96.8, 90.4], atol=0.05)  # URDF +96.8 clipped
 
 
 def _make_with_stops(path):
