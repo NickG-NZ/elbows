@@ -203,9 +203,10 @@ def main() -> None:
     parser.add_argument("--duration", type=float, default=None, help="seconds, then hold (default: until Ctrl-C)")
     parser.add_argument("--dry-run", action="store_true", help="print plans, publish nothing")
     parser.add_argument("--enable", action="store_true", help="enable robotd if it is disabled")
+    parser.add_argument("--deadband", type=float, default=2.0, help="deg: hold the goal pose once this close")
     args = parser.parse_args()
 
-    controller = load_controller(args.run)
+    controller = load_controller(args.run, deadband=math.radians(args.deadband))
     controller.set_goal(args.goal, args.seed)
     print(f"{type(controller).__name__}: joints {controller.joints}, {1 / controller.control_dt:.0f} Hz")
     options = RunOptions(

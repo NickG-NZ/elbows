@@ -3,6 +3,9 @@
 A task decides what a policy observes and what it is asked to do (its goal), so each deployable task has a
 `TaskController` (see `so101_pose.py`). Turning actions into joint targets is the same for every task: the sim's
 actuator mapping (`Sim.target_of`), which a position-controlled robot is sent directly.
+
+Deadband: for a task whose goal is a pose, each joint within `deadband` of its goal is commanded to the goal itself
+instead of the policy's (possibly chattering) target, until it drifts beyond twice that.
 """
 
 from __future__ import annotations
@@ -33,9 +36,13 @@ class TaskController(ABC):
 
     goal_help = "this task takes no goal"
 
-    def __init__(self, policy: Policy, env: TaskEnv):
+    def __init__(self, policy: Policy, env: TaskEnv, deadband: float = 0.0):
         self.policy = policy
         self.env = env
+        # rad; 0 turns the deadband off.
+        self.deadband = deadband
+        # Per joint: holding its goal (inside the deadband).
+        self.holding_goal = np.zeros(len(env.task.scene.actuated_joints), dtype=bool)
         self.joints: list[str] = list(env.task.scene.actuated_joints)
         self.control_dt = env.spec.control_dt
         num_joints = len(self.joints)
@@ -52,16 +59,36 @@ class TaskController(ABC):
         if goal is not None:
             raise ValueError(f"{type(self).__name__}: {self.goal_help}")
 
-    def goal_error(self, positions: np.ndarray) -> float | None:
-        """How far the joints are from the goal, for progress reports; None if the task has no such measure."""
+    def goal_pose(self) -> np.ndarray | None:
+        """The joint positions (rad) the goal asks for, if the task's goal is a pose; None otherwise."""
         return None
+
+    def goal_error(self, positions: np.ndarray) -> float | None:
+        """The largest joint distance (rad) from the goal pose, or None if the goal isn't a pose."""
+        goal = self.goal_pose()
+        if goal is None:
+            return None
+        return float(np.abs(positions - goal).max())
 
     def compute_action(self, joints: JointObservation) -> np.ndarray:
         """Run the policy on this observation: joint position targets (rad, controller order), within the joints'
-        ranges. The policy's own normalised action becomes positions through the sim's actuator mapping."""
+        ranges. The policy's own normalised action becomes positions through the sim's actuator mapping. Joints
+        inside the deadband get their goal instead."""
         action = self.policy.act(self.observe(joints))
         targets = self.env.sim.target_of(action)[0].numpy()
+        goal = self.goal_pose()
+        if goal is not None:
+            held = self.update_deadband(joints.positions, goal)
+            targets = np.where(held, goal, targets)
         return np.clip(targets, self.lower, self.upper)
+
+    def update_deadband(self, positions: np.ndarray, goal: np.ndarray) -> np.ndarray:
+        """Which joints hold their goal: each enters within `deadband` and leaves beyond twice it."""
+        if self.deadband <= 0:
+            return self.holding_goal
+        limit = np.where(self.holding_goal, 2 * self.deadband, self.deadband)
+        self.holding_goal = np.abs(positions - goal) <= limit
+        return self.holding_goal
 
 
 def limit_step(targets: np.ndarray, commanded: np.ndarray, max_step: float) -> np.ndarray:

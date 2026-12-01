@@ -17,8 +17,8 @@ class So101PoseController(TaskController):
         "the task's goal cone (forward and up)"
     )
 
-    def __init__(self, policy: Policy, env: TaskEnv):
-        super().__init__(policy, env)
+    def __init__(self, policy: Policy, env: TaskEnv, deadband: float = 0.0):
+        super().__init__(policy, env, deadband)
         if not isinstance(env.task, So101Pose):
             raise TypeError(f"So101PoseController needs the so101_pose task, not {type(env.task).__name__}")
         self.task = env.task
@@ -32,6 +32,7 @@ class So101PoseController(TaskController):
         """A goal pose in degrees, or None for one drawn as in training. Either way it must put the gripper in the
         task's goal cone (forward and up, clear of the table)."""
         env_ids = torch.tensor([0])
+        self.holding_goal[:] = False
         if goal is None:
             self.task.target[:] = self.task.sample_goals(self.env.sim, env_ids, torch.Generator().manual_seed(seed))
             return
@@ -47,8 +48,5 @@ class So101PoseController(TaskController):
             raise ValueError("goal puts the gripper outside the goal cone (forward, 45 deg up, 30 deg either side)")
         self.task.target[:] = pose_tensor
 
-    def goal(self) -> np.ndarray:
+    def goal_pose(self) -> np.ndarray:
         return self.task.target[0].numpy()
-
-    def goal_error(self, positions: np.ndarray) -> float:
-        return float(np.abs(positions - self.goal()).max())

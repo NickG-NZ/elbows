@@ -74,11 +74,12 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
     parser.add_argument("--seconds", type=float, default=10.0, help="preview length")
     parser.add_argument("--video", type=Path, default=Path("deploy_preview.mp4"), help="preview video")
     parser.add_argument("--camera", default="front")
+    parser.add_argument("--deadband", type=float, default=2.0, help="deg: hold the goal pose once this close")
     parser.set_defaults(fn=cmd_deploy_sim)
 
 
 def cmd_deploy_sim(args: argparse.Namespace) -> None:
-    controller = load_controller(args.run)
+    controller = load_controller(args.run, deadband=math.radians(args.deadband))
     if args.goal is None:
         results = validate_in_sim(controller, args.episodes, args.seed, args.max_step)
         print("sim", json.dumps({key: round(value, 4) for key, value in results.items()}))

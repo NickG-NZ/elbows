@@ -15,8 +15,8 @@ CONTROLLERS: dict[str, type[TaskController]] = {
 }
 
 
-def load_controller(run: str | Path) -> TaskController:
-    """The controller for a training run (its directory, or its policy.pt)."""
+def load_controller(run: str | Path, deadband: float = 0.0) -> TaskController:
+    """The controller for a training run (its directory, or its policy.pt); `deadband` in rad (see `controller`)."""
     run = Path(run)
     checkpoint = run / "policy.pt" if run.is_dir() else run
     policy, saved = MLPPolicy.load(checkpoint)
@@ -25,4 +25,4 @@ def load_controller(run: str | Path) -> TaskController:
     if task_name not in CONTROLLERS:
         raise ValueError(f"no controller for task {task_name!r}; deployable: {sorted(CONTROLLERS)}")
     env = make(task_name, backend="mujoco", num_envs=1, **recipe["task_kwargs"])
-    return CONTROLLERS[task_name](policy, env)
+    return CONTROLLERS[task_name](policy, env, deadband)

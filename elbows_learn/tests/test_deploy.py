@@ -43,7 +43,7 @@ def test_observation_matches_the_sims(tmp_path):
 def test_goals_are_checked(tmp_path):
     controller = load_controller(save_checkpoint(tmp_path))
     controller.set_goal([0, -45, 20, 40, 0, 10], seed=0)
-    np.testing.assert_allclose(np.degrees(controller.goal()), [0, -45, 20, 40, 0, 10], atol=1e-4)
+    np.testing.assert_allclose(np.degrees(controller.goal_pose()), [0, -45, 20, 40, 0, 10], atol=1e-4)
     with pytest.raises(ValueError, match="needs 6 angles"):
         controller.set_goal([0, 0, 0], seed=0)
     with pytest.raises(ValueError, match="outside"):
@@ -51,7 +51,7 @@ def test_goals_are_checked(tmp_path):
     with pytest.raises(ValueError, match="goal cone"):
         controller.set_goal([0, -30, 30, 60, 0, 10], seed=0)  # gripper too low
     controller.set_goal(None, seed=1)
-    assert np.all(controller.goal() >= controller.lower)
+    assert np.all(controller.goal_pose() >= controller.lower)
 
 
 def test_targets_stay_in_range_and_steps_are_limited(tmp_path):
@@ -66,3 +66,20 @@ def test_targets_stay_in_range_and_steps_are_limited(tmp_path):
         limited = limit_step(targets, commanded, 0.02)
         assert np.all(np.abs(limited - commanded) <= 0.02 + 1e-6)
         commanded = limited
+
+
+def test_deadband_holds_each_joint_with_hysteresis(tmp_path):
+    controller = load_controller(save_checkpoint(tmp_path), deadband=np.radians(2.0))
+    controller.set_goal([0, -45, 20, 40, 0, 10], seed=0)
+    goal = controller.goal_pose()
+    still = np.zeros_like(goal)
+    offsets = np.radians([1.5, 1.5, 1.5, 1.5, 1.5, 30.0])  # the gripper is still far away
+    targets = controller.compute_action(JointObservation(goal + offsets, still))
+    np.testing.assert_allclose(targets[:5], goal[:5])
+    assert list(controller.holding_goal) == [True] * 5 + [False]
+    offsets[0] = np.radians(3.0)  # drifted, but within twice the deadband: still held
+    controller.compute_action(JointObservation(goal + offsets, still))
+    assert controller.holding_goal[0]
+    offsets[0] = np.radians(5.0)
+    controller.compute_action(JointObservation(goal + offsets, still))
+    assert not controller.holding_goal[0]
