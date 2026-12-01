@@ -30,6 +30,7 @@ class So101Pose(Task):
         range_fraction: float = 0.8,
         success_threshold: float = 0.05,
         self_collision: bool = True,
+        velocity_penalty: float = 0.001,
     ):
         robot = so101_robot(urdf, actuators, self_collision=self_collision)
         joints = urdf_joints(robot.urdf)
@@ -48,6 +49,7 @@ class So101Pose(Task):
         self.max_episode_steps = max_episode_steps
         self.range_fraction = range_fraction
         self.success_threshold = success_threshold
+        self.velocity_penalty = velocity_penalty
 
     @property
     def num_joints(self) -> int:
@@ -84,8 +86,10 @@ class So101Pose(Task):
         return (sim.joint_pos() - self.target).abs().max(dim=-1).values
 
     def reward(self, sim: Sim, action: torch.Tensor) -> torch.Tensor:
+        # Linear in the error so every distance has a gradient (a tanh alone is flat from ~1 rad, where random
+        # poses start), plus a bonus near the target for precision.
         err = torch.linalg.norm(sim.joint_pos() - self.target, dim=-1)
-        return 1 - torch.tanh(2 * err) - 0.01 * (sim.joint_vel() ** 2).sum(-1)
+        return -err + (1 - torch.tanh(5 * err)) - self.velocity_penalty * (sim.joint_vel() ** 2).sum(-1)
 
     def metrics(self, sim: Sim) -> dict[str, torch.Tensor]:
         err = self._error(sim)
