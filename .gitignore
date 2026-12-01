@@ -22,3 +22,4 @@ hardware/devices/
 elbows_rt/target/
 # working notes: local, not committed (rig-specific notes go in hardware/setups/<setup>/)
 notes/
+.vscode/
