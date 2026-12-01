@@ -1,4 +1,4 @@
-"""`elbows-learn` command line: list / train <recipe> / eval <checkpoint>."""
+"""`elbows-learn` command line: list / train <recipe> / eval <checkpoint> / deploy <run> (see `deploy`)."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from elbows_sim.evaluate import evaluate, save_video
 
 from elbows_sim import make
 
+from . import deploy
 from .recipes import RECIPES, Recipe
 from .rl import MLPPolicy, train
 
@@ -133,6 +134,8 @@ def main() -> None:
     e.add_argument("--episodes", type=int, default=32)
     e.add_argument("--video", default=None)
     e.set_defaults(fn=cmd_eval)
+
+    deploy.add_parser(sub)
 
     a = p.parse_args()
     a.fn(a)
