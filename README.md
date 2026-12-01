@@ -56,7 +56,11 @@ cd elbows
 uv sync
 ```
 
-**Train and evaluate a policy.** PPO on a 2-link reaching arm, about a minute on a laptop CPU:
+---
+
+### 🏋️ Train and evaluate a policy
+
+PPO on a 2-link reaching arm, about a minute on a laptop CPU:
 
 ```bash
 uv run elbows-learn list                                   # available recipes
@@ -64,7 +68,11 @@ uv run elbows-learn train reach_ppo                        # writes runs/reach_p
 uv run elbows-learn eval runs/reach_ppo-mujoco-s0/policy.pt --video runs/reach.mp4
 ```
 
-**Run an autonomous research experiment.** Train, evaluate against a frozen eval, and record the
+---
+
+### 🔬 Run an autonomous research experiment
+
+Train, evaluate against a frozen eval, and record the
 result in the shared ledger:
 
 ```bash
@@ -78,7 +86,11 @@ To run many research agents in parallel in the cloud, with experiments on Modal 
 Modal's credentials are kept in [Doppler](https://www.doppler.com): run commands that need them as
 `doppler run -- <cmd>`, and never commit `.env` files.
 
-**Run the real-time runtime with a robot and camera.** With Rust 1.89+ installed, install the
+---
+
+### 🤖 Run the real-time runtime with a robot and camera
+
+With Rust 1.89+ installed, install the
 runtime's programs (on your `PATH`, in `~/.cargo/bin`) and discover the connected devices:
 
 ```bash
@@ -123,6 +135,8 @@ robotctl --robot so101 status
 ```
 
 See [`elbows_rt/README.md`](elbows_rt/README.md) for more.
+
+---
 
 ## Development
 
