@@ -1,6 +1,5 @@
-//! Feetech STS servos (e.g. the STS3215) on a half-duplex serial bus. **Read-only for now**: it
-//! configures the servos and measures joint angles with torque off, so the robot can be moved by
-//! hand and observed; it never sends position commands.
+//! Feetech STS servos (e.g. the STS3215) on a half-duplex serial bus, in position mode. Torque stays
+//! off until robotd commands the joints (after `enable`), so a disabled robot can be moved by hand.
 //!
 //! Setup table (`driver = "feetech"`); every key but `driver` and `usb_serial`/`port` is optional:
 //!
@@ -16,8 +15,10 @@
 //! d_gain = 32                 # D_Coefficient
 //! acceleration = 254          # Acceleration, in 100 steps/s² (a step is 360°/4096); 0 = no ramp
 //! max_speed = 0               # Goal_Speed, in steps/s; 0 = the servo's top speed
+//! torque_limit = 1000         # Torque_Limit, in 0.1 % of rated torque (1000 = full)
 //! return_delay = 0            # Return_Delay_Time, in 2 µs: how long a servo waits to reply
 //! configure = true            # false: write none of these, leave the servos' settings as they are
+//! limit_margin = 30           # goals stay this many steps inside each joint's calibrated range
 //!
 //! [motor_bus.joint.gripper]   # per-joint overrides of the settings
 //! p_gain = 8
@@ -26,7 +27,7 @@
 //! At start every servo is put in position mode (Operating_Mode 0) and given these settings. Each
 //! register is read first and written only if it differs, then read back. Gains, mode and return
 //! delay live in EEPROM (they persist, and rewriting them every start would wear it); acceleration
-//! and speed are RAM, reset at power-up.
+//! speed and torque limit are RAM, reset at power-up.
 //!
 //! Which joints are on the bus, their servo IDs, zero and direction come from the bus's
 //! `joint_ranges` calibration (`<setup>/calibration/<device>_calib.toml`, version 4, written
@@ -35,18 +36,16 @@
 //! sim_center is the reading at the model's q = 0 and direction is -1 if the motor turns opposite to
 //! the joint's positive (URDF) direction, else +1.
 //!
-//! **Before this driver commands positions**, it needs these safeguards. STS3215s have been seen
-//! ignoring goals written with torque on and driving at full speed toward a stale internal target
-//! (shoulder_pan and wrist_flex swung ~60° after calibration wrote EEPROM while powered; only a
-//! power cycle cleared it). `start` here writes EEPROM too.
-//! 1. Before torque on, write Goal_Position = present position on every servo.
-//! 2. Hold check at enable: with torque on, keep sending goal = present for ~0.4 s through the
-//!    normal write path. If any joint moves more than ~3°, torque off and fault, telling the user to
-//!    power-cycle the servos (unplug their 12 V supply). As `hold_check` in
-//!    `hardware/src/hardware/so101/motion.py` (`HOLD_CHECK_S`, `HOLD_CHECK_DEG`).
-//! 3. While commanding: |measured − commanded| above ~15° for ~0.3 s latches Fault (catches the same
-//!    failure mid-run, and collisions). This one belongs in robotd's RT loop, for every device.
-//! 4. Test it: model the failure in the fake bus (like `hardware/tests/fake_servos.py`'s `stale`).
+//! **Commanding.** Each cycle with a position command sends every goal in one SYNC WRITE (no
+//! replies). Goals are clamped to the calibrated range (`min`..`max`, less `limit_margin`). The
+//! first commanded cycle instead writes Goal_Position = present position on every servo and then
+//! turns torque on, so nothing jumps; a cycle without a command after commanding turns torque off.
+//!
+//! STS3215s have been seen ignoring goals written with torque on and driving at full speed toward a
+//! stale internal target (after calibration wrote EEPROM while powered; only a power cycle cleared
+//! it). robotd catches that for every device, not here: a hold check at `enable` (torque off and
+//! fault if a joint drifts while told to stay put) and a tracking-error fault while running (see
+//! robotd's `controller`).
 //!
 //! Protocol: packets `FF FF id len instr params… checksum`, replies `FF FF id len error params…
 //! checksum`, checksum = !(id + len + …), values little-endian. Each cycle reads every servo's
@@ -62,8 +61,8 @@ use crate::calibration::Calibration;
 use crate::serial::SerialTransport;
 use crate::setup::Setup;
 use crate::{
-    CyclicDevice, DeviceError, JointCommand, JointInterfaces, OpenError, Quantity, Readings,
-    Transport, serial_ports,
+    CommandMode, CyclicDevice, DeviceError, JointCommand, JointInterfaces, OpenError, Quantity,
+    Readings, Transport, serial_ports,
 };
 
 /// The `driver` of a Feetech bus's setup table.
@@ -77,6 +76,7 @@ const PING: u8 = 0x01;
 const READ: u8 = 0x02;
 const WRITE: u8 = 0x03;
 const SYNC_READ: u8 = 0x82;
+const SYNC_WRITE: u8 = 0x83;
 /// STS control table: (address, bytes). Below address 40 is EEPROM, from 40 on RAM.
 const RETURN_DELAY: (u8, u8) = (7, 1);
 const P_GAIN: (u8, u8) = (21, 1);
@@ -86,7 +86,9 @@ const HOMING_OFFSET: (u8, u8) = (31, 2);
 const OPERATING_MODE: (u8, u8) = (33, 1);
 const TORQUE_ENABLE: (u8, u8) = (40, 1);
 const ACCELERATION: (u8, u8) = (41, 1);
+const GOAL_POSITION: (u8, u8) = (42, 2);
 const GOAL_SPEED: (u8, u8) = (46, 2);
+const TORQUE_LIMIT: (u8, u8) = (48, 2);
 /// 0 lets EEPROM writes persist; set back to 1 after.
 const LOCK: (u8, u8) = (55, 1);
 const PRESENT_POSITION: (u8, u8) = (56, 2);
@@ -94,17 +96,19 @@ const EEPROM_END: u8 = 40;
 const POSITION_MODE: u32 = 0;
 
 /// Settings a setup table can give, bus-wide or per joint: (key, register, default, max).
-const SETTINGS: [(&str, (u8, u8), u32, u32); 6] = [
+const SETTINGS: [(&str, (u8, u8), u32, u32); 7] = [
     ("p_gain", P_GAIN, 16, 254),
     ("i_gain", I_GAIN, 0, 254),
     ("d_gain", D_GAIN, 32, 254),
     ("acceleration", ACCELERATION, 254, 254),
     ("max_speed", GOAL_SPEED, 0, 32767),
+    ("torque_limit", TORQUE_LIMIT, 1000, 1000),
     ("return_delay", RETURN_DELAY, 0, 254),
 ];
 /// What a bus's setup table says, checked.
 struct BusConfig {
     timeout: Duration,
+    margin: i32,
     sign: Vec<f32>,
     settings: Vec<Vec<Setting>>,
 }
@@ -113,9 +117,10 @@ struct BusConfig {
 type Setting = (&'static str, (u8, u8), u32);
 
 /// The other keys of the bus's table (`motors` is read by `so101-calibrate`).
-const BUS_KEYS: [&str; 8] = [
+const BUS_KEYS: [&str; 9] = [
     "driver",
     "configure",
+    "limit_margin",
     "usb_serial",
     "port",
     "baud",
@@ -138,6 +143,9 @@ pub struct JointRanges {
     /// Present_Position at the middle of the joint's range (2048 once homed). A hardware reference;
     /// angles are measured from `sim_center`.
     pub center: Vec<i32>,
+    /// Present_Position at the ends of the joint's measured range, unwrapped around `center`.
+    pub min: Vec<i32>,
+    pub max: Vec<i32>,
     /// Present_Position at the robot model's q = 0: the joint's zero.
     pub sim_center: Vec<i32>,
     /// Whether `sim_center` came from the model's end stops; if not, it is `center`.
@@ -157,16 +165,21 @@ impl JointRanges {
             self.ids.len(),
             self.homing_offset.len(),
             self.center.len(),
+            self.min.len(),
+            self.max.len(),
             self.sim_center.len(),
             self.sim_aligned.len(),
             self.direction.len(),
         ];
-        if lengths != [n; 6] {
+        if lengths != [n; 8] {
             return Err(
-                "joints, ids, homing_offset, center, sim_center, sim_aligned and direction differ \
-                 in length"
+                "joints, ids, homing_offset, center, min, max, sim_center, sim_aligned and \
+                 direction differ in length"
                     .into(),
             );
+        }
+        if self.min.iter().zip(&self.max).any(|(lo, hi)| lo >= hi) {
+            return Err("each min must be below its max".into());
         }
         if self.direction.iter().any(|d| d.abs() != 1) {
             return Err("direction entries must be 1 or -1".into());
@@ -196,11 +209,21 @@ pub struct FeetechBus {
     sign: Vec<f32>,
     /// Per servo: the registers `start` sets, as (key, register, value).
     settings: Vec<Vec<Setting>>,
-    /// Per servo: measures position; read-only, so accepts no command.
+    /// Per servo: measures and takes position.
     interfaces: Vec<JointInterfaces>,
+    /// Per servo: the goals it may be sent, in unwrapped steps (the calibrated range less margin).
+    goal_range: Vec<(i32, i32)>,
+    /// Per servo: Present_Position at the last good read.
+    present: Vec<i32>,
+    /// Whether torque is on (robotd is commanding).
+    torque: bool,
     /// The SYNC READ request, built once.
     request: Vec<u8>,
     reply: Vec<u8>,
+    /// SYNC WRITE packets, built once: every goal (filled in each cycle), torque on, torque off.
+    goals: Vec<u8>,
+    torque_on: Vec<u8>,
+    torque_off: Vec<u8>,
 }
 
 impl FeetechBus {
@@ -255,25 +278,44 @@ impl FeetechBus {
     ) -> Result<Self, String> {
         let BusConfig {
             timeout,
+            margin,
             sign,
             settings,
         } = Self::check_table(&cal, table)?;
         let n = cal.ids.len();
         let mut params = vec![PRESENT_POSITION.0, PRESENT_POSITION.1];
         params.extend(&cal.ids);
+        let goal_range = cal
+            .min
+            .iter()
+            .zip(&cal.max)
+            .map(|(&lo, &hi)| (lo + margin, hi - margin))
+            .collect::<Vec<_>>();
+        if let Some(j) = goal_range.iter().position(|(lo, hi)| lo > hi) {
+            return Err(format!(
+                "limit_margin {margin} leaves no range for {}",
+                cal.joints[j]
+            ));
+        }
         Ok(Self {
             name: name.into(),
             io,
             timeout,
             request: packet(BROADCAST, SYNC_READ, &params),
             reply: vec![0; n * POSITION_REPLY],
+            goals: sync_write(GOAL_POSITION, &cal.ids, 0),
+            torque_on: sync_write(TORQUE_ENABLE, &cal.ids, 1),
+            torque_off: sync_write(TORQUE_ENABLE, &cal.ids, 0),
+            goal_range,
+            present: cal.center.clone(),
+            torque: false,
             interfaces: cal
                 .joints
                 .iter()
                 .map(|joint| JointInterfaces {
                     joint: joint.clone(),
                     state: vec![Quantity::Position],
-                    command: Vec::new(),
+                    command: vec![CommandMode::Position],
                 })
                 .collect(),
             sign,
@@ -299,6 +341,14 @@ impl FeetechBus {
                 .as_integer()
                 .and_then(|v| u64::try_from(v).ok())
                 .ok_or("timeout_ms must be a positive integer")?,
+        };
+        let margin = match table.get("limit_margin") {
+            None => 30,
+            Some(v) => v
+                .as_integer()
+                .and_then(|v| i32::try_from(v).ok())
+                .filter(|&v| (0..TICKS_PER_REV / 2).contains(&v))
+                .ok_or("limit_margin must be an integer from 0 to 2047")?,
         };
         let joint = |name: &str| {
             cal.joints.iter().position(|j| j == name).ok_or_else(|| {
@@ -346,6 +396,7 @@ impl FeetechBus {
             .collect();
         Ok(BusConfig {
             timeout: Duration::from_millis(timeout_ms),
+            margin,
             sign,
             settings,
         })
@@ -441,10 +492,29 @@ impl FeetechBus {
     }
 
     fn torque_off(&mut self) -> Result<(), DeviceError> {
+        self.torque = false;
         for id in self.cal.ids.clone() {
             self.write_register(id, TORQUE_ENABLE, 0)?;
         }
         Ok(())
+    }
+
+    /// Fill the goal packet: servo `i`'s goal from `goal(i)`, in unwrapped steps, clamped to its
+    /// goal range if `clamp`.
+    fn set_goals(&mut self, clamp: bool, goal: impl Fn(&Self, usize) -> i32) {
+        for i in 0..self.cal.ids.len() {
+            let (lo, hi) = self.goal_range[i];
+            let mut ticks = goal(self, i);
+            if clamp {
+                ticks = ticks.clamp(lo, hi);
+            }
+            let ticks = ticks.rem_euclid(TICKS_PER_REV) as u16;
+            // Params after `addr len`: id lo hi per servo; the header is 7 bytes.
+            let at = 7 + 3 * i + 1;
+            self.goals[at..at + 2].copy_from_slice(&ticks.to_le_bytes());
+        }
+        let end = self.goals.len() - 1;
+        self.goals[end] = checksum(&[&self.goals[2..end]]);
     }
 }
 
@@ -458,7 +528,7 @@ impl CyclicDevice for FeetechBus {
     }
 
     /// Ping every servo, check each still has the Homing_Offset it was calibrated with, turn torque
-    /// off (read-only, so the robot is moved by hand), then configure it.
+    /// off (until robotd commands, the robot is moved by hand), then configure it.
     fn start(&mut self) -> Result<(), DeviceError> {
         let joints: Vec<(String, u8, i32)> = (0..self.cal.ids.len())
             .map(|i| {
@@ -555,15 +625,48 @@ impl CyclicDevice for FeetechBus {
             .enumerate()
         {
             let raw = from_sign_magnitude(u32::from(u16::from_le_bytes([r[5], r[6]])), 15);
+            self.present[i] = raw;
             out.joints[i].position = self.sign[i] * wrap(raw - self.cal.sim_center[i]) as f32 * TAU
                 / TICKS_PER_REV as f32;
         }
         Ok(())
     }
 
-    /// Read-only: commands nothing.
-    fn write(&mut self, _tick: &Tick, _commands: &[JointCommand]) -> Result<(), DeviceError> {
-        Ok(())
+    /// Every goal in one SYNC WRITE. robotd commands all joints or none, so the first command's mode
+    /// decides: position turns torque on (goals = present first), none turns it off.
+    fn write(&mut self, _tick: &Tick, commands: &[JointCommand]) -> Result<(), DeviceError> {
+        let commanding = commands
+            .first()
+            .is_some_and(|c| c.mode == Some(CommandMode::Position));
+        match (commanding, self.torque) {
+            (false, false) => return Ok(()),
+            (false, true) => {
+                self.torque = false;
+                return Ok(self.io.write_all(&self.torque_off)?);
+            }
+            (true, false) => {
+                // Goal = present before torque on, so no servo moves toward a stale goal.
+                // Exactly where each servo is, even outside the goal range.
+                self.set_goals(false, |bus, i| bus.present[i]);
+                self.io.write_all(&self.goals)?;
+                self.io.write_all(&self.torque_on)?;
+                self.torque = true;
+                return Ok(());
+            }
+            (true, true) => {}
+        }
+        self.set_goals(true, |bus, i| {
+            let q = commands[i].position;
+            if !q.is_finite() {
+                // Hold where it is: present, unwrapped into the range so the clamp keeps it.
+                let (lo, hi) = bus.goal_range[i];
+                let mid = (lo + hi) / 2;
+                return mid + wrap(bus.present[i] - mid);
+            }
+            let steps = bus.sign[i] * q * TICKS_PER_REV as f32 / TAU;
+            bus.cal.sim_center[i] + steps.round() as i32
+        });
+        Ok(self.io.write_all(&self.goals)?)
     }
 
     fn stop(&mut self) -> Result<(), DeviceError> {
@@ -572,7 +675,7 @@ impl CyclicDevice for FeetechBus {
 }
 
 /// The settings in `table`, defaulting to `base`. `at` prefixes keys in errors.
-fn read_settings(table: &toml::Table, base: [u32; 6], at: &str) -> Result<[u32; 6], String> {
+fn read_settings(table: &toml::Table, base: [u32; 7], at: &str) -> Result<[u32; 7], String> {
     let mut values = base;
     for (value, (key, _, _, max)) in values.iter_mut().zip(SETTINGS) {
         if let Some(v) = table.get(key) {
@@ -584,6 +687,16 @@ fn read_settings(table: &toml::Table, base: [u32; 6], at: &str) -> Result<[u32; 
         }
     }
     Ok(values)
+}
+
+/// A SYNC WRITE of `register` to every servo in `ids`, each given `value`.
+fn sync_write((address, size): (u8, u8), ids: &[u8], value: u32) -> Vec<u8> {
+    let mut params = vec![address, size];
+    for &id in ids {
+        params.push(id);
+        params.extend(&value.to_le_bytes()[..size as usize]);
+    }
+    packet(BROADCAST, SYNC_WRITE, &params)
 }
 
 fn packet(id: u8, instr: u8, params: &[u8]) -> Vec<u8> {
@@ -644,6 +757,8 @@ mod tests {
         out: VecDeque<u8>,
         /// Writes to EEPROM addresses, to check they aren't repeated needlessly.
         eeprom_writes: usize,
+        /// Every SYNC WRITE: (address, params after `address size`).
+        sync_writes: Vec<(u8, Vec<u8>)>,
     }
 
     impl Servos {
@@ -686,6 +801,18 @@ mod tests {
                     .collect()
             };
             let out: Vec<u8> = match instr {
+                SYNC_WRITE => {
+                    let (addr, size) = (params[0], params[1] as usize);
+                    for chunk in params[2..].chunks(size + 1) {
+                        if let Some(regs) = bus.regs.get_mut(&chunk[0]) {
+                            for (i, &b) in chunk[1..].iter().enumerate() {
+                                regs.insert(addr + i as u8, b);
+                            }
+                        }
+                    }
+                    bus.sync_writes.push((addr, params[2..].to_vec()));
+                    Vec::new() // no replies
+                }
                 SYNC_READ => params[2..]
                     .iter()
                     .filter(|id| bus.regs.contains_key(id))
@@ -733,6 +860,8 @@ mod tests {
             ids: vec![1, 2],
             homing_offset: vec![-100, 0],
             center: vec![2048, 2048],
+            min: vec![1000, 1000],
+            max: vec![3000, 4100], // b's range crosses 4095/0
             sim_center: vec![2048, 4000],
             sim_aligned: vec![true, false],
             direction: vec![1, 1],
@@ -790,10 +919,76 @@ mod tests {
         );
         let joint = &bus.joints()[0];
         assert_eq!(joint.joint, "a");
+        assert!(joint.measures(Quantity::Position) && joint.accepts(CommandMode::Position));
+    }
+
+    fn command(bus: &mut FeetechBus, q: Option<[f32; 2]>) {
+        let commands = q.map_or([JointCommand::default(); 2], |q| {
+            q.map(|position| JointCommand {
+                mode: Some(CommandMode::Position),
+                position,
+                ..JointCommand::default()
+            })
+        });
+        bus.write(&Tick::default(), &commands).unwrap();
+    }
+
+    fn goal(servos: &Servos, id: u8) -> u16 {
+        u16::from_le_bytes([
+            servos.get(id, GOAL_POSITION.0),
+            servos.get(id, GOAL_POSITION.0 + 1),
+        ])
+    }
+
+    #[test]
+    fn torque_on_with_goal_at_present_then_follows_commands() {
+        let servos = Servos::with(&[1, 2]);
+        servos.set(1, PRESENT_POSITION, 2100);
+        servos.set(2, PRESENT_POSITION, 50);
+        servos.set(1, GOAL_POSITION, 3500); // a stale goal
+        let mut bus = bus(&servos);
+        assert!(bus.joints()[0].accepts(CommandMode::Position));
+        bus.start().unwrap();
+        read(&mut bus);
+        command(&mut bus, None);
         assert!(
-            joint.measures(Quantity::Position) && joint.command.is_empty(),
-            "read-only"
+            servos.0.lock().unwrap().sync_writes.is_empty(),
+            "not commanding: silent"
         );
+
+        // First command: goals = present, then torque on. The command itself waits a cycle.
+        command(&mut bus, Some([0.5, 0.5]));
+        assert_eq!((goal(&servos, 1), goal(&servos, 2)), (2100, 50));
+        assert_eq!(servos.get(1, TORQUE_ENABLE.0), 1);
+        let writes = servos.0.lock().unwrap().sync_writes.clone();
+        assert_eq!(
+            writes.iter().map(|w| w.0).collect::<Vec<_>>(),
+            [GOAL_POSITION.0, TORQUE_ENABLE.0],
+            "goals before torque"
+        );
+
+        // Then each command is a goal: sim_center + q in steps, wrapped onto the servo's 0..4095.
+        command(&mut bus, Some([TAU / 8.0, 0.1]));
+        assert_eq!(goal(&servos, 1), 2048 + 512);
+        assert_eq!(goal(&servos, 2), 4065); // 4000 + 0.1 rad
+        // Outside the calibrated range (less the margin): clamped.
+        command(&mut bus, Some([-TAU / 4.0, 0.0]));
+        assert_eq!(goal(&servos, 1), 1000 + 30);
+        // Not finite: hold where it is.
+        command(&mut bus, Some([f32::NAN, 0.0]));
+        assert_eq!(goal(&servos, 1), 2100);
+
+        command(&mut bus, None);
+        assert_eq!(
+            servos.get(1, TORQUE_ENABLE.0),
+            0,
+            "torque off when commanding stops"
+        );
+        // Commanding again starts from the present position again.
+        servos.set(1, PRESENT_POSITION, 1900);
+        read(&mut bus);
+        command(&mut bus, Some([0.0, 0.0]));
+        assert_eq!(goal(&servos, 1), 1900);
     }
 
     #[test]
@@ -902,6 +1097,12 @@ mod tests {
             ("inverted = [\"a\"]", "unknown key \"inverted\""),
             ("[joint.c]\np_gain = 8", "\"c\" isn't a joint"),
             ("[joint.a]\nbaud = 9600", "unknown key joint.a.baud"),
+            (
+                "torque_limit = 1001",
+                "torque_limit must be an integer from 0 to 1000",
+            ),
+            ("limit_margin = -1", "limit_margin must be an integer"),
+            ("limit_margin = 1500", "leaves no range for a"),
         ] {
             let e = FeetechBus::new("bus", ranges(), &table(setup), Box::new(Servos::default()))
                 .err()
@@ -965,6 +1166,10 @@ sim_correction = [0.0, -1.5]
             },
             JointRanges {
                 sim_center: vec![2048],
+                ..ranges()
+            },
+            JointRanges {
+                min: vec![3000, 1000],
                 ..ranges()
             },
         ];
