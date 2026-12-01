@@ -9,6 +9,8 @@
 //! joints = ["shoulder", "elbow", "wrist"]
 //! devices = ["motor_bus"]   # device tables robotd drives; none: no hardware, measured = commanded
 //! rate_hz = 200
+//! max_consecutive_overruns = 10     # late cycles in a row before Fault
+//! max_consecutive_read_errors = 3   # failed reads of one device in a row before Fault
 //!
 //! [robotd.rt]
 //! cpu = 3
@@ -58,6 +60,9 @@ pub struct Config {
     pub rate_hz: f64,
     /// Consecutive overrunning cycles before the loop latches Fault.
     pub max_consecutive_overruns: u32,
+    /// Consecutive failed reads of one device before the loop latches Fault. Until then each failed
+    /// cycle keeps that device's last good values (a USB transfer is occasionally late).
+    pub max_consecutive_read_errors: u32,
     pub rt: RtSection,
     pub plan: PlanSection,
     pub safety: SafetySection,
@@ -128,6 +133,7 @@ impl Default for Config {
             devices: Vec::new(),
             rate_hz: 200.0,
             max_consecutive_overruns: 10,
+            max_consecutive_read_errors: 3,
             rt: RtSection::default(),
             plan: PlanSection::default(),
             safety: SafetySection::default(),
@@ -206,6 +212,9 @@ impl Config {
         }
         if !(self.rate_hz > 0.0 && self.rate_hz.is_finite()) {
             return Err("rate_hz must be positive".into());
+        }
+        if self.max_consecutive_read_errors == 0 {
+            return Err("max_consecutive_read_errors must be at least 1".into());
         }
         let s = &self.safety;
         for (key, v) in [

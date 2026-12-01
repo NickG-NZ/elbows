@@ -26,6 +26,8 @@ pub struct Mapped {
     pub readings: Vec<JointReading>,
     pub sensor_values: Vec<f32>,
     pub commands: Vec<JointCommand>,
+    /// Reads that failed in a row; reset by a good one.
+    pub failed_reads: u32,
 }
 
 impl Mapped {
@@ -38,6 +40,7 @@ impl Mapped {
             readings: vec![JointReading::default(); n],
             sensor_values: vec![f32::NAN; values],
             commands: vec![JointCommand::default(); n],
+            failed_reads: 0,
         }
     }
 }

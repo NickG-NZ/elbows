@@ -37,7 +37,7 @@ use crate::bridge::Bridge;
 use crate::config::Config;
 use crate::controller::Controller;
 use crate::estimator::StateEstimator;
-use crate::rt_loop::{RtLoop, SupervisorLink};
+use crate::rt_loop::{FaultLimits, RtLoop, SupervisorLink};
 use crate::supervisor::{RtLink, Supervisor};
 
 struct Args {
@@ -192,7 +192,10 @@ fn run() -> Result<(), String> {
                     StateEstimator::new(cfg.estimator.velocity_cutoff_hz),
                     controller,
                     rt_link,
-                    cfg.max_consecutive_overruns,
+                    FaultLimits {
+                        max_consecutive_overruns: cfg.max_consecutive_overruns,
+                        max_consecutive_read_errors: cfg.max_consecutive_read_errors,
+                    },
                 );
                 match built {
                     Ok(rt_loop) => {

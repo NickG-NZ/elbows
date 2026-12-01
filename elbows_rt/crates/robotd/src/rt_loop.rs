@@ -170,8 +170,15 @@ pub struct RtLoop {
     state: Publisher<JointState>,
     status: Publisher<Status>,
     link: SupervisorLink,
-    max_consecutive_overruns: u32,
+    limits: FaultLimits,
     _node: Node,
+}
+
+/// How much trouble the loop rides out before latching Fault.
+#[derive(Debug, Clone, Copy)]
+pub struct FaultLimits {
+    pub max_consecutive_overruns: u32,
+    pub max_consecutive_read_errors: u32,
 }
 
 impl RtLoop {
@@ -183,7 +190,7 @@ impl RtLoop {
         estimator: StateEstimator,
         controller: Controller,
         link: SupervisorLink,
-        max_consecutive_overruns: u32,
+        limits: FaultLimits,
     ) -> Result<Self, NodeError> {
         // Local: topics in shared memory. The RT node never opens the network.
         let node = Node::new(robot, "robotd-rt", Link::Local)?;
@@ -198,7 +205,7 @@ impl RtLoop {
             estimator,
             controller,
             link,
-            max_consecutive_overruns,
+            limits,
             _node: node,
         })
     }
@@ -212,7 +219,7 @@ impl RtLoop {
             let tick = self.trigger.wait();
             let now = tick.now_ns;
 
-            // 1. Read inputs. The first failure this cycle is the fault's cause.
+            // 1. Read inputs. A device whose reads keep failing is the fault's cause.
             let mut failure = None;
             for (i, d) in self.devices.iter_mut().enumerate() {
                 let mut out = Readings {
@@ -220,19 +227,23 @@ impl RtLoop {
                     sensors: &mut d.sensor_values,
                 };
                 match d.device.read(&tick, &mut out) {
-                    // A failed read keeps the last good values (and faults, below).
                     Ok(()) => {
+                        d.failed_reads = 0;
                         for (&j, r) in d.joints.iter().zip(&d.readings) {
                             self.measured[j] = r.position;
                             self.measured_velocity[j] = r.velocity;
                         }
                     }
+                    // A failed read keeps the last good values; too many in a row fault.
                     Err(e) => {
-                        failure.get_or_insert(FaultCause::Device {
-                            device: i,
-                            op: DeviceOp::Read,
-                            error: ErrorDetail::from(&e),
-                        });
+                        d.failed_reads += 1;
+                        if d.failed_reads >= self.limits.max_consecutive_read_errors {
+                            failure.get_or_insert(FaultCause::Device {
+                                device: i,
+                                op: DeviceOp::Read,
+                                error: ErrorDetail::from(&e),
+                            });
+                        }
                     }
                 }
             }
@@ -303,7 +314,7 @@ impl RtLoop {
             } else {
                 0
             };
-            if failure.is_none() && consecutive_overruns >= self.max_consecutive_overruns {
+            if failure.is_none() && consecutive_overruns >= self.limits.max_consecutive_overruns {
                 failure = Some(FaultCause::Overruns {
                     consecutive: consecutive_overruns,
                 });
