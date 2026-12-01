@@ -188,7 +188,7 @@ def follow(node: Node, states: StateReader, plans: PlanMaker, progress: Progress
 
 def hold(node: Node) -> None:
     reply = node.call("hold")
-    print("robotd holding" if reply["ok"] else f"hold refused: {reply['message']}")
+    print("robotd holding" if reply["ok"] else reply["message"])
 
 
 def run(controller: TaskController, options: RunOptions) -> None:
