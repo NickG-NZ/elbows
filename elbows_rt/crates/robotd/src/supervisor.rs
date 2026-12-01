@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
-use rt_core::msgs::{Mode, Status};
+use rt_core::msgs::{Mode, PlanError, Status};
 use rt_core::services::{self, Description, Reply, StatusReport};
 use std::rc::Rc;
 
@@ -38,6 +38,7 @@ pub struct RtLink {
     pub outcomes: Receiver<CommandOutcome>,
     pub status: Receiver<Status>,
     pub faults: Receiver<FaultEvent>,
+    pub rejections: Receiver<PlanError>,
     /// The RT loop's devices, in its order, to name them in faults.
     pub device_names: Vec<String>,
     pub heartbeat: Arc<AtomicU64>,
@@ -48,6 +49,9 @@ pub struct Core {
     rt: RtLink,
     /// Why the RT loop latched Fault, if it has.
     fault: Option<String>,
+    /// Why the last plan was rejected, and how many were since the last log line.
+    last_rejection: Option<PlanError>,
+    unlogged_rejections: u32,
     description: Description,
     status: Option<Status>,
     nodes: BTreeSet<String>,
@@ -97,6 +101,8 @@ impl Supervisor {
         let core = Core {
             rt,
             fault: None,
+            last_rejection: None,
+            unlogged_rejections: 0,
             description,
             status: None,
             nodes: BTreeSet::new(),
@@ -128,6 +134,10 @@ impl Supervisor {
                 let why = event.describe(&self.core.rt.device_names, &self.core.description.joints);
                 eprintln!("robotd: FAULT at {why}; restart robotd to clear it");
                 self.core.fault = Some(why);
+            }
+            while let Ok(error) = self.core.rt.rejections.try_recv() {
+                self.core.last_rejection = Some(error);
+                self.core.unlogged_rejections += 1;
             }
             self.track_nodes();
             self.bridge.step();
@@ -235,10 +245,23 @@ impl Core {
             exec_p99_us: s.stats.exec.quantile_us(0.99),
             nodes,
             fault: self.fault.clone().unwrap_or_default(),
+            last_rejection: self
+                .last_rejection
+                .map(|error| error.to_string())
+                .unwrap_or_default(),
         }
     }
 
-    fn report(&self) {
+    fn report(&mut self) {
+        if let Some(error) = self.last_rejection
+            && self.unlogged_rejections > 0
+        {
+            eprintln!(
+                "robotd: {} plan(s) rejected since the last report; last: {error}",
+                self.unlogged_rejections
+            );
+            self.unlogged_rejections = 0;
+        }
         let r = self.status_report();
         eprintln!(
             "robotd: {:<8} plan {:<5} rejected {:<3} | cycles {} missed {} | latency p99 <{}µs max {}µs | exec p99 <{}µs | nodes {}",

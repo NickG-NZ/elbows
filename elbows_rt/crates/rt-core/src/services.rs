@@ -51,6 +51,9 @@ pub struct StatusReport {
     /// Why robotd latched Fault (cycle and cause), or empty.
     #[serde(default)]
     pub fault: String,
+    /// Why the last rejected plan was rejected, or empty.
+    #[serde(default)]
+    pub last_rejection: String,
 }
 
 pub const STATUS: Service<(), Reply> = Service::new("status");

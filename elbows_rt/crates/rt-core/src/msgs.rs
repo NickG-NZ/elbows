@@ -115,7 +115,15 @@ impl Plan {
             if q[..nj].iter().any(|x| !x.is_finite()) {
                 return Err(PlanError::NonFinite);
             }
-            if (0..nj).any(|j| q[j] < lim.q_min[j] || q[j] > lim.q_max[j]) {
+            // Within the limits, or (for a joint commanded outside them, e.g. resting against a
+            // stop) no further out than it is now: a plan may hold it or bring it back, never
+            // push it further.
+            let outside = |j: usize| {
+                let lower = lim.q_min[j].min(current[j]);
+                let upper = lim.q_max[j].max(current[j]);
+                q[j] < lower || q[j] > upper
+            };
+            if (0..nj).any(outside) {
                 return Err(PlanError::Limits);
             }
         }
@@ -325,6 +333,20 @@ mod tests {
         assert_eq!(check(|p| p.dt_ns = 0), Err(PlanError::Dt));
         assert_eq!(check(|p| p.q[1][2] = f32::NAN), Err(PlanError::NonFinite));
         assert_eq!(check(|p| p.q[2][0] = 9.0), Err(PlanError::Limits));
+
+        // A joint commanded past its limit (3.0 here) may stay there or come back, not go further.
+        let mut beyond = joints(0.0);
+        beyond[0] = 3.2;
+        let mut back = ramp(now);
+        back.q[0][0] = 3.2;
+        back.q[1][0] = 3.0;
+        back.q[2][0] = 2.9;
+        assert_eq!(back.validate(now, &beyond, &limits()), Ok(()));
+        back.q[2][0] = 3.3;
+        assert_eq!(
+            back.validate(now, &beyond, &limits()),
+            Err(PlanError::Limits)
+        );
         assert_eq!(check(|p| p.obs_stamp_ns = 0), Err(PlanError::Stale));
         assert_eq!(check(|p| p.q[0] = joints(0.9)), Err(PlanError::Jump));
         assert_eq!(

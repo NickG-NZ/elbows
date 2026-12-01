@@ -102,6 +102,9 @@ fn print_reply(r: &Reply) {
         "plan      seq {}, {} rejected",
         s.plan_seq, s.plans_rejected
     );
+    if !s.last_rejection.is_empty() {
+        println!("          last rejected: {}", s.last_rejection);
+    }
     println!("cycles    {} ({} missed)", s.cycles, s.missed);
     println!(
         "latency   p99 <{} µs, max {} µs; exec p99 <{} µs",

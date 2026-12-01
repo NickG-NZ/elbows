@@ -107,12 +107,14 @@ fn run() -> Result<(), String> {
     let (outcomes_tx, outcomes_rx) = sync_channel(16);
     let (status_tx, status_rx) = sync_channel(4);
     let (faults_tx, faults_rx) = sync_channel(4);
+    let (rejections_tx, rejections_rx) = sync_channel(16);
     let heartbeat = Arc::new(AtomicU64::new(0));
     let rt_link = SupervisorLink {
         commands: commands_rx,
         outcomes: outcomes_tx,
         status: status_tx,
         faults: faults_tx,
+        rejections: rejections_tx,
         heartbeat: heartbeat.clone(),
     };
 
@@ -238,6 +240,7 @@ fn run() -> Result<(), String> {
                 outcomes: outcomes_rx,
                 status: status_rx,
                 faults: faults_rx,
+                rejections: rejections_rx,
                 device_names,
                 heartbeat,
             };

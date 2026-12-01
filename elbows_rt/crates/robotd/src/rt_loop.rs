@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender};
 
-use rt_core::msgs::{JointState, Joints, MAX_JOINTS, Mode, Plan, Status};
+use rt_core::msgs::{JointState, Joints, MAX_JOINTS, Mode, Plan, PlanError, Status};
 use rt_core::stats::CycleStats;
 use rt_core::time::monotonic_ns;
 use rt_core::topics::{PLAN, STATE, STATUS};
@@ -153,6 +153,8 @@ pub struct SupervisorLink {
     pub status: SyncSender<Status>,
     /// Why the loop faulted, once per fault.
     pub faults: SyncSender<FaultEvent>,
+    /// Why each plan was rejected (dropped when the supervisor falls behind).
+    pub rejections: SyncSender<PlanError>,
     /// Last tick index; the supervisor checks that it advances.
     pub heartbeat: Arc<AtomicU64>,
 }
@@ -279,7 +281,9 @@ impl RtLoop {
             // 3. Take the newest plan, if any, and sample the active one at `now`.
             match self.plans.latest() {
                 Ok(Some(plan)) => {
-                    let _ = self.controller.offer(&plan, now);
+                    if let Err(error) = self.controller.offer(&plan, now) {
+                        let _ = self.link.rejections.try_send(error);
+                    }
                 }
                 Ok(None) => {}
                 Err(_) => self.controller.reject(),
