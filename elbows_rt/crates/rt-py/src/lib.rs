@@ -173,6 +173,13 @@ impl JointState {
         self.joints(py, &self.inner.q_meas)
     }
 
+    /// Joint velocities (rad/s), one per joint: measured by the device where it can, else
+    /// estimated by robotd.
+    #[getter]
+    fn qd_meas<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f32>> {
+        self.joints(py, &self.inner.qd_meas)
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "JointState(stamp_ns={}, mode={:?}, plan_seq={}, n_joints={})",

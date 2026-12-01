@@ -18,6 +18,7 @@ use rt_node::{Link, Node, NodeError, Publisher, Subscriber};
 
 use crate::controller::{Controller, ModeCommand, Trip};
 use crate::devices::{CONTROL_MODE, Mapped};
+use crate::estimator::StateEstimator;
 use rt_devices::{DeviceError, JointCommand, Readings};
 
 const STATUS_PERIOD_NS: u64 = 100_000_000;
@@ -159,8 +160,11 @@ pub struct SupervisorLink {
 pub struct RtLoop {
     trigger: Box<dyn Trigger>,
     devices: Vec<Mapped>,
-    /// Measured joints, assembled from the devices each cycle.
+    /// Measured joint positions, assembled from the devices each cycle.
     measured: Joints,
+    /// Measured joint velocities; NaN where no device measures them.
+    measured_velocity: Joints,
+    estimator: StateEstimator,
     controller: Controller,
     plans: Subscriber<Plan>,
     state: Publisher<JointState>,
@@ -176,6 +180,7 @@ impl RtLoop {
         robot: &str,
         trigger: Box<dyn Trigger>,
         devices: Vec<Mapped>,
+        estimator: StateEstimator,
         controller: Controller,
         link: SupervisorLink,
         max_consecutive_overruns: u32,
@@ -189,6 +194,8 @@ impl RtLoop {
             trigger,
             devices,
             measured: [0.0; MAX_JOINTS],
+            measured_velocity: [f32::NAN; MAX_JOINTS],
+            estimator,
             controller,
             link,
             max_consecutive_overruns,
@@ -213,11 +220,11 @@ impl RtLoop {
                     sensors: &mut d.sensor_values,
                 };
                 match d.device.read(&tick, &mut out) {
-                    // 2. State estimation: joint positions from the devices. A failed read
-                    // keeps the last good positions (and faults, below).
+                    // A failed read keeps the last good values (and faults, below).
                     Ok(()) => {
                         for (&j, r) in d.joints.iter().zip(&d.readings) {
                             self.measured[j] = r.position;
+                            self.measured_velocity[j] = r.velocity;
                         }
                     }
                     Err(e) => {
@@ -229,12 +236,16 @@ impl RtLoop {
                     }
                 }
             }
-            // No devices: measured = commanded (an ideal servo).
-            let q_meas = if self.devices.is_empty() {
+            // 2. State estimation. No devices: measured = commanded (an ideal servo).
+            let positions = if self.devices.is_empty() {
                 q_prev
             } else {
                 self.measured
             };
+            let estimate = self
+                .estimator
+                .update(now, &positions, &self.measured_velocity);
+            let q_meas = estimate.positions;
             self.controller.observe(&q_meas);
             if let Some(trip) = self.controller.supervise(&q_meas, now) {
                 let _ = self.link.faults.try_send(FaultEvent {
@@ -319,6 +330,7 @@ impl RtLoop {
                 _reserved: 0,
                 q_cmd,
                 q_meas,
+                qd_meas: estimate.velocities,
             };
             let _ = self.state.publish(&state);
             stats.record(tick.latency_ns(), monotonic_ns() - now, tick.missed);

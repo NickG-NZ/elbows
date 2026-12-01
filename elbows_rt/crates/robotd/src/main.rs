@@ -16,6 +16,7 @@ mod bridge;
 mod config;
 mod controller;
 mod devices;
+mod estimator;
 mod rt_loop;
 mod supervisor;
 
@@ -35,6 +36,7 @@ use rt_node::{Link, Node};
 use crate::bridge::Bridge;
 use crate::config::Config;
 use crate::controller::Controller;
+use crate::estimator::StateEstimator;
 use crate::rt_loop::{RtLoop, SupervisorLink};
 use crate::supervisor::{RtLink, Supervisor};
 
@@ -187,6 +189,7 @@ fn run() -> Result<(), String> {
                     &robot,
                     Box::new(ClockTrigger::from_hz(cfg.rate_hz)),
                     devices,
+                    StateEstimator::new(cfg.estimator.velocity_cutoff_hz),
                     controller,
                     rt_link,
                     cfg.max_consecutive_overruns,

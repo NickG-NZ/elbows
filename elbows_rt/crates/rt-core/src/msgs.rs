@@ -182,7 +182,7 @@ impl Mode {
 /// Published by the RT thread every cycle.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable, ZeroCopySend)]
-#[type_name("elbows.JointState/2")]
+#[type_name("elbows.JointState/3")]
 pub struct JointState {
     /// `CLOCK_MONOTONIC` time of the cycle this state was measured in. Policies echo it as
     /// `Plan::obs_stamp_ns`.
@@ -200,12 +200,14 @@ pub struct JointState {
     pub q_cmd: Joints,
     /// Measured positions.
     pub q_meas: Joints,
+    /// Joint velocities (rad/s): measured by the device where it can, else estimated by robotd.
+    pub qd_meas: Joints,
 }
 
 /// What the RT thread reports about itself, ~10 Hz.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable, ZeroCopySend)]
-#[type_name("elbows.Status/3")]
+#[type_name("elbows.Status/4")]
 pub struct Status {
     pub stats: CycleStats,
     pub last: JointState,
@@ -360,7 +362,7 @@ mod tests {
             (28, 32, 40)
         );
 
-        assert_eq!(type_name::<JointState>(), "elbows.JointState/2");
+        assert_eq!(type_name::<JointState>(), "elbows.JointState/3");
         assert_eq!(
             (
                 size_of::<JointState>(),
@@ -368,14 +370,15 @@ mod tests {
                 offset_of!(JointState, plans_rejected),
                 offset_of!(JointState, n_joints),
             ),
-            (552, 24, 28, 32)
+            (808, 24, 28, 32)
         );
         assert_eq!(
             (
                 offset_of!(JointState, q_cmd),
-                offset_of!(JointState, q_meas)
+                offset_of!(JointState, q_meas),
+                offset_of!(JointState, qd_meas)
             ),
-            (40, 296)
+            (40, 296, 552)
         );
 
         assert_eq!(type_name::<Image>(), "elbows.Image/1");
@@ -387,8 +390,8 @@ mod tests {
             ),
             (32 + MAX_IMAGE_BYTES, 28, 32)
         );
-        assert_eq!(type_name::<Status>(), "elbows.Status/3");
-        assert_eq!((size_of::<Status>(), offset_of!(Status, last)), (968, 416));
+        assert_eq!(type_name::<Status>(), "elbows.Status/4");
+        assert_eq!((size_of::<Status>(), offset_of!(Status, last)), (1224, 416));
         assert_eq!(type_name::<CycleStats>(), "elbows.CycleStats/1");
         assert_eq!(
             (size_of::<CycleStats>(), offset_of!(CycleStats, exec)),

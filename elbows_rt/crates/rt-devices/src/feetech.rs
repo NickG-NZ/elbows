@@ -52,7 +52,9 @@
 //!
 //! Protocol: packets `FF FF id len instr params… checksum`, replies `FF FF id len error params…
 //! checksum`, checksum = !(id + len + …), values little-endian. Each cycle reads every servo's
-//! position with one SYNC READ (one request, one reply per servo, in request order).
+//! position and speed (Present_Position and Present_Speed, adjacent registers) with one SYNC READ
+//! (one request, one reply per servo, in request order). Both are sign-magnitude, in steps and
+//! steps/s; the joint velocity is the speed in rad/s, signed by the joint's direction.
 
 use std::f32::consts::TAU;
 use std::time::Duration;
@@ -95,6 +97,9 @@ const TORQUE_LIMIT: (u8, u8) = (48, 2);
 /// 0 lets EEPROM writes persist; set back to 1 after.
 const LOCK: (u8, u8) = (55, 1);
 const PRESENT_POSITION: (u8, u8) = (56, 2);
+const PRESENT_SPEED: (u8, u8) = (58, 2);
+/// Present_Position and Present_Speed, read together each cycle.
+const PRESENT_STATE: (u8, u8) = (PRESENT_POSITION.0, PRESENT_POSITION.1 + PRESENT_SPEED.1);
 const EEPROM_END: u8 = 40;
 const POSITION_MODE: u32 = 0;
 
@@ -130,8 +135,9 @@ const BUS_KEYS: [&str; 8] = [
     "motors",
     "joint",
 ];
-/// One servo's reply to a 2-byte SYNC READ: FF FF id len error lo hi checksum.
-const POSITION_REPLY: usize = 8;
+/// One servo's reply to the cycle's SYNC READ: FF FF id len error, position lo hi, speed lo hi,
+/// checksum.
+const STATE_REPLY: usize = 10;
 /// Bring-up exchanges aren't time-critical.
 const SETUP_TIMEOUT: Duration = Duration::from_millis(100);
 
@@ -285,7 +291,7 @@ impl FeetechBus {
             settings,
         } = Self::check_table(&cal, table)?;
         let n = cal.ids.len();
-        let mut params = vec![PRESENT_POSITION.0, PRESENT_POSITION.1];
+        let mut params = vec![PRESENT_STATE.0, PRESENT_STATE.1];
         params.extend(&cal.ids);
         let goal_range = cal
             .min
@@ -304,7 +310,7 @@ impl FeetechBus {
             io,
             timeout,
             request: packet(BROADCAST, SYNC_READ, &params),
-            reply: vec![0; n * POSITION_REPLY],
+            reply: vec![0; n * STATE_REPLY],
             goals: sync_write(GOAL_POSITION, &cal.ids, 0),
             torque_on: sync_write(TORQUE_ENABLE, &cal.ids, 1),
             torque_off: sync_write(TORQUE_ENABLE, &cal.ids, 0),
@@ -316,7 +322,7 @@ impl FeetechBus {
                 .iter()
                 .map(|joint| JointInterfaces {
                     joint: joint.clone(),
-                    state: vec![Quantity::Position],
+                    state: vec![Quantity::Position, Quantity::Velocity],
                     command: vec![CommandMode::Position],
                 })
                 .collect(),
@@ -593,29 +599,24 @@ impl CyclicDevice for FeetechBus {
         )
     }
 
-    /// Every servo's position in one SYNC READ. No allocation; bounded by the timeout.
+    /// Every servo's position and velocity in one SYNC READ. No allocation; bounded by the timeout.
     fn read(&mut self, _tick: &Tick, out: &mut Readings<'_>) -> Result<(), DeviceError> {
         self.io.write_all(&self.request)?;
         if let Err(e) = self.io.read_exact_timeout(&mut self.reply, self.timeout) {
             let _ = self.io.discard_input();
             return Err(timeout_or(e, self.cal.ids[0]));
         }
-        for (i, r) in self
-            .reply
-            .as_chunks::<POSITION_REPLY>()
-            .0
-            .iter()
-            .enumerate()
-        {
+        let reply_len = PRESENT_STATE.1 + 2;
+        for (i, r) in self.reply.as_chunks::<STATE_REPLY>().0.iter().enumerate() {
             let id = self.cal.ids[i];
-            if r[..4] != [0xFF, 0xFF, id, 4] {
+            if r[..4] != [0xFF, 0xFF, id, reply_len] {
                 let _ = self.io.discard_input();
                 return Err(DeviceError::Reply {
                     id,
-                    problem: "malformed position reply",
+                    problem: "malformed state reply",
                 });
             }
-            if checksum(&[&r[2..7]]) != r[7] {
+            if checksum(&[&r[2..STATE_REPLY - 1]]) != r[STATE_REPLY - 1] {
                 return Err(DeviceError::Reply {
                     id,
                     problem: "bad checksum",
@@ -625,17 +626,14 @@ impl CyclicDevice for FeetechBus {
                 return Err(DeviceError::Status { id, flags: r[4] });
             }
         }
-        for (i, r) in self
-            .reply
-            .as_chunks::<POSITION_REPLY>()
-            .0
-            .iter()
-            .enumerate()
-        {
-            let raw = from_sign_magnitude(u32::from(u16::from_le_bytes([r[5], r[6]])), 15);
-            self.present[i] = raw;
-            out.joints[i].position = self.sign[i] * wrap(raw - self.cal.sim_center[i]) as f32 * TAU
-                / TICKS_PER_REV as f32;
+        let rad_per_step = TAU / TICKS_PER_REV as f32;
+        for (i, r) in self.reply.as_chunks::<STATE_REPLY>().0.iter().enumerate() {
+            let position = from_sign_magnitude(u32::from(u16::from_le_bytes([r[5], r[6]])), 15);
+            let speed = from_sign_magnitude(u32::from(u16::from_le_bytes([r[7], r[8]])), 15);
+            self.present[i] = position;
+            let steps = wrap(position - self.cal.sim_center[i]);
+            out.joints[i].position = self.sign[i] * steps as f32 * rad_per_step;
+            out.joints[i].velocity = self.sign[i] * speed as f32 * rad_per_step;
         }
         Ok(())
     }
@@ -932,14 +930,16 @@ mod tests {
 
         servos.set(2, PRESENT_POSITION, 3488); // an eighth turn the other way
         assert!((read(&mut bus)[1].position + TAU / 8.0).abs() < 1e-6);
-        let reading = read(&mut bus)[0];
-        assert!(
-            reading.velocity.is_nan() && reading.effort.is_nan(),
-            "not measured"
-        );
+        servos.set(1, PRESENT_SPEED, 512); // an eighth turn per second
+        servos.set(2, PRESENT_SPEED, 1024 | 1 << 15); // a quarter turn per second, backwards
+        let readings = read(&mut bus);
+        assert!((readings[0].velocity - TAU / 8.0).abs() < 1e-6);
+        assert!((readings[1].velocity + TAU / 4.0).abs() < 1e-6);
+        assert!(readings[0].effort.is_nan(), "not measured");
         let joint = &bus.joints()[0];
         assert_eq!(joint.joint, "a");
-        assert!(joint.measures(Quantity::Position) && joint.accepts(CommandMode::Position));
+        assert!(joint.measures(Quantity::Position) && joint.measures(Quantity::Velocity));
+        assert!(joint.accepts(CommandMode::Position));
     }
 
     fn command(bus: &mut FeetechBus, q: Option<[f32; 2]>) {
@@ -1113,13 +1113,16 @@ mod tests {
         let servos = Servos::with(&[1, 2]);
         servos.set(1, HOMING_OFFSET, 100 | 1 << 11);
         servos.set(1, PRESENT_POSITION, 2048 + 1024);
+        servos.set(1, PRESENT_SPEED, 512);
         let cal = JointRanges {
             direction: vec![-1, 1],
             ..ranges()
         };
         let mut bus = FeetechBus::new("bus", cal, &table(""), Box::new(servos.clone())).unwrap();
         bus.start().unwrap();
-        assert!((read(&mut bus)[0].position + TAU / 4.0).abs() < 1e-6);
+        let reading = read(&mut bus)[0];
+        assert!((reading.position + TAU / 4.0).abs() < 1e-6);
+        assert!((reading.velocity + TAU / 8.0).abs() < 1e-6);
     }
 
     #[test]

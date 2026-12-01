@@ -28,6 +28,9 @@
 //! q_min = [-3.14, -2.0, -1.5]       # one per joint; default ±π
 //! q_max = [3.14, 2.0, 1.5]
 //!
+//! [robotd.estimator]                # see `estimator`; shown: the default
+//! velocity_cutoff_hz = 20.0         # low-pass on velocities differentiated from positions
+//!
 //! [robotd.safety]                   # see `controller`; shown: the defaults
 //! max_speed_rad_s = 1.0             # commanded joint speed limit
 //! hold_check_s = 0.4                # after enable: joints must hold still (0: no check)
@@ -58,7 +61,23 @@ pub struct Config {
     pub rt: RtSection,
     pub plan: PlanSection,
     pub safety: SafetySection,
+    pub estimator: EstimatorSection,
     pub net: NetSection,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EstimatorSection {
+    /// Cutoff of the low-pass filter on velocities differentiated from positions.
+    pub velocity_cutoff_hz: f32,
+}
+
+impl Default for EstimatorSection {
+    fn default() -> Self {
+        Self {
+            velocity_cutoff_hz: 20.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -112,6 +131,7 @@ impl Default for Config {
             rt: RtSection::default(),
             plan: PlanSection::default(),
             safety: SafetySection::default(),
+            estimator: EstimatorSection::default(),
             net: NetSection::default(),
         }
     }
@@ -207,6 +227,10 @@ impl Config {
             if !(v >= 0.0 && v.is_finite()) {
                 return Err(format!("safety.{key} must be 0 or more seconds"));
             }
+        }
+        let cutoff = self.estimator.velocity_cutoff_hz;
+        if cutoff.is_nan() || cutoff <= 0.0 {
+            return Err("estimator.velocity_cutoff_hz must be positive".into());
         }
         Ok(())
     }
