@@ -47,3 +47,7 @@ cleared it.
   abort). Reproduce by writing a homing offset and testing hold before power-cycling.
 - Now: `so101-calibrate --write-servos` asks for a power cycle, and `so101-move` runs a 0.4 s hold check
   (goals streamed at the present position; refuse if any joint drifts over 3 deg) before every run.
+- Any driver that commands these servos needs the same guard. `elbows_rt`'s Feetech driver is read-only
+  (torque off) as of this entry; when it starts commanding, it should write goal = present before torque
+  on, run the hold check at enable (fault and torque off on drift), and latch a fault when a joint lags
+  its command by more than ~15 deg for ~0.3 s.
