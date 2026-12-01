@@ -38,7 +38,7 @@
 //! **Before this driver commands positions**, it needs these safeguards. STS3215s have been seen
 //! ignoring goals written with torque on and driving at full speed toward a stale internal target
 //! (shoulder_pan and wrist_flex swung ~60° after calibration wrote EEPROM while powered; only a
-//! power cycle cleared it; see `docs/learning-log.md`). `start` here writes EEPROM too.
+//! power cycle cleared it). `start` here writes EEPROM too.
 //! 1. Before torque on, write Goal_Position = present position on every servo.
 //! 2. Hold check at enable: with torque on, keep sending goal = present for ~0.4 s through the
 //!    normal write path. If any joint moves more than ~3°, torque off and fault, telling the user to

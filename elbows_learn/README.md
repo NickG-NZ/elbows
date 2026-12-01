@@ -1,16 +1,13 @@
 # elbows-learn
 
-Model training on top of [`elbows-sim`](../elbows_sim/README.md). PPO today; VLAs, world models and
-neural simulators later.
+Model training on top of [`elbows-sim`](../elbows_sim/README.md).
 
 ```bash
 uv run elbows-learn list                      # recipes
 uv run elbows-learn train reach_ppo           # ~1 min on a laptop CPU -> runs/reach_ppo-mujoco-s0/
-# once the Isaac backend exists: same recipe, other simulator
-# uv run elbows-learn train reach_ppo --backend isaac --num-envs 4096
 uv run elbows-learn eval runs/reach_ppo-mujoco-s0/policy.pt --video runs/reach.mp4
-uv run elbows-learn train so101_dance_ppo     # SO-101 dance, stock arm
-uv run elbows-learn train so101_dance_ppo --task-arg urdf=path/to/so101_6dof.urdf  # modified arm
+uv run elbows-learn train reach_ppo --backend mjx --num-envs 4096   # same recipe on MJX (uv sync --extra mjx)
+uv run elbows-learn train so101_dance_ppo --task-arg urdf=path/to/modified.urdf  # task arguments
 uv run --group dev pytest -q elbows_learn/tests
 ```
 
@@ -30,7 +27,7 @@ doppler run -- uv run modal run elbows_learn/src/elbows_learn/vla/pi05_libero.py
 |---|---|---|
 | **what** to do: task, reward, observations, success | `elbows_sim/tasks/` | `reach.py` |
 | **how** to learn it: method + task-specific settings | `elbows_learn/recipes/` | `reach_ppo.py` |
-| generic methods and models, task-agnostic | `elbows_learn/rl/`, `elbows_learn/vla/` (later `world_models/`) | `ppo.py` |
+| generic methods and models, task-agnostic | `elbows_learn/rl/`, `elbows_learn/vla/` | `ppo.py` |
 
 - A **recipe** names a task, a method and its settings (budget, network size, env count, task
   arguments). One task can have several, e.g. `reach_ppo` and `reach_ppo_smoke`.
@@ -44,4 +41,4 @@ To add a recipe, add a `Recipe` to a module in `recipes/` and register it in `re
 
 Core dependencies stay light (torch plus elbows-sim) so online RL can run inside Isaac Sim's Python.
 Put heavy dependencies for offline model training (transformers, lerobot, ...) in optional extras.
-LeRobot is already one: `uv sync --extra lerobot` (see [`hardware/`](../hardware/README.md)).
+LeRobot is already one: `uv sync --extra lerobot`.

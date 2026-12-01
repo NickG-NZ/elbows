@@ -1,7 +1,6 @@
 # Real-time control: policy to robot
 
-Design notes for running learned policies (VLAs such as π0.5, RL policies) on real hardware.
-Nothing here is implemented yet. The simulation pieces at the end are the next step.
+Design for running learned policies (VLAs such as π0.5, RL policies) on real hardware.
 The runtime that carries this (processes, shared memory, pub/sub, drivers) is in [`middleware.md`](middleware.md).
 
 ## Layers
@@ -128,7 +127,7 @@ need a time-triggered loop.
 
 ## Transport
 
-Zenoh is the planned transport between the policy and the robot. It has zero-copy shared memory on
+Zenoh is the transport between the policy and the robot. It has zero-copy shared memory on
 one host, uses the same API locally and remotely, and offers priority and drop-vs-block QoS.
 `rmw_zenoh` provides ROS 2 interop. Choose the link per stream:
 
@@ -140,15 +139,3 @@ one host, uses the same API locally and remotely, and offers priority and drop-v
 | Commands, plans, stops | Reliable (TCP/QUIC), high priority |
 | Over the internet | QUIC or TLS over TCP |
 
-## Next step: model this in simulation
-
-LIBERO-style evaluation hides latency, because the simulator pauses while the policy thinks. Three
-additions to `elbows_sim` would expose it before any hardware is involved:
-
-- `Plan`: the timed action chunk above.
-- `ChunkController`: samples the active plan at the current sim time, blends, applies limits, and
-  holds position when the plan expires. It sits between `Policy` and `Sim`.
-- `LatencyModel`: fixed or random delay between an observation and when its plan arrives, with the
-  simulator running in real time while the policy computes.
-
-Then measure π0.5 on LIBERO at 0, 50, 150 and 300 ms of delay, with and without blending.

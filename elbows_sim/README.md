@@ -1,8 +1,7 @@
 # elbows-sim
 
 Simulator-agnostic robot environments. Tasks, policies and evaluation are written once, and physics
-backends are swapped underneath. MuJoCo (CPU) and MJX (MuJoCo in JAX, CPU or GPU) run today. Isaac Lab and
-MJWarp are planned. Training code lives in [`elbows_learn/`](../elbows_learn/README.md), which depends on this package and
+backends are swapped underneath: MuJoCo (CPU) and MJX (MuJoCo in JAX, CPU or GPU). Training code lives in [`elbows_learn/`](../elbows_learn/README.md), which depends on this package and
 never the other way round.
 
 ```bash
@@ -21,15 +20,15 @@ res = env.step(policy.act(obs))  # res.obs, res.reward, res.terminated, res.trun
 ## Layers
 
 ```
- consumers (elbows_learn, eval)    see only VecEnv + Policy + (later) the dataset format
+ consumers (elbows_learn, eval)    see only VecEnv + Policy
             │  VecEnv: batched torch obs dicts, actions in [-1, 1], auto-reset, terminated vs truncated
  TaskEnv (core/env.py)             generic glue: episode counters, auto-reset, episode stats
             │
  Task (tasks/*.py)                 reward / obs / reset, written against the Sim interface only
             │  Sim: joint_pos/vel, frame_pos/rot, set_joint_state, set_marker_pos, set_action, step, render
- Sim backends (backends/*.py)      mujoco_cpu.py, mjx.py today; isaac.py, mjwarp.py later
+ Sim backends (backends/*.py)      mujoco_cpu.py, mjx.py
             │
- Scene assets (tasks/assets/)      MJCF today, USD later, with the same joint/site/camera names
+ Scene assets (tasks/assets/)      MJCF (or USD), with the same joint/site/camera names
 ```
 
 Rules that keep the swap cheap. `tests/test_layering.py` enforces the first two:
@@ -37,7 +36,7 @@ Rules that keep the swap cheap. `tests/test_layering.py` enforces the first two:
 - **Only `backends/` imports a simulator, and nothing here imports `elbows_learn`.**
 - **Core dependencies are only torch and numpy,** so `pip install -e elbows_sim` works inside Isaac Sim's Python.
 - **Everything is a batched torch tensor on `sim.device`.** The CPU backend returns CPU tensors, and
-  Isaac will return CUDA tensors.
+  GPU backends return CUDA tensors.
 - **Positions are env-local.** Backends that tile envs on a grid (Isaac) subtract env origins.
 - **Actions are normalised to [-1, 1].** Backends map them onto actuator ranges.
 - **Names are the contract between assets and tasks.** `SceneSpec` lists actuated joints, frames,
@@ -54,11 +53,11 @@ on an L4 runs at about 200k env-steps/s with 4,096 envs and 760k with 16,384, ve
 
 ## Robots from URDF
 
-A task can load its robot from a URDF instead of a hand-written MJCF (`SceneSpec.robot`). The SO-101
-uses this. Pass any URDF of a modified design, e.g. one with a forearm roll:
+A task can load its robot from a URDF instead of a hand-written MJCF (`SceneSpec.robot`), so a
+modified design is just another URDF:
 
 ```python
-env = elbows_sim.make("so101_pose", urdf="~/Documents/so101-6dof/urdf/so101_6dof.urdf")
+env = elbows_sim.make("so101_pose", urdf="path/to/modified.urdf")
 env.task.scene.actuated_joints  # read from the URDF in kinematic-tree order
 ```
 
@@ -67,29 +66,29 @@ env.task.scene.actuated_joints  # read from the URDF in kinematic-tree order
   Every actuated joint needs finite limits.
 - **Actuators are a TOML file in the robot's folder** (`robots/so101/actuators.toml`): a `[default]`
   for every joint, plus `[joints.<name>]` for any joint that differs. Each table's `type` picks a
-  kind from `core/actuators.py` (`position_servo`, `dc_motor`); a modified arm can pass its own
-  file: `so101_robot(urdf, actuators="~/so101-6dof/actuators.toml")`. Each backend translates every
+  kind from `core/actuators.py` (`position_servo`, `dc_motor`); a modified robot can pass its own
+  file, e.g. `so101_robot(urdf, actuators="path/to/actuators.toml")`. Each backend translates every
   kind (`backends/mujoco_actuators.py`), so the same file drives every simulator. New kinds
   (hydraulic, series-elastic, ...) are a dataclass plus a case per backend.
-- **SO-101 servo model (STS3215):** a position loop whose torque is clipped at the datasheet stall
-  torque, plus back-EMF damping (`stall_torque / no_load_speed`). Together they give the DC motor's
-  linear torque-speed curve, so joints can't exceed the datasheet no-load speed.
+- **Servo model (`position_servo`):** a position loop whose torque is clipped at the stall torque,
+  plus back-EMF damping (`stall_torque / no_load_speed`). Together they give a DC motor's linear
+  torque-speed curve, so a joint can't exceed the no-load speed. Any position-controlled servo with
+  a datasheet stall torque and no-load speed can use it.
 - **Two limits per joint.** The URDF limits are the *command* range: an action in [-1, 1] is a
   target position across it, so policies can't command past it. `hard_stops.toml` in the
-  robot's folder holds the *physical* end stops, where the joint actually stops in sim. The
-  SO-101's wrist roll stops (-163.4, +170.4 deg) come from a CAD sweep: `scripts/hard_stop_sweep.py --joint ...`
-  finds them for any URDF joint from its meshes.
+  robot's folder holds the *physical* end stops, where the joint actually stops in sim.
+  `scripts/hard_stop_sweep.py --joint ...` finds them for any URDF joint from its meshes.
 - **Contacts:** self-collision and floor contact are on. Adjacent links are excluded, since their
   meshes overlap at the joint. Collision uses each mesh's convex hull capped at 64 vertices
   (`HULL_VERTS`), which is slightly conservative: about 5% of self-contacts are near misses inside
-  a hull. `sim.robot_contacts()` returns per-env [self, scene] contact counts. `so101_dance` ends
-  an episode on any contact. On MJX, mesh self-collision makes the first compile slow (minutes).
+  a hull. `sim.robot_contacts()` returns per-env [self, scene] contact counts, e.g. to end an
+  episode on contact. On MJX, mesh self-collision makes the first compile slow (minutes).
 - **Meshes:** relative paths resolve from the URDF's folder, and `package://<pkg>/x.stl` resolves to
   `<urdf folder>/x.stl`. MuJoCo reads binary STL and OBJ.
 - **Names are the contract.** Policies depend on joint names and order, so keep the stock names
-  when modifying the arm and only add new ones.
+  when modifying a robot and only add new ones.
 - **Layout:** one folder per robot, `robots/<robot>/`: its builder, `actuators.toml`, `hard_stops.toml`
-  and the unmodified upstream URDF and meshes (`robots/so101/README.md`). Shared surroundings are in
+  and the unmodified upstream URDF and meshes (e.g. `robots/so101/`). Shared surroundings are in
   `scenes/`.
 
 ## Adding a task
@@ -108,7 +107,7 @@ keys (uint8 `[N, H, W, 3]`) for vision policies. `instruction` holds the languag
    backends, including an analytic forward-kinematics check, so a passing backend runs every task
    and trained policy unchanged.
 
-Isaac runs in its own Python on Linux with an RTX GPU (GCP G2/L4 or G4; not A100/H100).
+Isaac Lab runs in its own Python on Linux with an RTX GPU (not A100/H100).
 
 ## Policy interface
 

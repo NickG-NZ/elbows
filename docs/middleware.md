@@ -1,7 +1,7 @@
 # Robot middleware
 
-Design for our own real-time robot runtime, which will replace lerobot's control loop. It targets
-embedded Linux (PREEMPT_RT). The first slice is built in `elbows_rt/` (see Status). It builds on
+Design of `elbows_rt`, the real-time robot runtime. It targets embedded Linux (PREEMPT_RT) and runs
+on macOS for development, without RT scheduling. It builds on
 [`realtime-control.md`](realtime-control.md), which defines the plan format, validation and watchdog.
 This doc covers the processes, threads, shared memory, pub/sub and drivers that carry it.
 
@@ -17,8 +17,8 @@ language choice does not limit which models we can run.
 │                                                                                  │
 │  driver threads (one per blocking fd)          RT thread (SCHED_FIFO, own core)  │
 │  ┌──────────────┐                              every tick:                       │
-│  │ camera (later)│──publish──▶ [topics] ──────▶ 1. read inputs (latest / drain)  │
-│  │ IMU (later)   │──publish──▶ [topics] ──────▶ 2. state estimation              │
+│  │ camera        │──publish──▶ [topics] ──────▶ 1. read inputs (latest / drain)  │
+│  │ IMU           │──publish──▶ [topics] ──────▶ 2. state estimation              │
 │  └──────────────┘                              3. sample active plan at now      │
 │                                                4. low-level control + limits     │
 │  cyclic devices (exchanged inside the tick) ◀─▶ 5. bus I/O: servos read/write    │
@@ -36,7 +36,7 @@ language choice does not limit which models we can run.
   the RT thread holds position and then stops, as `realtime-control.md` describes.
 - **The policy process can be replaced.** It reads state and frames and writes plans. It may be
   Python (via bindings to the topic API), Rust with `ort`, or a bridge to a remote GPU.
-- Later, drivers we don't trust (vendor camera SDKs) can move to their own processes behind the same
+- Drivers we don't trust (vendor camera SDKs) can move to their own processes behind the same
   topic API, without changing the controller.
 
 ## The RT thread
@@ -52,7 +52,7 @@ trait Trigger {
 
 - **`ClockTrigger` is the default.** It uses `clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME)` on an
   absolute deadline (`t_next += period`), so error never accumulates. It never uses wall-clock time.
-- **`DeviceTrigger` comes later.** It blocks on an fd such as an INS data-ready GPIO line
+- **`DeviceTrigger` is the alternative.** It blocks on an fd such as an INS data-ready GPIO line
   (`gpio-cdev` line events) or a sensor's sample stream, with a timeout of about 1.5 periods. A
   missed trigger is counted, and the cycle falls back to the clock, so a dead sensor can't freeze
   the controller.
@@ -62,7 +62,7 @@ trait Trigger {
 
 1. **Read inputs** from in-process topics. It takes the latest value for most data and drains every
    queued sample for sensors such as the IMU, because the estimator needs all of them.
-2. **State estimation.** This starts as joint positions/velocities from the servos. IMU fusion comes later.
+2. **State estimation.** Joint positions/velocities from the devices, fused with IMUs where there are any.
 3. **Sample the plan** at the tick time (`t0 + k·dt` interpolation, blending, expiry).
 4. **Low-level control**, then limits, then the safety check (watchdog, joint/velocity limits).
 5. **Cyclic bus I/O:** write commands and read servo state.
@@ -120,8 +120,7 @@ supervisor ── in-process command queue ──▶ RT thread (decides, applies
 - **Operator CLI:** `robotctl --robot NAME status|enable|hold|stop`, over Zenoh like any other
   client. Without Zenoh, `SIGTERM` (or `systemctl stop`) still stops robotd cleanly; real safety
   is the RT watchdog and the hardware e-stop, not any command path.
-- **RT stall:** if the RT heartbeat stops, the supervisor logs it and refuses commands. Not yet:
-  feeding the systemd watchdog only while the heartbeat advances.
+- **RT stall:** if the RT heartbeat stops, the supervisor logs it and refuses commands.
 
 **The supervisor requests and the RT thread decides.** Safety never depends on the supervisor. If it
 hangs or dies, the RT thread still enforces limits and holds, then stops when plans go stale. The
@@ -216,8 +215,7 @@ second, not both.
 - **iceoryx2 cleans up dead nodes** when another node is created or a topic is opened. Tested: after
   a policy is SIGKILLed, a new one can take the single plan-publisher slot. A second `robotd` for the
   same robot is refused (the state topic already has its publisher). Zenoh liveliness gives prompt
-  disconnect events for clients connected through it. Not yet tested: `robotd` restarting under a
-  running policy.
+  disconnect events for clients connected through it.
 - **The RT thread creates its ports and locks memory before the loop starts.** Nothing is created or
   connected inside the loop.
 
@@ -291,14 +289,7 @@ elbows/<robot>/node/<name>/<id>    liveliness token of each node on the network
 ```
 
 A remote policy's plan times are on the robot's clock: it estimates "now" as the last state's stamp
-plus the time since it arrived. **Not yet:** access control (TLS, ACLs) for endpoints exposed beyond
-localhost; Python clients.
-
-### First prototype
-
-Before this decision, `rt-ipc` was a hand-written latest-value triple buffer and SPSC ring in shared
-memory, one writer and one reader each. It was replaced before being committed, because it had no
-fan-out, discovery or dead-process cleanup.
+plus the time since it arrived.
 
 ## Drivers
 
@@ -327,45 +318,25 @@ trait StreamDevice: Send {
   BLDC drive might take impedance; a read-only device takes nothing; a force-torque sensor has no
   joints, only a `Sensor`. robotd sizes the read and command buffers from these declarations up
   front, requires position to be measured for every joint, and enables only if every joint accepts
-  the mode its controller runs (position, for now). It commands only between `enable` and `stop`.
+  the mode its controller runs (position). It commands only between `enable` and `stop`.
   Messages (`JointState`, `Plan`) still carry positions only; velocity, effort and other command
   modes reach them when the first such actuator does.
-- **Transports are separate from protocols.** Use a `Transport` trait (USB serial now, SocketCAN,
-  RS-485 or EtherCAT later) beneath a protocol driver (Feetech now). Swapping the bus adapter then
+- **Transports are separate from protocols.** Use a `Transport` trait (USB serial, SocketCAN,
+  RS-485, EtherCAT) beneath a protocol driver (e.g. Feetech). Swapping the bus adapter then
   doesn't mean rewriting the servo driver.
-- **Feetech servos (first driver)** are a `CyclicDevice`. Each tick does one sync-read of every
-  position (read-only so far: it measures position and accepts no command); writing will add one
-  sync-write of all goal positions. See First hardware below.
-- **Cameras and IMUs (later)** are `StreamDevice`s. Each gets one thread per blocking fd at a
+- **Serial servo buses** (`feetech`) are `CyclicDevice`s. Each tick does one sync-read of every
+  position, and commanding adds one sync-write of all goal positions.
+- **Cameras (`uvc`) and IMUs** are `StreamDevice`s. Each gets one thread per blocking fd at a
   priority set in config. They stamp each sample with `CLOCK_MONOTONIC` at capture (or with the
   device's hardware timestamp, mapped to it) and publish. An INS can also provide the
   `DeviceTrigger`.
 - **Configuration** comes from the robot's `hardware/setups/<setup>/setup.toml` (one table per device),
   shared by `robotd`, `robotctl` and calibration tools. `rt-devices` finds a device's port from its
   USB serial number (`robotctl devices list/port`).
-- **A sim device** (later) implements `CyclicDevice` by stepping MuJoCo. The same loop, timing and
+- **A sim device** can implement `CyclicDevice` by stepping MuJoCo. The same loop, timing and
   policy interface can then run against `elbows_sim` before touching hardware.
 
-## First hardware: SO-101 on the Waveshare bus adapter
-
-The SO-101 uses Feetech STS3215 servos on a Waveshare Bus Servo Adapter (A). These specs come from
-memory and must be checked on the hardware.
-
-- **The adapter is a plain bridge with no MCU.** It has a WCH CH343 USB-serial chip (USB-C, the
-  `cdc_acm` driver, `/dev/ttyACM*`) and a half-duplex TTL line driver, at up to 1 Mbaud. All
-  control runs in `robotd`.
-- **Timing:** on the wire, a 6-servo sync-write plus a sync-read takes well under 1 ms at 1 Mbaud.
-  USB full-speed transfers dominate, at roughly 1 ms or more each way, which puts a realistic
-  ceiling around 200–300 Hz. lerobot runs at 30 Hz. Measure the round trip on the target board
-  before fixing the rate.
-- **Bring-up sets the STS return delay to 0.** The default is about 500 µs per reply.
-- **No safety below `robotd`.** As far as we know, neither the adapter nor the STS3215 has a
-  communication timeout, so if `robotd` dies the servos hold their last goal with torque on. **The
-  e-stop must cut servo power** (a switch or relay on the adapter's DC input). Longer term, put our
-  own MCU board between the PC and the bus. It can run a comms watchdog and a deterministic inner
-  loop, and talk to the host over CAN or Ethernet.
-
-## Proposed layout
+## Layout
 
 ```
 elbows_rt/                 Cargo workspace
@@ -377,48 +348,6 @@ elbows_rt/                 Cargo workspace
     rt-devices/            setup files, discovery, calibration; device traits; drivers per device
     robotd/                the main binary: config → devices → RT loop → supervisor
     robotctl/              operator CLI
-    rt-py/                 (planned) Python bindings over rt-node
+    robotview/             viewer node (Rerun)
 ```
 
-## Status
-
-Built in `elbows_rt/` and tested on macOS (no RT scheduling there), not yet on the robot:
-
-- `rt-ipc`: typed topics over iceoryx2 (fan-out, history, drop-oldest, single publisher; tested).
-- `rt-core`: messages and topic declarations, `ClockTrigger`, RT thread setup, cycle stats, plan
-  validation and sampling.
-- `rt-net`: generic Zenoh pub/sub, service server (one owner per service) and client, node
-  presence, codecs (raw with layout versions, JSON).
-- `rt-node`: `Node` over both, local and remote (tested both ways). Big messages (camera frames)
-  are written and read in place in shared memory (`publish_with`, `latest_with`).
-- `rt-devices`: setup files, serial-port discovery, calibration files (`<device>_calib.toml`), the
-  device traits, and drivers chosen by each table's `driver`: `feetech` (cyclic; configures the
-  servos and reads calibrated angles, read-only so far) and `uvc` (stream; webcams publishing RGB
-  frames on `camera/<device>`, local only).
-- `robotd`: supervisor (services incl. `describe`, node presence, bridge, stall detection,
-  signals) plus the RT loop with modes, following plans; `[robotd] devices` runs motor buses in the
-  loop and cameras on threads of their own. Read-only devices make it observe only (`enable`
-  refused). `plan_demo` (an `rt-node` example) stands in for a policy, locally or remotely
-  (`--remote`). `robotctl` sends commands; `robotview` shows the robot, joints and cameras in Rerun.
-- Not tested on hardware yet: the Feetech driver and the webcam driver (unit-tested against a
-  simulated servo bus; camera listing checked on macOS).
-- Tested end to end: starts disabled and refuses plans; `enable` → Hold, then Running on plans;
-  `hold`/`stop`; a remote policy over Zenoh drives it through the bridge and shows as a node; a
-  local policy is refused while the remote one holds `plan`; killing the remote policy → Hold, the
-  node disappears, `plan` is released; an unreachable robot gives a clear error.
-- End to end at 500 Hz on a laptop: plans followed with none rejected; Hold when the policy is
-  killed; a replacement policy takes over; a second `robotd` is refused. Wake-up latency p99
-  < 0.5 ms, max ~2 ms, without RT scheduling.
-
-Next: the Feetech driver, Python clients (topics and Zenoh commands), plan blending, recording, the
-systemd watchdog, and the device trigger.
-
-## Open questions
-
-- **Servo-side timeout.** Confirm whether the STS3215 firmware has any communication timeout.
-- **Own MCU board** between the PC and the servo bus: when, and which host link (CAN, Ethernet,
-  USB).
-- **First target board** (Jetson Orin vs a Pi-class board), which sets the kernel and toolchain
-  setup.
-- **Control mode** for Feetech: position-only to start, or current/torque where the servo supports it.
-- **Bring-up order:** whether we build the RT loop against the sim device before the Feetech driver.

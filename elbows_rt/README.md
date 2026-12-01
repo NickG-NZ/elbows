@@ -7,7 +7,7 @@ Real-time robot runtime in Rust. Design: [`docs/middleware.md`](../docs/middlewa
 | `rt-core` | Messages and topic declarations, monotonic time, `ClockTrigger`, RT thread setup, cycle stats |
 | `rt-node` | `Node`: the API every process uses for topics and services, on the robot (`Link::Local`) or off it (`Link::Remote`) |
 | `rt-ipc` | Backend: topics over iceoryx2 (zero-copy shared-memory pub/sub) |
-| `rt-devices` | Setup files, discovery, calibration files, device traits, drivers: `feetech` (servo bus, read-only so far), `uvc` (webcams) |
+| `rt-devices` | Setup files, discovery, calibration files, device traits, drivers: `feetech` (serial servo bus), `uvc` (webcams) |
 | `robotd` | The robot process: supervisor, RT loop, device threads |
 | `rt-net` | Backend: Zenoh services, node presence, topics that leave the host |
 | `robotctl` | Operator CLI: `status`/`enable`/`hold`/`stop` over Zenoh; `devices list`/`port`/`cameras` |
@@ -31,10 +31,9 @@ names its joints (up to 64), and every message carries that many; the example se
 Stop `plan_demo` (an example of `rt-node`, in `crates/rt-node/examples/`) and `robotd` holds the
 last target. With no devices, `robotd` treats measured = commanded.
 
-**Hardware.** `[robotd] devices = [...]` in the setup names the device tables robotd runs. The
-Feetech driver is read-only so far: it configures the servos (position mode, gains from the setup
-table), turns torque off and reads calibrated joint angles, and robotd refuses `enable`. So move the
-arm by hand and watch it:
+**Hardware.** `[robotd] devices = [...]` in the setup names the device tables robotd runs. A device
+that can't be commanded (the `feetech` driver is read-only: torque off, calibrated joint angles)
+makes robotd observe only and refuse `enable`. Move the robot by hand and watch it:
 
 ```bash
 ./target/release/robotd --robot so101 --setup ../hardware/setups/so101 --rate-hz 100

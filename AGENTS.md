@@ -20,16 +20,18 @@ This file is the shared agent guide; `CLAUDE.md` is a symlink to it, so edit `AG
 - `infra/cloud/`: cloud environment setup script, SessionStart hook, network allowlist.
 - `infra/secrets/`: one-time Doppler/Modal bootstrap (humans only).
 - `docs/agent-infra.md`: setup guide for agent infrastructure (cloud sessions, secrets, compute).
-- `docs/learning-log.md`: lessons learned the hard way (hardware, sim, training). Read it before related
-  work; add an entry when you learn one.
+- `notes/` (local, not committed): working notes: status, plans, surveys, lessons learned. Notes about
+  one rig go in `hardware/setups/<setup>/notes.md`. Read the relevant ones before related work; add a
+  lesson when you learn one the hard way.
 
 ## Conventions
 - Python ≥ 3.11 with uv. `uv sync`, then `uv run …`. No bare `pip install`.
 - Lint/format: `uv run --group dev ruff check . && uv run --group dev ruff format .`
 - Tests: `uv run --group dev pytest -q`
 - Use modern typing (`list[str]`, `X | None`) and keep modules small.
-- Never add to or change any README without asking the user first. Put design notes in `docs/`
-  and usage in module docs instead.
+- Never add to or change any README without asking the user first. Put usage in module docs instead.
+- Committed docs (`docs/`, READMEs) describe what exists, generically: no roadmaps, status, personal
+  notes or specific devices. Those go in `notes/` or the rig's setup directory.
 - Rust (in `elbows_rt/`): `cargo fmt && cargo clippy --all-targets && cargo test`. Every `unsafe`
   block gets a `// SAFETY:` comment.
 
