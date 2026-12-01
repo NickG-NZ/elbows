@@ -20,6 +20,8 @@ This file is the shared agent guide; `CLAUDE.md` is a symlink to it, so edit `AG
 - `infra/cloud/`: cloud environment setup script, SessionStart hook, network allowlist.
 - `infra/secrets/`: one-time Doppler/Modal bootstrap (humans only).
 - `docs/agent-infra.md`: setup guide for agent infrastructure (cloud sessions, secrets, compute).
+- `docs/learning-log.md`: lessons learned the hard way (hardware, sim, training). Read it before related
+  work; add an entry when you learn one.
 
 ## Conventions
 - Python ≥ 3.11 with uv. `uv sync`, then `uv run …`. No bare `pip install`.
