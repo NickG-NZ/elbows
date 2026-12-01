@@ -2,8 +2,8 @@
 (`robotd.py`, needs `uv sync --extra robot`).
 
     uv run elbows-learn deploy-sim runs/so101_pose_ppo-mujoco-s0                      # check in sim first
-    uv run elbows-deploy runs/so101_pose_ppo-mujoco-s0 --goal 0 -30 30 60 0 10 --dry-run
-    uv run elbows-deploy runs/so101_pose_ppo-mujoco-s0 --goal 0 -30 30 60 0 10 --enable --duration 10
+    uv run elbows-deploy runs/so101_pose_ppo-mujoco-s0 --goal 0 -45 20 40 0 10 --dry-run
+    uv run elbows-deploy runs/so101_pose_ppo-mujoco-s0 --goal 0 -45 20 40 0 10 --enable --duration 10
 
 Each deployable task has a `TaskController` (the interface, in `controller.py`), registered in `CONTROLLERS`.
 """

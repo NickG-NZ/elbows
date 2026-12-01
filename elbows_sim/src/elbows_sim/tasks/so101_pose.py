@@ -1,6 +1,13 @@
 """SO-101 pose: drive every joint to a random target pose. The building block for pose-sequence
 tasks such as dancing.
 
+Target poses keep the gripper in front of and above the arm, away from the table: the direction from the
+shoulder (the shoulder_lift axis) to the gripper point must lie within `goal_cone_half_angle_deg` of an axis
+pointing forward (+x, the arm's direction at shoulder_pan = 0) tilted `goal_cone_elevation_deg` up. Targets are
+drawn within `range_fraction` of each joint's range and redrawn until they are in the cone. This approximates a
+safe workspace; it doesn't check clearance from the table along the way. Start poses are drawn from the whole
+`range_fraction` range.
+
 Works with the stock arm or any modified URDF: `make("so101_pose", urdf="~/so101_6dof.urdf")`.
 Actions and observations size themselves to the URDF's actuated joints (tree order).
 """
@@ -18,6 +25,13 @@ from ..formats.urdf import urdf_joints
 from ..robots.so101 import so101_robot
 from ..scenes import ARM_TABLETOP
 
+# The point that must be inside the goal cone. The apex is the link shoulder_lift moves (its name differs
+# between URDFs).
+GRIPPER_FRAME = "gripper_frame_link"
+SHOULDER_JOINT = "shoulder_lift"
+# Redraws per target before giving up (about 1 in 10 draws lands in the default cone).
+MAX_GOAL_DRAWS = 200
+
 
 class So101Pose(Task):
     instruction = "move the arm to the target pose"
@@ -33,9 +47,12 @@ class So101Pose(Task):
         success_threshold: float = 0.05,
         self_collision: bool = True,
         velocity_penalty: float = 0.001,
+        goal_cone_elevation_deg: float = 45.0,
+        goal_cone_half_angle_deg: float = 30.0,
     ):
         robot = so101_robot(urdf, actuators, self_collision=self_collision)
         joints = urdf_joints(robot.urdf)
+        self.shoulder_frame = next(joint.child for joint in joints if joint.name == SHOULDER_JOINT)
         self.scene = SceneSpec(
             name=f"so101:{robot.urdf.stem}",
             assets={"mjcf": ARM_TABLETOP},
@@ -43,6 +60,7 @@ class So101Pose(Task):
             cameras=("front", "top"),
             physics_dt=0.005,
             decimation=4,  # 50 Hz control
+            frames=(self.shoulder_frame, GRIPPER_FRAME),
             robot=robot,
         )
         lo = torch.tensor([j.lower for j in joints])
@@ -52,6 +70,9 @@ class So101Pose(Task):
         self.range_fraction = range_fraction
         self.success_threshold = success_threshold
         self.velocity_penalty = velocity_penalty
+        elevation = torch.deg2rad(torch.tensor(goal_cone_elevation_deg))
+        self.goal_cone_axis = torch.stack([torch.cos(elevation), torch.tensor(0.0), torch.sin(elevation)])
+        self.goal_cone_cos = torch.cos(torch.deg2rad(torch.tensor(goal_cone_half_angle_deg)))
 
     @property
     def num_joints(self) -> int:
@@ -70,12 +91,31 @@ class So101Pose(Task):
         u = torch.rand(n, self.num_joints, generator=rng) * 2 - 1
         return (self._mid.cpu() + self.range_fraction * self._half.cpu() * u).to(self.device)
 
+    def in_goal_cone(self, sim: Sim, env_ids: torch.Tensor, poses: torch.Tensor) -> torch.Tensor:
+        """Whether each pose [n, joints] puts the gripper inside the goal cone [n]. Moves envs `env_ids` of
+        `sim` to the poses to measure them."""
+        sim.set_joint_state(env_ids, poses, torch.zeros_like(poses))
+        reach = sim.frame_pos(GRIPPER_FRAME)[env_ids] - sim.frame_pos(self.shoulder_frame)[env_ids]
+        direction = reach / reach.norm(dim=-1, keepdim=True)
+        return direction @ self.goal_cone_axis.to(direction.device) >= self.goal_cone_cos
+
+    def sample_goals(self, sim: Sim, env_ids: torch.Tensor, rng: torch.Generator) -> torch.Tensor:
+        """A target pose per env in `env_ids` [n, joints], inside the goal cone. Moves those envs of `sim`."""
+        goals = self.sample_pose(len(env_ids), rng)
+        pending = ~self.in_goal_cone(sim, env_ids, goals)
+        for _ in range(MAX_GOAL_DRAWS):
+            if not pending.any():
+                return goals
+            redraws = self.sample_pose(int(pending.sum()), rng)
+            goals[pending] = redraws
+            pending[pending.clone()] = ~self.in_goal_cone(sim, env_ids[pending], redraws)
+        raise RuntimeError(f"no pose inside the goal cone after {MAX_GOAL_DRAWS} draws; widen the cone")
+
     def reset(self, sim: Sim, env_ids: torch.Tensor, rng: torch.Generator) -> None:
-        n = len(env_ids)
         sim.reset(env_ids)
-        q = self.sample_pose(n, rng)
-        sim.set_joint_state(env_ids, q, torch.zeros_like(q))
-        self.target[env_ids] = self.sample_pose(n, rng)
+        self.target[env_ids] = self.sample_goals(sim, env_ids, rng)
+        start = self.sample_pose(len(env_ids), rng)
+        sim.set_joint_state(env_ids, start, torch.zeros_like(start))
 
     def _normalise(self, q: torch.Tensor) -> torch.Tensor:
         return (q - self._mid) / self._half

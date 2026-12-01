@@ -42,12 +42,14 @@ def test_observation_matches_the_sims(tmp_path):
 
 def test_goals_are_checked(tmp_path):
     controller = load_controller(save_checkpoint(tmp_path))
-    controller.set_goal([0, -30, 30, 60, 0, 10], seed=0)
-    np.testing.assert_allclose(np.degrees(controller.goal()), [0, -30, 30, 60, 0, 10], atol=1e-4)
+    controller.set_goal([0, -45, 20, 40, 0, 10], seed=0)
+    np.testing.assert_allclose(np.degrees(controller.goal()), [0, -45, 20, 40, 0, 10], atol=1e-4)
     with pytest.raises(ValueError, match="needs 6 angles"):
         controller.set_goal([0, 0, 0], seed=0)
     with pytest.raises(ValueError, match="outside"):
         controller.set_goal([400, 0, 0, 0, 0, 0], seed=0)
+    with pytest.raises(ValueError, match="goal cone"):
+        controller.set_goal([0, -30, 30, 60, 0, 10], seed=0)  # gripper too low
     controller.set_goal(None, seed=1)
     assert np.all(controller.goal() >= controller.lower)
 

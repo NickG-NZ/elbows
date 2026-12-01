@@ -1,8 +1,8 @@
 """Run a trained policy on a robot through robotd: robot state in, plans out. Needs the robotd bindings
 (`uv sync --extra robot`) and robotd enabled (`robotctl --robot so101 enable`, or `--enable`).
 
-    uv run elbows-deploy runs/so101_pose_ppo-mujoco-s0 --goal 0 -30 30 60 0 10 --dry-run
-    uv run elbows-deploy runs/so101_pose_ppo-mujoco-s0 --goal 0 -30 30 60 0 10 --duration 10
+    uv run elbows-deploy runs/so101_pose_ppo-mujoco-s0 --goal 0 -45 20 40 0 10 --dry-run
+    uv run elbows-deploy runs/so101_pose_ppo-mujoco-s0 --goal 0 -45 20 40 0 10 --duration 10
     uv run elbows-deploy runs/so101_pose_ppo-mujoco-s0 --random --remote tcp/10.0.0.5:7447
 
 The goal is the task's (see its controller's `goal_help`); `--random` picks one as training did. Ctrl-C (or

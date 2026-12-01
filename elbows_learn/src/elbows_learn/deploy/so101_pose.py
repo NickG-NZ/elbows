@@ -12,7 +12,10 @@ from .controller import JointObservation, TaskController
 
 
 class So101PoseController(TaskController):
-    goal_help = "--goal is the target pose: one angle per joint, in degrees, in the task's joint order"
+    goal_help = (
+        "--goal is the target pose: one angle per joint, in degrees, in the task's joint order, with the gripper in "
+        "the task's goal cone (forward and up)"
+    )
 
     def __init__(self, policy: Policy, env: TaskEnv):
         super().__init__(policy, env)
@@ -26,17 +29,23 @@ class So101PoseController(TaskController):
         return self.task.observe_joints(positions, velocities)
 
     def set_goal(self, goal: list[float] | None, seed: int) -> None:
+        """A goal pose in degrees, or None for one drawn as in training. Either way it must put the gripper in the
+        task's goal cone (forward and up, clear of the table)."""
+        env_ids = torch.tensor([0])
         if goal is None:
-            pose = self.task.sample_pose(1, torch.Generator().manual_seed(seed))[0].numpy()
-        else:
-            pose = np.radians(np.asarray(goal, dtype=np.float32))
+            self.task.target[:] = self.task.sample_goals(self.env.sim, env_ids, torch.Generator().manual_seed(seed))
+            return
+        pose = np.radians(np.asarray(goal, dtype=np.float32))
         if pose.shape != (len(self.joints),):
             raise ValueError(f"the goal needs {len(self.joints)} angles ({self.joints}), got {len(pose)}")
         if np.any(pose < self.lower) or np.any(pose > self.upper):
             lower = np.degrees(self.lower).round(1)
             upper = np.degrees(self.upper).round(1)
             raise ValueError(f"goal outside the joints' ranges: lower {lower}, upper {upper} (deg)")
-        self.task.target[:] = torch.as_tensor(pose)
+        pose_tensor = torch.as_tensor(pose)[None]
+        if not self.task.in_goal_cone(self.env.sim, env_ids, pose_tensor)[0]:
+            raise ValueError("goal puts the gripper outside the goal cone (forward, 45 deg up, 30 deg either side)")
+        self.task.target[:] = pose_tensor
 
     def goal(self) -> np.ndarray:
         return self.task.target[0].numpy()
