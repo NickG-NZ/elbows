@@ -8,8 +8,8 @@ requires-python = ">=3.11"
 dependencies = ["elbows-sim", "torch>=2.4"]
 
 [project.optional-dependencies]
-modal = ["modal>=1.0"]
-robot = ["elbows-rt"]  # `elbows-learn deploy` on a robot through robotd  # cloud GPU runs (e.g. vla/pi05_libero.py)
+modal = ["modal>=1.0"]  # cloud GPU runs (e.g. vla/pi05_libero.py)
+robot = ["elbows-rt"]  # `elbows-learn deploy` on a robot through robotd
 # SO-101 drivers, calibration, teleop, datasets and policies. LeRobot needs Python >= 3.12.
 lerobot = ["lerobot[feetech]==0.7.0; python_version >= '3.12'"]
 
