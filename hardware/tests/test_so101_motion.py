@@ -106,3 +106,20 @@ def test_run_aborts_and_holds_when_a_joint_cannot_follow():
     assert report["status"].startswith("aborted") and " b " in report["status"]
     last_goal_b = [v for kind, mot, addr, v in servos.log if kind == "sync" and mot == 2][-1]
     assert last_goal_b == servos.present(2)  # holds where it stopped
+
+
+def test_hold_check_passes_healthy_servos_and_catches_a_stale_target():
+    from hardware.so101.motion import HOLD_CHECK_DEG, hold_check
+
+    servos = FakeServos({1: 2048, 2: 2148})
+    servos.follow = True
+    clock = _Clock()
+    drift = hold_check(_arm(servos), 45.0, 600, clock=clock, sleep=clock.sleep)
+    assert drift == {"a": 0.0, "b": 0.0}
+    assert servos.reg(1, 40, 1) == 0 and servos.reg(2, 40, 1) == 0  # torque off after
+
+    servos.stale = {1: 1296}  # what shoulder_pan chased on the real arm
+    clock = _Clock()
+    drift = hold_check(_arm(servos), 45.0, 600, clock=clock, sleep=clock.sleep)
+    assert drift["a"] > HOLD_CHECK_DEG and drift["b"] == 0.0
+    assert servos.reg(1, 40, 1) == 0  # torque off even though it failed

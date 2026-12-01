@@ -78,6 +78,10 @@ SO101_MOTORS = {
     "gripper": 6,
 }
 MIN_EXPECTED_RANGE_DEG = 20.0
+POWER_CYCLE = (
+    "Power-cycle the servos now (unplug their 12 V supply for a few seconds) before driving them: after "
+    "--write-servos they can keep chasing stale internal targets, ignoring new goals, until restarted."
+)
 MIN_DIRECTION_MOVE_DEG = 10.0
 # Positive direction of each SO-101 joint (so101_new_calib.urdf), described from its zero pose: upper arm
 # vertical, forearm pointing forward.
@@ -447,6 +451,8 @@ def main(argv: list[str] | None = None) -> None:
         print("warning:", warning)
     if input(f"Save to {path}? [Y/n] ").strip().lower() not in ("", "y", "yes"):
         print("Not saved." + (" Servo EEPROM was already written." if args.write_servos else ""))
+        if args.write_servos:
+            print(POWER_CYCLE)
         return
     method = "hand sweep" + (", servo homing and limits written" if args.write_servos else "")
     method += f"; sim_center from {_short(args.sim_stops)}" if stops else ""
@@ -456,6 +462,8 @@ def main(argv: list[str] | None = None) -> None:
         path
     )
     print(f"Saved {path}")
+    if args.write_servos:
+        print(POWER_CYCLE)
 
 
 def _short(path: Path) -> str:

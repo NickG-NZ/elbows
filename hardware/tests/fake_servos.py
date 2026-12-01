@@ -16,6 +16,10 @@ class FakeServos:
         self.out = b""
         self.follow = False
         self.stuck: set[int] = set()
+        # A stale internal target, as real STS3215s had after calibrating: a goal written with torque on moves
+        # the servo `stale_step` ticks towards it instead of to the goal.
+        self.stale: dict[int, int] = {}
+        self.stale_step = 10
         self.log: list[tuple[str, int, int, int]] = []  # (instr, motor, address, value) of every write
 
     def reg(self, motor: int, address: int, size: int = 2) -> int:
@@ -25,7 +29,10 @@ class FakeServos:
         for k, b in enumerate(data):
             self.mem[motor][address + k] = b
         self.log.append((kind, motor, address, int.from_bytes(data, "little")))
-        if self.follow and address == 42 and self.reg(motor, 40, 1) and motor not in self.stuck:
+        if address == 42 and self.reg(motor, 40, 1) and motor in self.stale:
+            d = self.stale[motor] - self.actual[motor]
+            self.actual[motor] += max(-self.stale_step, min(self.stale_step, d))
+        elif self.follow and address == 42 and self.reg(motor, 40, 1) and motor not in self.stuck:
             offset = feetech.from_sign_magnitude(self.reg(motor, 31), 11)
             self.actual[motor] = (int.from_bytes(data, "little") + offset) % feetech.TICKS_PER_REV
 

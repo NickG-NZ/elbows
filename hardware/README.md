@@ -108,6 +108,11 @@ uv run so101-move --setup hardware/setups/so101 --preview   # sim video in hardw
 uv run so101-move --setup hardware/setups/so101             # on the arm (asks first)
 ```
 
+Before moving, a hold check streams each servo's own position to it for 0.4 s. A servo that drifts is
+chasing a stale internal target and ignoring new goals, which happened right after calibrating with
+`--write-servos` (the first run swung shoulder_pan and wrist_flex about 60 deg). Power-cycling the servos
+(unplug their 12 V supply) clears it, so `so101-calibrate --write-servos` ends by asking for one.
+
 Each joint is kept under `--max-speed` (30 deg/s), and targets 5 deg or more inside the calibrated
 ranges. On the arm, the servos' torque (60 %) and speed are capped. A joint more than 15 deg behind its
 target for 0.3 s (a collision, or not enough torque) stops the run and holds, as does Ctrl-C. At the end

@@ -9,7 +9,9 @@ trajectory: a slow approach from wherever the arm is to the first waypoint, the 
 the starting pose, each segment with a smooth (cosine) start and stop and stretched to stay under
 --max-speed. Targets outside the calibrated ranges (less --margin) are refused before anything moves.
 
-On the arm, safeguards: every goal is set to the servo's current position before torque goes on; each
+On the arm, safeguards: first a hold check (every servo holds its position with goals streaming for 0.4 s;
+a servo that drifts is chasing a stale internal target, as after a calibration, and needs a power cycle);
+every goal is set to the servo's current position before torque goes on; each
 servo's speed (Goal_Speed) and torque (Torque_Limit) are capped; if a joint lags its target by more than
 --abort-error for 0.3 s (a collision, or too little torque), or on Ctrl-C, the arm holds where it is. At the
 end it holds until you release torque, so support it then.
@@ -36,6 +38,7 @@ from .calibrate import KIND, VERSION, Arm, find_port, wrap
 MOTIONS = Path(__file__).parent / "motions"
 CONTROL_HZ = 50
 ABORT_AFTER_S = 0.3
+HOLD_CHECK_S, HOLD_CHECK_DEG = 0.4, 3.0
 
 
 @dataclass
@@ -203,6 +206,43 @@ def preview(traj: Trajectory, out: Path) -> dict:
 # --- run on the arm ---------------------------------------------------------------------------------
 
 
+def _arm_servos(arm: Arm, speed_cap_deg: float, torque_limit: int) -> np.ndarray:
+    """Goal = present, speed and torque caps, torque on. Returns the present positions."""
+    bus, present = arm.bus, np.array(arm.positions())
+    speed = round(speed_cap_deg * TICKS_PER_REV / 360)
+    for i, p in zip(arm.ids, present, strict=True):
+        bus.write(i, feetech.GOAL_POSITION, int(p) % TICKS_PER_REV)  # before torque: no jump
+        bus.write(i, feetech.GOAL_SPEED, speed)
+        bus.write(i, feetech.ACCELERATION, 0)
+        bus.write(i, feetech.TORQUE_LIMIT, torque_limit)
+    for i in arm.ids:
+        bus.write(i, feetech.TORQUE_ENABLE, 1)
+    return present
+
+
+def hold_check(
+    arm: Arm,
+    speed_cap_deg: float,
+    torque_limit: int,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, float]:
+    """Hold every servo at its present position for HOLD_CHECK_S, re-sending the goals as a run does, then
+    turn torque off. Returns how far (deg) each joint drifted; it stops early once any drifts too far."""
+    start = _arm_servos(arm, speed_cap_deg, torque_limit)
+    goals = {i: int(p) % TICKS_PER_REV for i, p in zip(arm.ids, start, strict=True)}
+    drift = np.zeros(len(arm.ids))
+    t0 = clock()
+    try:
+        while clock() - t0 < HOLD_CHECK_S and drift.max() <= HOLD_CHECK_DEG:
+            arm.bus.sync_write(feetech.GOAL_POSITION, goals)
+            drift = np.maximum(drift, np.abs(np.array(arm.positions()) - start) * 360 / TICKS_PER_REV)
+            sleep(1 / CONTROL_HZ)
+    finally:
+        release(arm)
+    return dict(zip(arm.names, drift.round(1).tolist(), strict=True))
+
+
 def run(
     arm: Arm,
     mapping: Mapping,
@@ -216,15 +256,7 @@ def run(
     """Stream the trajectory to the servos at CONTROL_HZ. Leaves torque on, holding the last goal (or, after
     an abort, where the arm stopped); the caller releases it."""
     bus, ids = arm.bus, mapping.ids
-    present = np.array(arm.positions())
-    speed = round(speed_cap_deg * TICKS_PER_REV / 360)
-    for i, p in zip(ids, present, strict=True):
-        bus.write(i, feetech.GOAL_POSITION, int(p) % TICKS_PER_REV)  # before torque: no jump
-        bus.write(i, feetech.GOAL_SPEED, speed)
-        bus.write(i, feetech.ACCELERATION, 0)
-        bus.write(i, feetech.TORQUE_LIMIT, torque_limit)
-    for i in ids:
-        bus.write(i, feetech.TORQUE_ENABLE, 1)
+    _arm_servos(arm, speed_cap_deg, torque_limit)
 
     worst = np.zeros(len(ids))
     lagging_since: float | None = None
@@ -320,6 +352,15 @@ def main(argv: list[str] | None = None) -> None:
         if input("Clear the arm's path, then type 'go' to run it: ").strip().lower() != "go":
             print("Not run.")
             return
+        drift = hold_check(arm, args.max_speed * 1.5, args.torque_limit)
+        if bad := {j: d for j, d in drift.items() if d > HOLD_CHECK_DEG}:
+            raise SystemExit(
+                "Hold check failed, torque off: "
+                + ", ".join(f"{j} drifted {d:.0f} deg" for j, d in bad.items())
+                + ". The servo is chasing a stale internal target, not its goal (seen after calibrating).\n"
+                "Power-cycle the servos (unplug their 12 V supply for a few seconds) and try again."
+            )
+        print("Hold check passed (" + ", ".join(f"{j} {d:.1f}" for j, d in drift.items()) + " deg).")
         report = run(arm, mapping, traj, args.max_speed * 1.5, args.torque_limit, args.abort_error)
         print(report["status"].capitalize() + ".")
         print("Worst tracking error (deg): " + ", ".join(f"{j} {e}" for j, e in report["worst_error_deg"].items()))
