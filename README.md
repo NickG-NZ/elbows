@@ -39,8 +39,8 @@ for the real world.
 
 | Package | Purpose |
 |---|---|
-| [`elbows_sim/`](elbows_sim/README.md) | Simulator-agnostic environments, tasks and evaluation. MuJoCo and MJX today, Isaac Lab and MJWarp planned. |
-| [`elbows_learn/`](elbows_learn/README.md) | Training methods and per-task recipes on top of `elbows_sim`. PPO today; VLAs, world models and neural simulators planned. |
+| [`elbows_sim/`](elbows_sim/README.md) | Simulator-agnostic environments, tasks and evaluation. MuJoCo and MJX today, Isaac Lab and MJWarp coming soon. |
+| [`elbows_learn/`](elbows_learn/README.md) | Training methods and per-task recipes on top of `elbows_sim`. |
 | [`elbows_rt/`](elbows_rt/README.md) | Rust real-time runtime: `robotd` (supervisor + control loop), zero-copy topics over iceoryx2, device drivers and discovery, `robotctl`. |
 | [`autoresearch/`](autoresearch/README.md) | Parallel autonomous research loops, after [karpathy/autoresearch](https://github.com/karpathy/autoresearch). |
 | [`hardware/`](hardware/README.md) | Physical robot setup notes, camera diagnostics, robot setup files and calibration for SO101 experiments. |
