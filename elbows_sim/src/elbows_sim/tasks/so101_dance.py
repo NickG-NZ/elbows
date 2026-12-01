@@ -143,7 +143,7 @@ class So101Dance(Task):
         self.t[env_ids] = 0.0
         q0 = self.reference(self.t)[env_ids]
         sim.set_joint_state(env_ids, q0, torch.zeros_like(q0))
-        self.prev_action[env_ids] = self._normalise(q0)
+        self.prev_action[env_ids] = sim.action_of(q0)  # the action holding the start pose
         self._sums[env_ids] = 0.0
         self._contact[env_ids] = False
 

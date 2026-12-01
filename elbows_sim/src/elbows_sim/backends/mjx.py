@@ -57,8 +57,9 @@ class MjxSim(Sim):
         self._cpu = MujocoSim(scene, num_envs=1)
         m = self.model = self._cpu.model
         self._limits = self._cpu._limits.to(self.device)
-        self._ctrl_mid = jnp.asarray(self._cpu._ctrl_mid, jnp.float32)
-        self._ctrl_half = jnp.asarray(self._cpu._ctrl_half, jnp.float32)
+        self._ctrl_offset = jnp.asarray(self._cpu._ctrl_offset, jnp.float32)
+        self._ctrl_gain_neg = jnp.asarray(self._cpu._ctrl_gain_neg, jnp.float32)
+        self._ctrl_gain_pos = jnp.asarray(self._cpu._ctrl_gain_pos, jnp.float32)
         self._qpos_adr = jnp.asarray(self._cpu._qpos_adr)
         self._qvel_adr = jnp.asarray(self._cpu._qvel_adr)
         self._act_ids = jnp.asarray(self._cpu._act_ids)
@@ -100,8 +101,12 @@ class MjxSim(Sim):
 
     # --- Sim interface ---------------------------------------------------------------------------
     def set_action(self, action: torch.Tensor) -> None:
-        ctrl = self._ctrl_mid + self._ctrl_half * jnp.clip(self._jax(action), -1, 1)
+        a = jnp.clip(self._jax(action), -1, 1)
+        ctrl = self._ctrl_offset + jnp.where(a < 0, self._ctrl_gain_neg, self._ctrl_gain_pos) * a
         self.data = self.data.replace(ctrl=self.data.ctrl.at[:, self._act_ids].set(ctrl))
+
+    def action_of(self, q: torch.Tensor) -> torch.Tensor:
+        return self._cpu.action_of(q.cpu()).to(self.device)
 
     def step(self) -> None:
         self._sync()

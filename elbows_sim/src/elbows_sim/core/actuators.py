@@ -62,14 +62,27 @@ class DCMotor(Actuator):
 @dataclass(frozen=True, kw_only=True)
 class PositionServo(DCMotor):
     """A DCMotor driven by a position loop; the action is a target position across the joint's
-    command range.
+    command range [lo, hi].
 
         command = kp * (target - q) - kv * qd
+
+    `action_origin` says what a normalised action a in [-1, 1] means:
+      "middle"  target = (lo + hi)/2 + a * (hi - lo)/2: the range's middle at 0, one gain throughout.
+      "zero"    target = a * hi for a >= 0, -a * lo for a < 0: 0 rad at 0, the limits at +-1, so each side
+                has its own gain. Needs lo < 0 < hi. Suits joints whose zero pose matters and whose range
+                is roughly symmetric; a lopsided range (a gripper's) gets very different gains either side.
     """
 
     type: ClassVar[str] = "position_servo"
+    ORIGINS: ClassVar[tuple[str, ...]] = ("middle", "zero")
     kp: float  # N·m/rad
     kv: float = 0.0  # N·m·s/rad, derivative gain of the loop
+    action_origin: str = "middle"
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.action_origin not in self.ORIGINS:
+            raise ValueError(f"PositionServo.action_origin must be one of {self.ORIGINS}, got {self.action_origin!r}")
 
 
 TYPES: dict[str, type[Actuator]] = {cls.type: cls for cls in (DCMotor, PositionServo)}

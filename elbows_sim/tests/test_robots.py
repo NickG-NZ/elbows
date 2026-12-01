@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import struct
 from pathlib import Path
@@ -85,7 +86,9 @@ def test_custom_urdf_joint_order_follows_the_chain(six_dof_urdf):
 
 def test_stock_actuators_are_sts3215():
     acts = so101_robot().actuators
-    assert set(acts) == set(STOCK_JOINTS) and len(set(acts.values())) == 1
+    assert set(acts) == set(STOCK_JOINTS)
+    # The same servo everywhere; only how the gripper's action maps onto its range differs.
+    assert len({dataclasses.replace(a, action_origin="zero") for a in acts.values()}) == 1
     s = acts["shoulder_pan"]
     assert isinstance(s, PositionServo)
     assert s.stall_torque == pytest.approx(30 * 9.80665 / 100, abs=1e-3)  # 30 kg·cm
@@ -329,3 +332,31 @@ def test_dance_accepts_bpm_list():
     env = elbows_sim.make("so101_dance", num_envs=1, bpm=[100, 120])
     assert env.task.bpm == (100.0, 120.0)
     env.close()
+
+
+def test_so101_action_zero_is_the_zero_pose_except_the_gripper():
+    sim = _make_with_stops(STOCK_HARD_STOPS)
+    for a, elbow, gripper in [(0.0, 0.0, 45.0), (1.0, 90.4, 100.0), (-1.0, -96.8, -10.0), (0.5, 45.2, 72.5)]:
+        sim.set_action(torch.full((1, 6), a))
+        ctrl = np.degrees(sim.datas[0].ctrl[sim._act_ids])
+        assert ctrl[STOCK_JOINTS.index("elbow_flex")] == pytest.approx(elbow, abs=0.05)
+        assert ctrl[STOCK_JOINTS.index("gripper")] == pytest.approx(gripper, abs=0.05)  # "middle"
+
+
+def test_joint_table_without_type_inherits_default(tmp_path):
+    f = tmp_path / "a.toml"
+    f.write_text(f'[default]\n{SERVO}action_origin = "zero"\n[joints.gripper]\naction_origin = "middle"\nkp = 3\n')
+    acts = load_actuators(f, list(STOCK_JOINTS))
+    assert acts["elbow_flex"].action_origin == "zero" and acts["gripper"].action_origin == "middle"
+    assert acts["gripper"].kp == 3 and acts["gripper"].stall_torque == acts["elbow_flex"].stall_torque
+    f.write_text(f'[default]\n{SERVO}action_origin = "sideways"\n')
+    with pytest.raises(ValueError, match="action_origin"):
+        load_actuators(f, list(STOCK_JOINTS))
+
+
+def test_action_of_inverts_set_action():
+    sim = _make_with_stops(STOCK_HARD_STOPS)
+    a = torch.tensor([[-1.0, -0.4, 0.0, 0.3, 0.9, -0.5]])
+    sim.set_action(a)
+    q = torch.as_tensor(sim.datas[0].ctrl[sim._act_ids], dtype=torch.float32)[None]
+    torch.testing.assert_close(sim.action_of(q), a, atol=1e-5, rtol=0)

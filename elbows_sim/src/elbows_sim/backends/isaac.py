@@ -61,6 +61,9 @@ class IsaacLabSim(Sim):
     def set_action(self, action):
         raise NotImplementedError  # noqa: E704
 
+    def action_of(self, q):
+        raise NotImplementedError  # noqa: E704
+
     def step(self):
         raise NotImplementedError  # noqa: E704
 

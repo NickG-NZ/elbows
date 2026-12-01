@@ -14,13 +14,19 @@ kv = 0.0             # N·m·s/rad
 damping = 0.0        # N·m·s/rad
 armature = 0.028     # kg·m², reflected rotor inertia
 frictionloss = 0.052 # N·m, dry friction
+action_origin = "zero"  # action 0 = the URDF's zero pose (elbows_sim.core.actuators.PositionServo)
 
 source = """Torque and speed: Feetech STS3215 datasheet (12 V). kp, armature and frictionloss:
 TheRobotStudio SO-ARM100 Simulation/SO101/joints_properties.xml (a758567), adapted there from
 Open Duck Mini, whose damping 0.60 is close to the derived back-EMF term 0.624.
 Not yet identified on our own servos."""
 
-# A joint with a different actuator gets its own table, e.g.
-# [joints.gripper]
+# The gripper's command range (-10..+100 deg) is too lopsided for action 0 = 0 rad: 10x the gain opening as
+# closing. Its action spans the range evenly instead. (A table without `type` changes only these keys.)
+[joints.gripper]
+action_origin = "middle"
+
+# A joint with a different actuator gets its own table with a `type`, e.g.
+# [joints.wrist_roll]
 # type = "position_servo"
 # ...

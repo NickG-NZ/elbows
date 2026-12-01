@@ -41,6 +41,11 @@ class Sim(ABC):
         """Apply normalised actions [num_envs, num_actuated_joints] in [-1, 1]."""
 
     @abstractmethod
+    def action_of(self, q: torch.Tensor) -> torch.Tensor:
+        """The normalised action whose target is joint positions `q` [..., num_actuated_joints] (clamped to
+        [-1, 1]): the inverse of `set_action`'s mapping, which each joint's actuator sets."""
+
+    @abstractmethod
     def step(self) -> None:
         """Advance all envs by one control step (`scene.decimation` physics steps)."""
 
