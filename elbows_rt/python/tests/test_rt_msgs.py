@@ -29,19 +29,24 @@ def test_layouts_match_rust():
 
 
 def test_plan_round_trips():
-    w = np.arange(12, dtype=np.float32).reshape(2, 6) / 10
-    p = make_plan(7, 1_000, 900, 20_000_000, w)
-    raw = encode(p, PLAN)
-    assert raw.startswith(b"elbows.Plan/3\0") and len(raw) == len("elbows.Plan/3") + 1 + PLAN.itemsize
-    back = decode(raw, PLAN)
-    assert (back["seq"], back["n"], back["n_joints"], back["dt_ns"]) == (7, 2, 6, 20_000_000)
-    np.testing.assert_array_equal(back["q"][:2, :6], w)
-    assert not back["q"][2:].any() and not back["q"][:, 6:].any()
+    waypoints = np.arange(12, dtype=np.float32).reshape(2, 6) / 10
+    plan = make_plan(7, t0_ns=1_000, obs_stamp_ns=900, dt_ns=20_000_000, waypoints=waypoints)
+    raw = encode(plan, PLAN)
+    assert raw.startswith(b"elbows.Plan/3\0")
+    assert len(raw) == len("elbows.Plan/3") + 1 + PLAN.itemsize
+    decoded = decode(raw, PLAN)
+    assert decoded["seq"] == 7
+    assert decoded["n"] == 2
+    assert decoded["n_joints"] == 6
+    assert decoded["dt_ns"] == 20_000_000
+    np.testing.assert_array_equal(decoded["q"][:2, :6], waypoints)
+    assert not decoded["q"][2:].any()
+    assert not decoded["q"][:, 6:].any()
 
 
 def test_refuses_other_layouts():
-    s = np.zeros((), dtype=JOINT_STATE)[()]
-    raw = encode(s, JOINT_STATE)
+    state = np.zeros((), dtype=JOINT_STATE)[()]
+    raw = encode(state, JOINT_STATE)
     with pytest.raises(ValueError):
         decode(raw, PLAN)
     with pytest.raises(ValueError):

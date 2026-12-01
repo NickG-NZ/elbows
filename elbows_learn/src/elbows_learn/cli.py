@@ -18,13 +18,14 @@ from .recipes import RECIPES, Recipe
 from .rl import MLPPolicy, train
 
 
-def resolve(a: argparse.Namespace) -> Recipe:
+def resolve(args: argparse.Namespace) -> Recipe:
     """The named recipe with any command-line overrides applied."""
-    r = RECIPES[a.recipe]
-    overrides = {k: v for k, v in {"backend": a.backend, "num_envs": a.num_envs}.items() if v is not None}
-    ppo = dataclasses.replace(r.ppo, total_steps=a.steps) if a.steps else r.ppo
-    task_kwargs = {**r.task_kwargs, **dict(parse_task_arg(kv) for kv in a.task_arg)}
-    return dataclasses.replace(r, ppo=ppo, task_kwargs=task_kwargs, **overrides)
+    recipe = RECIPES[args.recipe]
+    overrides = {"backend": args.backend, "num_envs": args.num_envs}
+    overrides = {key: value for key, value in overrides.items() if value is not None}
+    ppo = dataclasses.replace(recipe.ppo, total_steps=args.steps) if args.steps else recipe.ppo
+    task_kwargs = {**recipe.task_kwargs, **dict(parse_task_arg(kv) for kv in args.task_arg)}
+    return dataclasses.replace(recipe, ppo=ppo, task_kwargs=task_kwargs, **overrides)
 
 
 def parse_task_arg(kv: str) -> tuple[str, object]:
@@ -47,19 +48,19 @@ def cmd_list(_: argparse.Namespace) -> None:
         print(f"{r.name:<24} task={r.task:<12} {r.description}")
 
 
-def cmd_train(a: argparse.Namespace) -> None:
-    r = resolve(a)
-    out = Path(a.out or f"runs/{r.name}-{r.backend}-s{a.seed}")
+def cmd_train(args: argparse.Namespace) -> None:
+    r = resolve(args)
+    out = Path(args.out or f"runs/{r.name}-{r.backend}-s{args.seed}")
     out.mkdir(parents=True, exist_ok=True)
     (out / "recipe.json").write_text(json.dumps(r.to_dict(), indent=2))
-    torch.manual_seed(a.seed)
-    env = make(r.task, backend=r.backend, num_envs=r.num_envs, device=a.device, seed=a.seed, **r.task_kwargs)
+    torch.manual_seed(args.seed)
+    env = make(r.task, backend=r.backend, num_envs=r.num_envs, device=args.device, seed=args.seed, **r.task_kwargs)
     log_f = (out / "train.jsonl").open("w")
 
     def log(row: dict) -> None:
         log_f.write(json.dumps(row) + "\n")
         log_f.flush()
-        if row["iter"] % a.log_every == 0:
+        if row["iter"] % args.log_every == 0:
             print(" ".join(f"{k}={v}" for k, v in row.items()), flush=True)
 
     policy = train(env, r.ppo, log)
@@ -72,8 +73,8 @@ def cmd_train(a: argparse.Namespace) -> None:
             backend=r.backend,
             episodes=r.eval_episodes,
             num_envs=min(r.num_envs, r.eval_episodes),
-            device=a.device,
-            seed=a.seed,
+            device=args.device,
+            seed=args.seed,
             video=out / "eval.mp4",
         )
 
@@ -101,15 +102,21 @@ def run_eval(
     env.close()
 
 
-def cmd_eval(a: argparse.Namespace) -> None:
+def cmd_eval(args: argparse.Namespace) -> None:
     run_eval(
-        Path(a.checkpoint), a.backend, a.episodes, a.num_envs, a.device, a.seed, Path(a.video) if a.video else None
+        Path(args.checkpoint),
+        args.backend,
+        args.episodes,
+        args.num_envs,
+        args.device,
+        args.seed,
+        Path(args.video) if args.video else None,
     )
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(prog="elbows-learn")
-    sub = p.add_subparsers(dest="cmd", required=True)
+    parser = argparse.ArgumentParser(prog="elbows-learn")
+    sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list", help="list recipes").set_defaults(fn=cmd_list)
 
     common = argparse.ArgumentParser(add_help=False)
@@ -137,8 +144,8 @@ def main() -> None:
 
     deploy.add_parser(sub)
 
-    a = p.parse_args()
-    a.fn(a)
+    args = parser.parse_args()
+    args.fn(args)
 
 
 if __name__ == "__main__":

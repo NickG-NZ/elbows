@@ -113,8 +113,9 @@ class MujocoSim(Sim):
             d.ctrl[self._act_ids] = c
 
     def target_of(self, action: torch.Tensor) -> torch.Tensor:
-        a = self._np(action.clamp(-1, 1))
-        return self._tensor(self._ctrl_offset + np.where(a < 0, self._ctrl_gain_neg, self._ctrl_gain_pos) * a)
+        clamped = self._np(action.clamp(-1, 1))
+        gain = np.where(clamped < 0, self._ctrl_gain_neg, self._ctrl_gain_pos)
+        return self._tensor(self._ctrl_offset + gain * clamped)
 
     def action_of(self, q: torch.Tensor) -> torch.Tensor:
         d = self._np(q) - self._ctrl_offset

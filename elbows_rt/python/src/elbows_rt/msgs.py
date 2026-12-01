@@ -82,12 +82,18 @@ def make_plan(
     seq: int, t0_ns: int, obs_stamp_ns: int, dt_ns: int, waypoints: np.ndarray, n_joints: int | None = None
 ) -> np.void:
     """A Plan: `waypoints` is [n, joints] positions (rad) in the robot's joint order; waypoint k applies at
-    t0_ns + k * dt_ns on the robot's clock."""
-    w = np.asarray(waypoints, dtype=np.float32)
-    if w.ndim != 2 or not 1 <= w.shape[0] <= MAX_WAYPOINTS or w.shape[1] > MAX_JOINTS:
-        raise ValueError(f"waypoints must be [1..{MAX_WAYPOINTS}, <= {MAX_JOINTS}], got {w.shape}")
-    p = np.zeros((), dtype=PLAN)
-    p["seq"], p["t0_ns"], p["obs_stamp_ns"], p["dt_ns"] = seq, t0_ns, obs_stamp_ns, dt_ns
-    p["n"], p["n_joints"] = w.shape[0], n_joints if n_joints is not None else w.shape[1]
-    p["q"][: w.shape[0], : w.shape[1]] = w
-    return p[()]
+    t0_ns + k * dt_ns on the robot's clock. `n_joints` defaults to the waypoints' width."""
+    waypoints = np.asarray(waypoints, dtype=np.float32)
+    if waypoints.ndim != 2 or not 1 <= len(waypoints) <= MAX_WAYPOINTS or waypoints.shape[1] > MAX_JOINTS:
+        raise ValueError(f"waypoints must be [1..{MAX_WAYPOINTS}, <= {MAX_JOINTS}], got {waypoints.shape}")
+    num_waypoints = waypoints.shape[0]
+    width = waypoints.shape[1]
+    plan = np.zeros((), dtype=PLAN)
+    plan["seq"] = seq
+    plan["t0_ns"] = t0_ns
+    plan["obs_stamp_ns"] = obs_stamp_ns
+    plan["dt_ns"] = dt_ns
+    plan["n"] = num_waypoints
+    plan["n_joints"] = width if n_joints is None else n_joints
+    plan["q"][:num_waypoints, :width] = waypoints
+    return plan[()]
