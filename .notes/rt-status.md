@@ -50,6 +50,11 @@ SO-101, goal 0 -45 20 40 0 10, 2 deg per-joint deadband, 1 rad/s. Servo EEPROM P
 Fixes found on the way: read-timeout tolerance (3 in a row), plan limits allow returning from beyond them,
 rejection reasons logged, deploy asks before moving.
 
+2026-12-01 later: so101_pose_ppo retrained on the fitted servo model (actuators_robotd.toml; run
+so101_pose_ppo-fitted-s0) holds the goal on the arm: settles in ~3.2 s, all joints within 0.4 deg and perfectly still
+after (2 deg deadband). Arrival still rings (shoulder_lift ~±7 deg, ~1.2 Hz, 3 swings), as the sim predicts.
+Action-rate penalty alone (0.5, 2) made policies stop short and dither: the observation lacks the previous action.
+
 Next (topics and Zenoh commands), plan blending, recording, the
 systemd watchdog, and the device trigger.
 
