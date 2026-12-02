@@ -75,7 +75,8 @@ class PositionServo(DCMotor):
         command = kp * (setpoint - q) - kv * qd
 
     The setpoint moves toward the target at up to `max_speed`, accelerating and braking at up to
-    `max_acceleration` (`elbows_sim.core.setpoint`); 0 means unlimited, so the setpoint is the target.
+    `max_acceleration`, then through a second-order response (`response_frequency`, `response_damping`): see
+    `elbows_sim.core.setpoint`. 0 turns each off, so by default the setpoint is the target.
 
     `action_origin` says what a normalised action a in [-1, 1] means:
       "middle"  target = (lo + hi)/2 + a * (hi - lo)/2: the range's middle at 0, one gain throughout.
@@ -91,6 +92,8 @@ class PositionServo(DCMotor):
     action_origin: str = "middle"
     max_speed: float = 0.0  # rad/s of the setpoint; 0: unlimited
     max_acceleration: float = 0.0  # rad/s² of the setpoint; 0: unlimited
+    response_frequency: float = 0.0  # rad/s, natural frequency of the response stage; 0: none
+    response_damping: float = 1.0  # damping ratio of the response stage
 
     def __post_init__(self) -> None:
         super().__post_init__()

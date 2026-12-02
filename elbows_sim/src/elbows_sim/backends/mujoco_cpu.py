@@ -18,9 +18,9 @@ from ..formats.urdf import urdf_links
 from .mujoco_model import load_model
 
 
-def servo_limits(actuators: list, field: str) -> np.ndarray:
-    """Each joint's setpoint limit `field` if a position servo drives it, else 0 (unlimited)."""
-    return np.array([getattr(a, field) if isinstance(a, PositionServo) else 0.0 for a in actuators])
+def servo_limits(actuators: list, field: str, default: float = 0.0) -> np.ndarray:
+    """Each joint's setpoint setting `field` if a position servo drives it, else `default` (off)."""
+    return np.array([getattr(a, field) if isinstance(a, PositionServo) else default for a in actuators])
 
 
 class MujocoSim(Sim):
@@ -54,7 +54,11 @@ class MujocoSim(Sim):
         # Position servos whose setpoint is speed- or acceleration-limited move it every physics step.
         servos = [acts.get(n) for n in scene.actuated_joints]
         self._profile = SetpointProfile(
-            num_envs, servo_limits(servos, "max_speed"), servo_limits(servos, "max_acceleration")
+            num_envs,
+            servo_limits(servos, "max_speed"),
+            servo_limits(servos, "max_acceleration"),
+            servo_limits(servos, "response_frequency"),
+            servo_limits(servos, "response_damping", default=1.0),
         )
         self._goal = np.zeros((num_envs, len(scene.actuated_joints)))
 

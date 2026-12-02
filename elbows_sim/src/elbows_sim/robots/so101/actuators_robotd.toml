@@ -20,9 +20,13 @@ torque_limit = 0.6
 # robotd's commanded speed limit (max_speed_rad_s = 1.0) is below the servo's Goal_Speed cap (1000 steps/s =
 # 1.53 rad/s), so it sets the setpoint's speed.
 max_speed = 1.0
-# Acceleration register 50: 50 × 100 steps/s² × 2π/4096 rad/step = 7.67 rad/s².
-max_acceleration = 7.67
+# The servos' measured response to robotd's commands, as configured (P gain 16, Torque_Limit 600,
+# Acceleration 50): underdamped, ~1.07 Hz. It includes the servo's own acceleration profile, so there is no
+# separate max_acceleration.
+response_frequency = 6.73   # rad/s
+response_damping = 0.43
 
-source = """Stock STS3215 model (actuators.toml) with the runtime's limits: robotd's speed limit, and the servos'
-Torque_Limit and Acceleration as configured on the SO-101 rig (2026-12-01). Not identified on our servos:
-the profile shape (trapezoidal, braking at max_acceleration) is assumed."""
+source = """Stock STS3215 model (actuators.toml) with robotd's speed limit and a response stage fitted by nonlinear
+least squares to a recording of robotd's commands vs measured angles on the SO-101 (2026-12-01, one 10 s policy
+run, all joints sharing one fit; RMSE 1.1 deg against 7.0 deg for the command alone). Free motion only: the fit
+says nothing about compliance under load or contact."""
