@@ -47,6 +47,7 @@ class So101Pose(Task):
         success_threshold: float = 0.05,
         self_collision: bool = True,
         velocity_penalty: float = 0.001,
+        action_rate_penalty: float = 0.0,
         goal_cone_elevation_deg: float = 45.0,
         goal_cone_half_angle_deg: float = 30.0,
     ):
@@ -70,6 +71,9 @@ class So101Pose(Task):
         self.range_fraction = range_fraction
         self.success_threshold = success_threshold
         self.velocity_penalty = velocity_penalty
+        # Cost on the squared change of the normalised action between steps: discourages reversing, chattering
+        # commands, which excite slow, underdamped servos (see .notes/lessons.md).
+        self.action_rate_penalty = action_rate_penalty
         elevation = torch.deg2rad(torch.tensor(goal_cone_elevation_deg))
         self.goal_cone_axis = torch.stack([torch.cos(elevation), torch.tensor(0.0), torch.sin(elevation)])
         self.goal_cone_cos = torch.cos(torch.deg2rad(torch.tensor(goal_cone_half_angle_deg)))
@@ -82,6 +86,7 @@ class So101Pose(Task):
         super().bind(num_envs, device)
         self._mid, self._half = self._mid.to(device), self._half.to(device)
         self.target = torch.zeros(num_envs, self.num_joints, device=device)
+        self.previous_action = torch.zeros(num_envs, self.num_joints, device=device)
 
     def observation_spec(self) -> dict[str, TensorSpec]:
         return {"policy": TensorSpec((3 * self.num_joints,))}
@@ -116,6 +121,8 @@ class So101Pose(Task):
         self.target[env_ids] = self.sample_goals(sim, env_ids, rng)
         start = self.sample_pose(len(env_ids), rng)
         sim.set_joint_state(env_ids, start, torch.zeros_like(start))
+        # As if the previous step had held the start pose, so the first step's change isn't arbitrary.
+        self.previous_action[env_ids] = sim.action_of(start)
 
     def _normalise(self, q: torch.Tensor) -> torch.Tensor:
         return (q - self._mid) / self._half
@@ -135,9 +142,12 @@ class So101Pose(Task):
 
     def reward(self, sim: Sim, action: torch.Tensor) -> torch.Tensor:
         # Linear in the error so every distance has a gradient (a tanh alone is flat from ~1 rad, where random
-        # poses start), plus a bonus near the target for precision.
+        # poses start), plus a bonus near the target for precision; costs on joint speed and action changes.
         err = torch.linalg.norm(sim.joint_pos() - self.target, dim=-1)
-        return -err + (1 - torch.tanh(5 * err)) - self.velocity_penalty * (sim.joint_vel() ** 2).sum(-1)
+        velocity_cost = self.velocity_penalty * (sim.joint_vel() ** 2).sum(-1)
+        action_rate_cost = self.action_rate_penalty * ((action - self.previous_action) ** 2).sum(-1)
+        self.previous_action = action.detach().clone()
+        return -err + (1 - torch.tanh(5 * err)) - velocity_cost - action_rate_cost
 
     def metrics(self, sim: Sim) -> dict[str, torch.Tensor]:
         err = self._error(sim)
