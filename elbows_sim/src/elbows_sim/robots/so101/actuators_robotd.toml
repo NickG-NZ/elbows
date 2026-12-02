@@ -21,12 +21,35 @@ torque_limit = 0.6
 # 1.53 rad/s), so it sets the setpoint's speed.
 max_speed = 1.0
 # The servos' measured response to robotd's commands, as configured (P gain 16, Torque_Limit 600,
-# Acceleration 50): underdamped, ~1.07 Hz. It includes the servo's own acceleration profile, so there is no
-# separate max_acceleration.
+# Acceleration 50): underdamped, ~1-1.5 Hz. It includes the servo's own acceleration profile, so there is no
+# separate max_acceleration. [default] is the fit shared by all joints; joints with enough motion in the
+# recording have their own fit below.
 response_frequency = 6.73   # rad/s
 response_damping = 0.43
 
 source = """Stock STS3215 model (actuators.toml) with robotd's speed limit and a response stage fitted by nonlinear
 least squares to a recording of robotd's commands vs measured angles on the SO-101 (2026-12-01, one 10 s policy
-run, all joints sharing one fit; RMSE 1.1 deg against 7.0 deg for the command alone). Free motion only: the fit
+run; shared fit RMSE 1.1 deg against 7.0 deg for the command alone; per-joint fits below). Free motion only: the fit
 says nothing about compliance under load or contact."""
+
+# Per-joint fits from the same recording (natural frequency rad/s, damping ratio; fit RMSE). shoulder_pan barely
+# moved, so it keeps the shared fit.
+[joints.shoulder_lift]
+response_frequency = 6.65   # RMSE 1.28 deg
+response_damping = 0.40
+
+[joints.elbow_flex]
+response_frequency = 8.28   # RMSE 0.35 deg
+response_damping = 0.80
+
+[joints.wrist_flex]
+response_frequency = 6.78   # RMSE 0.96 deg
+response_damping = 0.43
+
+[joints.wrist_roll]
+response_frequency = 6.69   # RMSE 1.17 deg
+response_damping = 0.41
+
+[joints.gripper]
+response_frequency = 9.74   # RMSE 0.55 deg
+response_damping = 0.65
