@@ -4,9 +4,6 @@ from __future__ import annotations
 
 import numpy as np
 import torch
-from elbows_sim.core.env import TaskEnv
-from elbows_sim.policies import Policy
-from elbows_sim.tasks import So101Pose
 
 from .controller import JointObservation, TaskController
 
@@ -17,12 +14,6 @@ class So101PoseController(TaskController):
         "the task's goal cone (forward and up)"
     )
 
-    def __init__(self, policy: Policy, env: TaskEnv, deadband: float = 0.0):
-        super().__init__(policy, env, deadband)
-        if not isinstance(env.task, So101Pose):
-            raise TypeError(f"So101PoseController needs the so101_pose task, not {type(env.task).__name__}")
-        self.task = env.task
-
     def observe(self, joints: JointObservation) -> dict[str, torch.Tensor]:
         positions = torch.as_tensor(joints.positions, dtype=torch.float32)[None]
         velocities = torch.as_tensor(joints.velocities, dtype=torch.float32)[None]
@@ -31,10 +22,9 @@ class So101PoseController(TaskController):
     def set_goal(self, goal: list[float] | None, seed: int) -> None:
         """A goal pose in degrees, or None for one drawn as in training. Either way it must put the gripper in the
         task's goal cone (forward and up, clear of the table)."""
-        env_ids = torch.tensor([0])
         self.holding_goal[:] = False
         if goal is None:
-            self.task.target[:] = self.task.sample_goals(self.env.sim, env_ids, torch.Generator().manual_seed(seed))
+            self.task.target[:] = self.task.draw_goals(1, torch.Generator().manual_seed(seed))
             return
         pose = np.radians(np.asarray(goal, dtype=np.float32))
         if pose.shape != (len(self.joints),):
@@ -44,7 +34,7 @@ class So101PoseController(TaskController):
             upper = np.degrees(self.upper).round(1)
             raise ValueError(f"goal outside the joints' ranges: lower {lower}, upper {upper} (deg)")
         pose_tensor = torch.as_tensor(pose)[None]
-        if not self.task.in_goal_cone(self.env.sim, env_ids, pose_tensor)[0]:
+        if not self.task.contains_goal(pose_tensor)[0]:
             raise ValueError("goal puts the gripper outside the goal cone (forward, 45 deg up, 30 deg either side)")
         self.task.target[:] = pose_tensor
 

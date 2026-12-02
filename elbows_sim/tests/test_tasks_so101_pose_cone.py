@@ -18,3 +18,18 @@ def test_targets_are_in_the_goal_cone():
     assert torch.all(elevation <= 75 + 1e-3)
     assert torch.all(reach[:, 0] > 0)
     env.close()
+
+
+def test_kinematic_goal_checks_match_mujoco_without_mutating_state():
+    env = make("so101_pose", num_envs=64)
+    task = env.task
+    poses = task.sample_pose(64, torch.Generator().manual_seed(123))
+    env.sim.set_joint_state(torch.arange(64), poses, torch.zeros_like(poses))
+    reach = env.sim.frame_pos(GRIPPER_FRAME) - env.sim.frame_pos(task.shoulder_frame)
+    frames = task.kinematics.positions(poses)
+    torch.testing.assert_close(frames[GRIPPER_FRAME] - frames[task.shoulder_frame], reach, atol=1e-6, rtol=1e-5)
+    expected = (reach / reach.norm(dim=-1, keepdim=True)) @ task.goal_cone_axis >= task.goal_cone_cos
+    assert torch.equal(task.contains_goal(poses), expected)
+    task.draw_goals(64, torch.Generator().manual_seed(12))
+    torch.testing.assert_close(env.sim.joint_pos(), poses)
+    env.close()

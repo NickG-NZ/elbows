@@ -1,8 +1,8 @@
 """The interface between a trained policy and a robot, defined per task: joint state in, joint position targets out.
 
 A task decides what a policy observes and what it is asked to do (its goal), so each deployable task has a
-`TaskController` (see `so101_pose.py`). Turning actions into joint targets is the same for every task: the sim's
-actuator mapping (`Sim.target_of`), which a position-controlled robot is sent directly.
+`TaskController` (see `so101_pose.py`). Turning actions into joint targets is the same for every task: the
+shared actuator mapping (`ActionMapping.target_of`), which a position-controlled robot is sent directly.
 
 Deadband: for a task whose goal is a pose, each joint within `deadband` of its goal is commanded to the goal itself
 instead of the policy's (possibly chattering) target, until it drifts beyond twice that.
@@ -15,8 +15,9 @@ from dataclasses import dataclass
 
 import numpy as np
 import torch
-from elbows_sim.core.env import TaskEnv
 from elbows_sim.policies import Policy
+from elbows_tasks.actions import ActionMapping
+from elbows_tasks.so101_pose import PoseTask
 
 
 @dataclass
@@ -30,25 +31,29 @@ class JointObservation:
 
 
 class TaskController(ABC):
-    """How a policy trained on one task runs on a robot. `env` is a one-env instance of the task: it gives the
-    joint names, control rate, observation and action mapping. Runners may step it (the sim check) or not (a
-    robot)."""
+    """Policy execution using shared task semantics, without a physics environment."""
+
+    task_name: str
+    task_kwargs: dict
 
     goal_help = "this task takes no goal"
 
-    def __init__(self, policy: Policy, env: TaskEnv, deadband: float = 0.0):
+    def __init__(
+        self, policy: Policy, task: PoseTask, mapping: ActionMapping, control_dt: float, deadband: float = 0.0
+    ):
         self.policy = policy
-        self.env = env
+        self.task = task
+        self.mapping = mapping
         # rad; 0 turns the deadband off.
         self.deadband = deadband
         # The policy's last normalised action [1, joints], for tasks that observe it; set by `begin`.
         self.previous_action: torch.Tensor | None = None
         # Per joint: holding its goal (inside the deadband).
-        self.holding_goal = np.zeros(len(env.task.scene.actuated_joints), dtype=bool)
-        self.joints: list[str] = list(env.task.scene.actuated_joints)
-        self.control_dt = env.spec.control_dt
+        self.holding_goal = np.zeros(len(task.joints), dtype=bool)
+        self.joints: list[str] = list(task.joints)
+        self.control_dt = control_dt
         num_joints = len(self.joints)
-        extremes = env.sim.target_of(torch.stack([-torch.ones(num_joints), torch.ones(num_joints)]))
+        extremes = mapping.target_of(torch.stack([-torch.ones(num_joints), torch.ones(num_joints)]))
         self.lower = extremes.min(0).values.numpy()
         self.upper = extremes.max(0).values.numpy()
 
@@ -56,7 +61,7 @@ class TaskController(ABC):
         """Start a run from joint `positions` (rad): the previous action is the one holding them, as training's
         episodes start."""
         start = torch.as_tensor(positions, dtype=torch.float32)[None]
-        self.previous_action = self.env.sim.action_of(start)
+        self.previous_action = self.mapping.action_of(start)
         self.holding_goal[:] = False
 
     @abstractmethod
@@ -85,7 +90,7 @@ class TaskController(ABC):
         inside the deadband get their goal instead."""
         action = self.policy.act(self.observe(joints))
         self.previous_action = action.clone()
-        targets = self.env.sim.target_of(action)[0].numpy()
+        targets = self.mapping.target_of(action)[0].numpy()
         goal = self.goal_pose()
         if goal is not None:
             held = self.update_deadband(joints.positions, goal)

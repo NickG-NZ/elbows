@@ -9,6 +9,7 @@ from __future__ import annotations
 import mujoco
 import numpy as np
 import torch
+from elbows_tasks.actions import ActionMapping
 
 from ..core.actuators import PositionServo
 from ..core.setpoint import SetpointProfile
@@ -45,11 +46,10 @@ class MujocoSim(Sim):
         # target = offset + gain * a, with its own gain for a < 0 and a >= 0 (see PositionServo.action_origin).
         acts = scene.robot.actuators if scene.robot else {}
         zero = np.array([getattr(acts.get(n), "action_origin", "middle") == "zero" for n in scene.actuated_joints])
-        if bad := [n for n, z, a, b in zip(scene.actuated_joints, zero, lo, hi) if z and not a < 0 < b]:
-            raise ValueError(f"action_origin = 'zero' needs a command range around 0: {bad}")
-        self._ctrl_offset = np.where(zero, 0.0, (hi + lo) / 2)
-        self._ctrl_gain_neg = np.where(zero, -lo, (hi - lo) / 2)
-        self._ctrl_gain_pos = np.where(zero, hi, (hi - lo) / 2)
+        self.action_mapping = ActionMapping(torch.tensor(lo), torch.tensor(hi), torch.tensor(zero))
+        self._ctrl_offset = self.action_mapping.offset.numpy()
+        self._ctrl_gain_neg = self.action_mapping.negative.numpy()
+        self._ctrl_gain_pos = self.action_mapping.positive.numpy()
 
         # Position servos whose setpoint is speed- or acceleration-limited move it every physics step.
         servos = [acts.get(n) for n in scene.actuated_joints]
@@ -134,13 +134,10 @@ class MujocoSim(Sim):
             d.ctrl[self._act_ids] = c
 
     def target_of(self, action: torch.Tensor) -> torch.Tensor:
-        clamped = self._np(action.clamp(-1, 1))
-        gain = np.where(clamped < 0, self._ctrl_gain_neg, self._ctrl_gain_pos)
-        return self._tensor(self._ctrl_offset + gain * clamped)
+        return self.action_mapping.target_of(action.to(self.device, torch.float32))
 
     def action_of(self, q: torch.Tensor) -> torch.Tensor:
-        d = self._np(q) - self._ctrl_offset
-        return self._tensor(np.clip(d / np.where(d < 0, self._ctrl_gain_neg, self._ctrl_gain_pos), -1, 1))
+        return self.action_mapping.action_of(q.to(self.device, torch.float32))
 
     def step(self) -> None:
         self._sync()

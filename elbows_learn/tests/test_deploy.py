@@ -34,8 +34,9 @@ def test_loads_the_tasks_controller(tmp_path):
 
 def test_observation_matches_the_sims(tmp_path):
     controller = load_controller(save_checkpoint(tmp_path))
-    env = controller.env
+    env = make(controller.task_name, num_envs=1, **controller.task_kwargs)
     env.reset(seed=3)
+    controller.task.target.copy_(env.task.target)
     positions = env.sim.joint_pos()
     env.sim.set_joint_state(torch.tensor([0]), positions, torch.zeros_like(positions))
     joints = JointObservation(positions[0].numpy(), np.zeros(len(controller.joints), dtype=np.float32))
@@ -100,8 +101,9 @@ def test_previous_action_observation_matches_the_sims(tmp_path):
     env.close()
 
     controller = load_controller(path)
-    env = controller.env
+    env = make(controller.task_name, num_envs=1, **controller.task_kwargs)
     env.reset(seed=3)
+    controller.task.target.copy_(env.task.target)
     positions = env.sim.joint_pos()
     controller.begin(positions[0].numpy())
     # After a reset the sim's previous action holds the start pose, as `begin` does.
@@ -110,3 +112,53 @@ def test_previous_action_observation_matches_the_sims(tmp_path):
     torch.testing.assert_close(controller.observe(joints)["policy"], env.task.observe(env.sim)["policy"])
     controller.compute_action(joints)
     assert not torch.equal(controller.previous_action, env.task.previous_action)  # now the policy's own action
+
+
+def test_hardware_controller_never_imports_a_simulator(tmp_path):
+    """Exercise loading, goal sampling and inference in a fresh simulator-free process."""
+    import subprocess
+    import sys
+
+    checkpoint = save_checkpoint(tmp_path)
+    script = """
+import sys
+import importlib.abc
+class NoSimulator(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split('.')[0] in {'mujoco', 'mujoco_warp', 'warp', 'isaaclab', 'isaacsim'}:
+            raise AssertionError(f"hardware deployment imported {fullname}")
+sys.meta_path.insert(0, NoSimulator())
+import numpy as np
+from elbows_learn.deploy import load_controller, JointObservation
+controller = load_controller(sys.argv[1])
+controller.set_goal(None, seed=5)
+positions = controller.goal_pose()
+controller.begin(positions)
+targets = controller.compute_action(JointObservation(positions, np.zeros_like(positions)))
+assert np.isfinite(targets).all()
+"""
+    subprocess.run([sys.executable, "-c", script, str(checkpoint)], check=True)
+
+
+@pytest.mark.parametrize("actuators", [None, "actuators_robotd.toml"])
+def test_deployment_action_mapping_matches_sim(tmp_path, actuators):
+    recipe = dataclasses.replace(RECIPES["so101_pose_ppo_smoke"], task_kwargs={"actuators": actuators})
+    env = make(recipe.task, num_envs=1, **recipe.task_kwargs)
+    path = tmp_path / "policy.pt"
+    MLPPolicy(ActorCritic(env.spec.observations["policy"].shape[0], env.spec.action_dim, (16,))).save(
+        path, recipe=recipe.to_dict()
+    )
+    controller = load_controller(path)
+    actions = torch.rand((64, env.spec.action_dim), generator=torch.Generator().manual_seed(1)) * 3 - 1.5
+    targets = controller.mapping.target_of(actions)
+    torch.testing.assert_close(targets, env.sim.target_of(actions))
+    torch.testing.assert_close(controller.mapping.action_of(targets), env.sim.action_of(targets))
+    env.close()
+
+
+def test_deployment_sim_validation(tmp_path):
+    from elbows_learn.deploy.sim import validate_in_sim
+
+    controller = load_controller(save_checkpoint(tmp_path))
+    result = validate_in_sim(controller, episodes=1, seed=0, max_step=0.02)
+    assert 0 <= result["success"] <= 1

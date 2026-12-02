@@ -17,6 +17,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import torch
+from elbows_tasks.so101_pose import GRIPPER_FRAME, PoseTask
 
 from ..core.sim import Sim
 from ..core.spec import SceneSpec, TensorSpec
@@ -27,13 +28,10 @@ from ..scenes import ARM_TABLETOP
 
 # The point that must be inside the goal cone. The apex is the link shoulder_lift moves (its name differs
 # between URDFs).
-GRIPPER_FRAME = "gripper_frame_link"
 SHOULDER_JOINT = "shoulder_lift"
-# Redraws per target before giving up (about 1 in 10 draws lands in the default cone).
-MAX_GOAL_DRAWS = 200
 
 
-class So101Pose(Task):
+class So101Pose(PoseTask, Task):
     instruction = "move the arm to the target pose"
     # Each env's target joint positions (rad) [num_envs, joints], allocated in `bind`.
     target: torch.Tensor
@@ -61,65 +59,31 @@ class So101Pose(Task):
             actuated_joints=tuple(j.name for j in joints),
             cameras=("front", "top"),
             physics_dt=0.005,
-            decimation=4,  # 50 Hz control
+            decimation=round(PoseTask.control_dt / 0.005),
             frames=(self.shoulder_frame, GRIPPER_FRAME),
             robot=robot,
         )
-        lo = torch.tensor([j.lower for j in joints])
-        hi = torch.tensor([j.upper for j in joints])
-        self._mid, self._half = (hi + lo) / 2, (hi - lo) / 2
+        PoseTask.__init__(
+            self,
+            robot.urdf,
+            range_fraction,
+            success_threshold,
+            observe_previous_action,
+            goal_cone_elevation_deg,
+            goal_cone_half_angle_deg,
+        )
         self.max_episode_steps = max_episode_steps
-        self.range_fraction = range_fraction
-        self.success_threshold = success_threshold
         self.velocity_penalty = velocity_penalty
-        # Cost on the squared change of the normalised action between steps: discourages reversing, chattering
-        # commands, which excite slow, underdamped servos (see .notes/lessons.md).
         self.action_rate_penalty = action_rate_penalty
-        # Append the previous normalised action to the observation, so the policy can keep its targets steady
-        # (needed for the action-rate penalty to be learnable).
-        self.observe_previous_action = observe_previous_action
-        elevation = torch.deg2rad(torch.tensor(goal_cone_elevation_deg))
-        self.goal_cone_axis = torch.stack([torch.cos(elevation), torch.tensor(0.0), torch.sin(elevation)])
-        self.goal_cone_cos = torch.cos(torch.deg2rad(torch.tensor(goal_cone_half_angle_deg)))
-
-    @property
-    def num_joints(self) -> int:
-        return len(self.scene.actuated_joints)
-
-    def bind(self, num_envs: int, device: torch.device) -> None:
-        super().bind(num_envs, device)
-        self._mid, self._half = self._mid.to(device), self._half.to(device)
-        self.target = torch.zeros(num_envs, self.num_joints, device=device)
-        self.previous_action = torch.zeros(num_envs, self.num_joints, device=device)
 
     def observation_spec(self) -> dict[str, TensorSpec]:
-        parts = 4 if self.observe_previous_action else 3
-        return {"policy": TensorSpec((parts * self.num_joints,))}
-
-    def sample_pose(self, n: int, rng: torch.Generator) -> torch.Tensor:
-        """`n` random poses (rad) [n, joints], within `range_fraction` of each joint's range."""
-        u = torch.rand(n, self.num_joints, generator=rng) * 2 - 1
-        return (self._mid.cpu() + self.range_fraction * self._half.cpu() * u).to(self.device)
+        return {"policy": TensorSpec((self.observation_size,))}
 
     def in_goal_cone(self, sim: Sim, env_ids: torch.Tensor, poses: torch.Tensor) -> torch.Tensor:
-        """Whether each pose [n, joints] puts the gripper inside the goal cone [n]. Moves envs `env_ids` of
-        `sim` to the poses to measure them."""
-        sim.set_joint_state(env_ids, poses, torch.zeros_like(poses))
-        reach = sim.frame_pos(GRIPPER_FRAME)[env_ids] - sim.frame_pos(self.shoulder_frame)[env_ids]
-        direction = reach / reach.norm(dim=-1, keepdim=True)
-        return direction @ self.goal_cone_axis.to(direction.device) >= self.goal_cone_cos
+        return self.contains_goal(poses)
 
     def sample_goals(self, sim: Sim, env_ids: torch.Tensor, rng: torch.Generator) -> torch.Tensor:
-        """A target pose per env in `env_ids` [n, joints], inside the goal cone. Moves those envs of `sim`."""
-        goals = self.sample_pose(len(env_ids), rng)
-        pending = ~self.in_goal_cone(sim, env_ids, goals)
-        for _ in range(MAX_GOAL_DRAWS):
-            if not pending.any():
-                return goals
-            redraws = self.sample_pose(int(pending.sum()), rng)
-            goals[pending] = redraws
-            pending[pending.clone()] = ~self.in_goal_cone(sim, env_ids[pending], redraws)
-        raise RuntimeError(f"no pose inside the goal cone after {MAX_GOAL_DRAWS} draws; widen the cone")
+        return self.draw_goals(len(env_ids), rng)
 
     def reset(self, sim: Sim, env_ids: torch.Tensor, rng: torch.Generator) -> None:
         sim.reset(env_ids)
@@ -129,29 +93,11 @@ class So101Pose(Task):
         # As if the previous step had held the start pose, so the first step's change isn't arbitrary.
         self.previous_action[env_ids] = sim.action_of(start)
 
-    def _normalise(self, q: torch.Tensor) -> torch.Tensor:
-        return (q - self._mid) / self._half
-
     def observe(self, sim: Sim) -> dict[str, torch.Tensor]:
         return self.observe_joints(sim.joint_pos(), sim.joint_vel(), self.previous_action)
 
-    def observe_joints(
-        self, positions: torch.Tensor, velocities: torch.Tensor, previous_action: torch.Tensor | None = None
-    ) -> dict[str, torch.Tensor]:
-        """The observation from joint positions and velocities [num_envs, joints] (and, with
-        `observe_previous_action`, the previous normalised action) alone, so a real robot's joint state gives the
-        same observation as the sim's."""
-        normalised = self._normalise(positions)
-        target = self._normalise(self.target)
-        parts = [normalised, 0.1 * velocities, target - normalised]
-        if self.observe_previous_action:
-            if previous_action is None:
-                raise ValueError("this so101_pose observes the previous action: pass it")
-            parts.append(previous_action)
-        return {"policy": torch.cat(parts, dim=-1)}
-
     def _error(self, sim: Sim) -> torch.Tensor:
-        return (sim.joint_pos() - self.target).abs().max(dim=-1).values
+        return self.goal_error(sim.joint_pos())
 
     def reward(self, sim: Sim, action: torch.Tensor) -> torch.Tensor:
         # Linear in the error so every distance has a gradient (a tanh alone is flat from ~1 rad, where random

@@ -1,0 +1,13 @@
+[project]
+name = "elbows-tasks"
+version = "0.1.0"
+description = "Shared robot task contracts and behavior"
+requires-python = ">=3.11"
+dependencies = ["torch>=2.4", "numpy>=1.26"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/elbows_tasks"]

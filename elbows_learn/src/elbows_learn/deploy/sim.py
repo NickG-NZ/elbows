@@ -15,30 +15,34 @@ from __future__ import annotations
 import argparse
 import json
 import math
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
 import torch
 from elbows_sim.evaluate import save_video
 
+from elbows_sim import make
+
 from .controller import JointObservation, TaskController, limit_step
 from .registry import load_controller
 
 
 def validate_in_sim(controller: TaskController, episodes: int, seed: int, max_step: float) -> dict[str, float]:
-    env = controller.env
-    successes = []
-    for episode in range(episodes):
-        env.reset(seed=seed + episode)
-        commanded = env.sim.joint_pos()[0].numpy()
-        controller.begin(commanded)
-        for _ in range(env.spec.max_episode_steps - 1):
-            positions = env.sim.joint_pos()[0].numpy()
-            joints = JointObservation(positions, env.sim.joint_vel()[0].numpy())
-            commanded = limit_step(controller.compute_action(joints), commanded, max_step)
-            env.step(env.sim.action_of(torch.as_tensor(commanded)[None]))
-        successes.append(float(env.task.metrics(env.sim)["success"][0]))
-    return {"success": float(np.mean(successes))}
+    with closing(make(controller.task_name, num_envs=1, **controller.task_kwargs)) as env:
+        successes = []
+        for episode in range(episodes):
+            env.reset(seed=seed + episode)
+            controller.task.target.copy_(env.task.target)
+            commanded = env.sim.joint_pos()[0].numpy()
+            controller.begin(commanded)
+            for _ in range(env.spec.max_episode_steps - 1):
+                positions = env.sim.joint_pos()[0].numpy()
+                joints = JointObservation(positions, env.sim.joint_vel()[0].numpy())
+                commanded = limit_step(controller.compute_action(joints), commanded, max_step)
+                env.step(env.sim.action_of(torch.as_tensor(commanded)[None]))
+            successes.append(float(env.task.metrics(env.sim)["success"][0]))
+        return {"success": float(np.mean(successes))}
 
 
 def preview(
@@ -46,21 +50,23 @@ def preview(
 ) -> tuple[list[torch.Tensor], float | None]:
     """Run the controller from `start` (rad) for `seconds` with the sim stepped directly (no episode resets),
     rendering every step. Returns the frames and the final distance to the goal."""
-    sim = controller.env.sim
-    env_ids = torch.tensor([0])
-    start_pose = torch.as_tensor(start, dtype=torch.float32)[None]
-    sim.set_joint_state(env_ids, start_pose, torch.zeros_like(start_pose))
-    commanded = start.astype(np.float32)
-    controller.begin(commanded)
-    frames = []
-    for _ in range(round(seconds / controller.control_dt)):
-        positions = sim.joint_pos()[0].numpy()
-        joints = JointObservation(positions, sim.joint_vel()[0].numpy())
-        commanded = limit_step(controller.compute_action(joints), commanded, max_step)
-        sim.set_action(sim.action_of(torch.as_tensor(commanded)[None]))
-        sim.step()
-        frames.append(sim.render(camera, env_ids, size, size)[0])
-    return frames, controller.goal_error(sim.joint_pos()[0].numpy())
+    with closing(make(controller.task_name, num_envs=1, **controller.task_kwargs)) as env:
+        sim = env.sim
+        env_ids = torch.tensor([0])
+        start_pose = torch.as_tensor(start, dtype=torch.float32)[None]
+        sim.set_joint_state(env_ids, start_pose, torch.zeros_like(start_pose))
+        commanded = start.astype(np.float32)
+        controller.begin(commanded)
+        frames = []
+        for _ in range(round(seconds / controller.control_dt)):
+            positions = sim.joint_pos()[0].numpy()
+            joints = JointObservation(positions, sim.joint_vel()[0].numpy())
+            commanded = limit_step(controller.compute_action(joints), commanded, max_step)
+            sim.set_action(sim.action_of(torch.as_tensor(commanded)[None]))
+            sim.step()
+            frames.append(sim.render(camera, env_ids, size, size)[0])
+        error = controller.goal_error(sim.joint_pos()[0].numpy())
+        return frames, error
 
 
 def add_parser(subparsers: argparse._SubParsersAction) -> None:
