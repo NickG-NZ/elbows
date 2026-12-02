@@ -1,5 +1,6 @@
 """Training plots: `plot_training(train.jsonl, reward.png)` draws a run's training episode return and, if it was
-evaluated, its evaluation score over environment steps, marking the best checkpoint and why training stopped.
+evaluated, its evaluation score over environment steps (success rate once any episode succeeds, else return),
+marking the best checkpoint and why training stopped.
 """
 
 from __future__ import annotations
@@ -25,7 +26,8 @@ def plot_training(log_path: Path, out_path: Path, stop_reason: str | None = None
     rows = read_rows(log_path)
     training = [row for row in rows if "ep_return" in row]
     evaluations = [row for row in rows if "eval_return" in row]
-    eval_key = "eval_success" if any("eval_success" in row for row in evaluations) else "eval_return"
+    # Success rate when it ever rose above zero; otherwise return, which then decided the best checkpoint.
+    eval_key = "eval_success" if any(row.get("eval_success", 0) > 0 for row in evaluations) else "eval_return"
     panels = 2 if evaluations else 1
     figure = Figure(figsize=(8, 3 * panels))
     axes = figure.subplots(panels, 1, sharex=True, squeeze=False)
@@ -38,6 +40,8 @@ def plot_training(log_path: Path, out_path: Path, stop_reason: str | None = None
         steps = [row["steps"] for row in evaluations]
         scores = [row[eval_key] for row in evaluations]
         evaluation_axis.plot(steps, scores, color=SERIES, lw=2, marker="o", markersize=4)
+        if eval_key == "eval_success":
+            evaluation_axis.set_ylim(-0.03, 1.03)
         best = [row for row in evaluations if row.get("eval_best")]
         if best:
             last_best = best[-1]
