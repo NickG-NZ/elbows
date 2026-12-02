@@ -1,4 +1,8 @@
+import dataclasses
+import json
+
 import torch
+from elbows_learn.plots import plot_training
 from elbows_learn.rl import MLPPolicy, PPOConfig, train
 from elbows_sim.evaluate import evaluate
 
@@ -9,7 +13,7 @@ def test_ppo_learns_reach(tmp_path):
     torch.manual_seed(0)
     env = elbows_sim.make("reach", backend="mujoco", num_envs=32, seed=0)
     rows = []
-    policy = train(env, PPOConfig(total_steps=150_000), rows.append)
+    policy = train(env, PPOConfig(total_steps=150_000), rows.append).policy
     returns = [r["ep_return"] for r in rows if "ep_return" in r]  # rows only have it when episodes finished
     first, best = returns[0], max(returns[-3:])
     assert best > first + 20, (first, best)
@@ -21,3 +25,59 @@ def test_ppo_learns_reach(tmp_path):
     torch.testing.assert_close(loaded.act(obs), policy.act(obs))
     stats, _ = evaluate(env, loaded, episodes=8)
     assert stats["return"] > first
+
+
+def small_reach():
+    return elbows_sim.make("reach", backend="mujoco", num_envs=8, seed=0)
+
+
+SMALL = PPOConfig(total_steps=8 * 32 * 40, eval_every=2)
+
+
+def test_stops_on_a_plateau_and_keeps_the_best():
+    rows = []
+    scores = iter([0.5, 0.9, 0.7, 0.8, 0.6, 1.0])
+    saved = []
+    result = train(
+        small_reach(),
+        dataclasses.replace(SMALL, patience=3),
+        rows.append,
+        evaluate=lambda policy: {"success": next(scores), "return": 0.0},
+        checkpoint=lambda policy, name: saved.append(name),
+    )
+    assert result.stop_reason == "plateau"
+    assert result.best_eval == {"success": 0.9, "return": 0.0}
+    # Evaluations every 2 iterations: 0.5 and 0.9 (best) at 2 and 4, then three without improvement.
+    assert result.iterations == 10
+    assert saved.count("best") == 2
+    assert rows[-1]["stop"] == "plateau"
+    for key in ("approx_kl", "clip_frac", "explained_var", "entropy", "epochs"):
+        assert key in rows[0], key
+
+
+def test_a_non_finite_loss_stops_training():
+    env = small_reach()
+    step = env.step
+
+    def nan_rewards(action):
+        result = step(action)
+        return dataclasses.replace(result, reward=torch.full_like(result.reward, float("nan")))
+
+    env.step = nan_rewards
+    rows = []
+    result = train(env, SMALL, rows.append)
+    assert result.stop_reason == "non-finite loss"
+    assert result.iterations == 1
+    assert all(torch.isfinite(p).all() for p in result.policy.model.parameters())
+
+
+def test_plots_a_run(tmp_path):
+    log = tmp_path / "train.jsonl"
+    rows = [
+        {"iter": 1, "steps": 100, "ep_return": 1.0},
+        {"iter": 2, "steps": 200, "ep_return": 2.0, "eval_return": 3.0, "eval_success": 0.5, "eval_best": True},
+        {"iter": 3, "steps": 300, "ep_return": 2.5, "stop": "plateau"},
+    ]
+    log.write_text("\n".join(json.dumps(row) for row in rows))
+    out = plot_training(log, tmp_path / "reward.png")
+    assert out.stat().st_size > 1000

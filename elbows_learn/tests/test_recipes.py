@@ -23,7 +23,7 @@ def test_every_recipe_runs_one_iteration():
         torch.manual_seed(0)
         env = make(r.task, backend=r.backend, num_envs=num_envs, **r.task_kwargs)
         rows = []
-        policy = train(env, ppo, rows.append)
+        policy = train(env, ppo, rows.append).policy
         assert len(rows) == 1
         assert policy.act(env.reset(seed=0)).shape == (num_envs, env.spec.action_dim)
         env.close()

@@ -1,20 +1,14 @@
-"""Compact PPO for any `VecEnv` (continuous actions, Gaussian policy, GAE, observation normalisation).
-
-Truncated episodes are bootstrapped with the value of the pre-step state, the same approximation
-Isaac Lab's rsl_rl uses. It works with auto-resetting envs that don't expose the final observation.
+"""Compact PPO for any `VecEnv` (continuous actions, Gaussian policy, GAE, observation normalisation): its
+config, the actor-critic and the deployable policy. The training loop is in `training.py`.
 """
 
 from __future__ import annotations
 
-import time
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 import torch
 from torch import nn
-
-from elbows_sim import VecEnv
 
 
 @dataclass
@@ -33,6 +27,13 @@ class PPOConfig:
     hidden: tuple[int, ...] = (128, 128)
     init_log_std: float = -0.5
     obs_key: str = "policy"
+    # Stop an iteration's update epochs once the policy's approximate KL from the rollout policy exceeds this
+    # (None: never). Keeps a single iteration from moving the policy too far.
+    target_kl: float | None = 0.05
+    # Iterations between evaluations (0: none). Each evaluation also checkpoints the latest and best policies.
+    eval_every: int = 20
+    # Stop after this many evaluations in a row without a better score (None: run to total_steps).
+    patience: int | None = None
 
 
 class RunningNorm(nn.Module):
@@ -88,7 +89,8 @@ class MLPPolicy:
     """Deterministic inference wrapper implementing the `Policy` protocol."""
 
     def __init__(self, model: ActorCritic, obs_key: str = "policy"):
-        self.model, self.obs_key = model.eval(), obs_key
+        self.model = model.eval()
+        self.obs_key = obs_key
 
     @torch.no_grad()
     def act(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
@@ -121,77 +123,3 @@ class MLPPolicy:
         model = ActorCritic(ckpt["obs_dim"], ckpt["act_dim"], tuple(ckpt["hidden"]))
         model.load_state_dict(ckpt["state_dict"])
         return cls(model.to(device), ckpt["obs_key"]), ckpt
-
-
-def train(env: VecEnv, cfg: PPOConfig, log: Callable[[dict], None] = print) -> MLPPolicy:
-    dev, n, t_len = env.device, env.num_envs, cfg.rollout_steps
-    obs_dim, act_dim = env.spec.observations[cfg.obs_key].shape[0], env.spec.action_dim
-    ac = ActorCritic(obs_dim, act_dim, cfg.hidden, cfg.init_log_std).to(dev)
-    opt = torch.optim.Adam(ac.parameters(), lr=cfg.lr)
-
-    buf_x = torch.zeros(t_len, n, obs_dim, device=dev)
-    buf_a = torch.zeros(t_len, n, act_dim, device=dev)
-    buf_logp, buf_r, buf_done, buf_v = (torch.zeros(t_len, n, device=dev) for _ in range(4))
-
-    obs = env.reset()[cfg.obs_key]
-    iters = max(1, cfg.total_steps // (t_len * n))
-    start = time.perf_counter()
-    for it in range(iters):
-        ep_stats: dict[str, list[torch.Tensor]] = {}
-        with torch.no_grad():
-            for t in range(t_len):
-                ac.norm.update(obs)
-                x = ac.norm(obs)
-                dist = ac.dist(x)
-                a = dist.sample()
-                v = ac.value(x)
-                res = env.step(a)
-                buf_x[t], buf_a[t], buf_logp[t], buf_v[t] = x, a, dist.log_prob(a).sum(-1), v
-                buf_r[t] = res.reward + cfg.gamma * v * res.truncated.float()
-                buf_done[t] = (res.terminated | res.truncated).float()
-                for k, val in res.info.get("episode", {}).items():
-                    ep_stats.setdefault(k, []).append(val.float())
-                obs = res.obs[cfg.obs_key]
-
-            next_v = ac.value(ac.norm(obs))
-            adv = torch.zeros_like(buf_r)
-            gae = torch.zeros(n, device=dev)
-            for t in reversed(range(t_len)):
-                nonterminal = 1.0 - buf_done[t]
-                delta = buf_r[t] + cfg.gamma * next_v * nonterminal - buf_v[t]
-                gae = delta + cfg.gamma * cfg.gae_lambda * nonterminal * gae
-                adv[t] = gae
-                next_v = buf_v[t]
-            ret = adv + buf_v
-
-        b = t_len * n
-        fx, fa, flogp, fadv, fret = (z.reshape(b, *z.shape[2:]) for z in (buf_x, buf_a, buf_logp, adv, ret))
-        mb = b // cfg.minibatches
-        for _ in range(cfg.epochs):
-            perm = torch.randperm(b, device=dev)
-            for i in range(cfg.minibatches):
-                idx = perm[i * mb : (i + 1) * mb]
-                dist = ac.dist(fx[idx])
-                ratio = (dist.log_prob(fa[idx]).sum(-1) - flogp[idx]).exp()
-                a_mb = (fadv[idx] - fadv[idx].mean()) / (fadv[idx].std() + 1e-8)
-                pg = -torch.min(ratio * a_mb, ratio.clamp(1 - cfg.clip, 1 + cfg.clip) * a_mb).mean()
-                vf = (ac.value(fx[idx]) - fret[idx]).pow(2).mean()
-                ent = dist.entropy().sum(-1).mean()
-                loss = pg + cfg.vf_coef * vf - cfg.ent_coef * ent
-                opt.zero_grad()
-                loss.backward()
-                nn.utils.clip_grad_norm_(ac.parameters(), cfg.max_grad_norm)
-                opt.step()
-
-        steps = (it + 1) * b
-        row = {
-            "iter": it + 1,
-            "steps": steps,
-            "sps": int(steps / (time.perf_counter() - start)),
-            "pg_loss": round(pg.item(), 4),
-            "vf_loss": round(vf.item(), 4),
-            "std": round(ac.log_std.exp().mean().item(), 3),
-        }
-        row |= {f"ep_{k}": round(torch.cat(v).mean().item(), 3) for k, v in ep_stats.items()}
-        log(row)
-    return MLPPolicy(ac, cfg.obs_key)

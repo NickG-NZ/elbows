@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import functools
 import json
 from pathlib import Path
 
@@ -11,9 +12,10 @@ import torch
 from elbows_sim.backends import BACKENDS
 from elbows_sim.evaluate import evaluate, save_video
 
-from elbows_sim import make
+from elbows_sim import TaskEnv, make
 
 from .deploy import sim as deploy_sim
+from .plots import plot_training
 from .recipes import RECIPES, Recipe
 from .rl import MLPPolicy, train
 
@@ -49,34 +51,76 @@ def cmd_list(_: argparse.Namespace) -> None:
 
 
 def cmd_train(args: argparse.Namespace) -> None:
-    r = resolve(args)
-    out = Path(args.out or f"runs/{r.name}-{r.backend}-s{args.seed}")
+    recipe = resolve(args)
+    out = Path(args.out or f"runs/{recipe.name}-{recipe.backend}-s{args.seed}")
     out.mkdir(parents=True, exist_ok=True)
-    (out / "recipe.json").write_text(json.dumps(r.to_dict(), indent=2))
+    (out / "recipe.json").write_text(json.dumps(recipe.to_dict(), indent=2))
     torch.manual_seed(args.seed)
-    env = make(r.task, backend=r.backend, num_envs=r.num_envs, device=args.device, seed=args.seed, **r.task_kwargs)
-    log_f = (out / "train.jsonl").open("w")
+    env = make(
+        recipe.task,
+        backend=recipe.backend,
+        num_envs=recipe.num_envs,
+        device=args.device,
+        seed=args.seed,
+        **recipe.task_kwargs,
+    )
+    log_path = out / "train.jsonl"
+    log_file = log_path.open("w")
 
     def log(row: dict) -> None:
-        log_f.write(json.dumps(row) + "\n")
-        log_f.flush()
-        if row["iter"] % args.log_every == 0:
-            print(" ".join(f"{k}={v}" for k, v in row.items()), flush=True)
+        log_file.write(json.dumps(row) + "\n")
+        log_file.flush()
+        if row["iter"] % args.log_every == 0 or "eval_return" in row or "stop" in row:
+            print(" ".join(f"{key}={value}" for key, value in row.items()), flush=True)
 
-    policy = train(env, r.ppo, log)
-    env.close()
-    policy.save(out / "policy.pt", recipe=r.to_dict())
+    def checkpoint(policy: MLPPolicy, name: str) -> None:
+        # The best checkpoint is policy.pt, which eval and deploy load.
+        filename = "policy.pt" if name == "best" else f"policy_{name}.pt"
+        policy.save(out / filename, recipe=recipe.to_dict())
+
+    eval_env = None
+    evaluate_policy = None
+    if recipe.eval_episodes:
+        eval_env = make(
+            recipe.task,
+            backend=recipe.backend,
+            num_envs=min(recipe.num_envs, recipe.eval_episodes),
+            device=args.device,
+            seed=args.seed + 1,
+            **recipe.task_kwargs,
+        )
+        evaluate_policy = functools.partial(evaluate_stats, eval_env, recipe.eval_episodes, args.seed + 1)
+
+    stop_reason = "interrupted"
+    try:
+        result = train(env, recipe.ppo, log, evaluate=evaluate_policy, checkpoint=checkpoint)
+        stop_reason = result.stop_reason
+        if result.best_eval is None:
+            result.policy.save(out / "policy.pt", recipe=recipe.to_dict())
+        print(f"stopped: {stop_reason} after {result.iterations} iterations; best eval {result.best_eval}")
+    finally:
+        log_file.close()
+        env.close()
+        if eval_env is not None:
+            eval_env.close()
+        print(f"saved {plot_training(log_path, out / 'reward.png', stop_reason)}")
     print(f"saved {out / 'policy.pt'}")
-    if r.eval_episodes:
+    if recipe.eval_episodes:
         run_eval(
             out / "policy.pt",
-            backend=r.backend,
-            episodes=r.eval_episodes,
-            num_envs=min(r.num_envs, r.eval_episodes),
+            backend=recipe.backend,
+            episodes=recipe.eval_episodes,
+            num_envs=min(recipe.num_envs, recipe.eval_episodes),
             device=args.device,
             seed=args.seed,
             video=out / "eval.mp4",
         )
+
+
+def evaluate_stats(env: TaskEnv, episodes: int, seed: int, policy: MLPPolicy) -> dict[str, float]:
+    """Deterministic episodes' mean stats, for training's periodic evaluation."""
+    stats, _ = evaluate(env, policy, episodes, seed=seed)
+    return stats
 
 
 def run_eval(
