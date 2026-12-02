@@ -1,0 +1,28 @@
+# SO-101 actuators as robotd drives them: the stock STS3215 model (actuators.toml) plus what limits a commanded
+# motion on the robot, from robotd's default speed limit (`[robotd.safety]`) and the servo settings our rig uses
+# (`[motor_bus]` torque_limit = 600, acceleration = 50). Train policies meant for the robot with this file
+# (task kwarg `actuators = "actuators_robotd.toml"`); keep it in step with the robot's configuration.
+# Format: elbows_sim.formats.actuators. Kinds and their equations: elbows_sim.core.actuators.
+
+[default]
+type = "position_servo"
+
+stall_torque = 2.942
+no_load_speed = 4.717
+kp = 17.8
+kv = 0.0
+damping = 0.0
+armature = 0.028
+frictionloss = 0.052
+
+# Torque_Limit 600 (60 % of rated torque).
+torque_limit = 0.6
+# robotd's commanded speed limit (max_speed_rad_s = 1.0) is below the servo's Goal_Speed cap (1000 steps/s =
+# 1.53 rad/s), so it sets the setpoint's speed.
+max_speed = 1.0
+# Acceleration register 50: 50 × 100 steps/s² × 2π/4096 rad/step = 7.67 rad/s².
+max_acceleration = 7.67
+
+source = """Stock STS3215 model (actuators.toml) with the runtime's limits: robotd's speed limit, and the servos'
+Torque_Limit and Acceleration as configured on the SO-101 rig (2026-12-01). Not identified on our servos:
+the profile shape (trapezoidal, braking at max_acceleration) is assumed."""

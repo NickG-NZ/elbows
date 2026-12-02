@@ -10,10 +10,17 @@ import mujoco
 import numpy as np
 import torch
 
+from ..core.actuators import PositionServo
+from ..core.setpoint import SetpointProfile
 from ..core.sim import Sim
 from ..core.spec import SceneSpec
 from ..formats.urdf import urdf_links
 from .mujoco_model import load_model
+
+
+def servo_limits(actuators: list, field: str) -> np.ndarray:
+    """Each joint's setpoint limit `field` if a position servo drives it, else 0 (unlimited)."""
+    return np.array([getattr(a, field) if isinstance(a, PositionServo) else 0.0 for a in actuators])
 
 
 class MujocoSim(Sim):
@@ -43,6 +50,13 @@ class MujocoSim(Sim):
         self._ctrl_offset = np.where(zero, 0.0, (hi + lo) / 2)
         self._ctrl_gain_neg = np.where(zero, -lo, (hi - lo) / 2)
         self._ctrl_gain_pos = np.where(zero, hi, (hi - lo) / 2)
+
+        # Position servos whose setpoint is speed- or acceleration-limited move it every physics step.
+        servos = [acts.get(n) for n in scene.actuated_joints]
+        self._profile = SetpointProfile(
+            num_envs, servo_limits(servos, "max_speed"), servo_limits(servos, "max_acceleration")
+        )
+        self._goal = np.zeros((num_envs, len(scene.actuated_joints)))
 
         limited = m.jnt_limited[jids].astype(bool)
         rng = m.jnt_range[jids]
@@ -109,6 +123,9 @@ class MujocoSim(Sim):
     def set_action(self, action: torch.Tensor) -> None:
         a = self._np(action.clamp(-1, 1))
         ctrl = self._ctrl_offset + np.where(a < 0, self._ctrl_gain_neg, self._ctrl_gain_pos) * a
+        self._goal = ctrl
+        if self._profile.active:
+            return  # `step` moves the setpoints toward it
         for d, c in zip(self.datas, ctrl):
             d.ctrl[self._act_ids] = c
 
@@ -124,9 +141,17 @@ class MujocoSim(Sim):
     def step(self) -> None:
         self._sync()
         m = self.model
-        for d in self.datas:
+        if self._profile.active:
             for _ in range(self.scene.decimation):
-                mujoco.mj_step(m, d)
+                setpoints = self._profile.step(self._goal, self.scene.physics_dt)
+                for d, setpoint in zip(self.datas, setpoints):
+                    d.ctrl[self._act_ids] = setpoint
+                    mujoco.mj_step(m, d)
+        else:
+            for d in self.datas:
+                for _ in range(self.scene.decimation):
+                    mujoco.mj_step(m, d)
+        for d in self.datas:
             mujoco.mj_kinematics(m, d)  # mj_step leaves positions one substep stale; refresh frames
 
     def joint_pos(self) -> torch.Tensor:
@@ -167,6 +192,15 @@ class MujocoSim(Sim):
         for i in env_ids.tolist():
             mujoco.mj_resetData(self.model, self.datas[i])
             self._dirty.add(i)
+        self._hold_setpoints(env_ids.tolist())
+
+    def _hold_setpoints(self, env_ids: list[int]) -> None:
+        """Setpoints and goals at the envs' joint positions, at rest (after a reset or a set state)."""
+        positions = np.stack([self.datas[i].qpos[self._qpos_adr] for i in env_ids]) if env_ids else None
+        if positions is None:
+            return
+        self._profile.reset(env_ids, positions)
+        self._goal[env_ids] = positions
 
     def set_joint_state(self, env_ids: torch.Tensor, pos: torch.Tensor, vel: torch.Tensor) -> None:
         pos, vel = self._np(pos), self._np(vel)
@@ -174,6 +208,7 @@ class MujocoSim(Sim):
             self.datas[i].qpos[self._qpos_adr] = pos[k]
             self.datas[i].qvel[self._qvel_adr] = vel[k]
             self._dirty.add(i)
+        self._hold_setpoints(env_ids.tolist())
 
     def set_marker_pos(self, name: str, env_ids: torch.Tensor, pos: torch.Tensor) -> None:
         mocap_id, pos = self._markers[name], self._np(pos)

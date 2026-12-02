@@ -30,14 +30,14 @@ def add_actuator(
             a.ctrllimited, a.ctrlrange = True, joint.range.copy()
         case DCMotor():
             a.set_to_motor()
-            a.ctrllimited, a.ctrlrange = True, [-act.stall_torque, act.stall_torque]
+            a.ctrllimited, a.ctrlrange = True, [-act.max_torque, act.max_torque]
         case _:
             raise NotImplementedError(f"MuJoCo backend can't model {type(act).__name__} actuators yet")
 
     if isinstance(act, DCMotor):
         # Torque clip at stall plus back-EMF as (implicitly integrated) joint damping: the linear
         # torque-speed curve.
-        a.forcelimited, a.forcerange = True, [-act.stall_torque, act.stall_torque]
+        a.forcelimited, a.forcerange = True, [-act.max_torque, act.max_torque]
         joint.damping = [act.back_emf_damping + act.damping, 0.0, 0.0]
 
     if hard_stop is not None:

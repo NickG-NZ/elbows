@@ -55,6 +55,8 @@ class MjxSim(Sim):
         super().__init__(scene, num_envs, torch.device(device or default))
         # Reuse the CPU backend for MJCF loading, name lookup and validation, and later for rendering.
         self._cpu = MujocoSim(scene, num_envs=1)
+        if self._cpu._profile.active:
+            raise NotImplementedError("the mjx backend doesn't model servo setpoint speed/acceleration limits yet")
         m = self.model = self._cpu.model
         self._limits = self._cpu._limits.to(self.device)
         self._ctrl_offset = jnp.asarray(self._cpu._ctrl_offset, jnp.float32)

@@ -39,20 +39,28 @@ class Actuator:
 class DCMotor(Actuator):
     """A DC motor at a fixed supply voltage; the action is a torque command.
 
-        torque = clip(command, -stall_torque, +stall_torque) - (back_emf_damping + damping) * qd
+        torque = clip(command, -torque_limit * stall_torque, +torque_limit * stall_torque) - (back_emf_damping + damping) * qd
 
     The back-EMF term gives the linear torque-speed curve: full torque at rest, none at
-    `no_load_speed`, so a saturated, unloaded joint tops out there.
+    `no_load_speed`, so a saturated, unloaded joint tops out there. `torque_limit` is a driver's output cap (a
+    fraction of stall, e.g. a servo's Torque_Limit register); it doesn't change the motor's speed curve.
     """
 
     type: ClassVar[str] = "dc_motor"
     stall_torque: float  # N·m
     no_load_speed: float  # rad/s
+    torque_limit: float = 1.0  # fraction of stall_torque the driver allows
 
     def __post_init__(self) -> None:
         super().__post_init__()
         if self.stall_torque <= 0 or self.no_load_speed <= 0:
             raise ValueError("stall_torque and no_load_speed must be > 0")
+        if not 0 < self.torque_limit <= 1:
+            raise ValueError(f"torque_limit must be in (0, 1], got {self.torque_limit}")
+
+    @property
+    def max_torque(self) -> float:
+        return self.torque_limit * self.stall_torque
 
     @property
     def back_emf_damping(self) -> float:
@@ -64,7 +72,10 @@ class PositionServo(DCMotor):
     """A DCMotor driven by a position loop; the action is a target position across the joint's
     command range [lo, hi].
 
-        command = kp * (target - q) - kv * qd
+        command = kp * (setpoint - q) - kv * qd
+
+    The setpoint moves toward the target at up to `max_speed`, accelerating and braking at up to
+    `max_acceleration` (`elbows_sim.core.setpoint`); 0 means unlimited, so the setpoint is the target.
 
     `action_origin` says what a normalised action a in [-1, 1] means:
       "middle"  target = (lo + hi)/2 + a * (hi - lo)/2: the range's middle at 0, one gain throughout.
@@ -78,6 +89,8 @@ class PositionServo(DCMotor):
     kp: float  # N·m/rad
     kv: float = 0.0  # N·m·s/rad, derivative gain of the loop
     action_origin: str = "middle"
+    max_speed: float = 0.0  # rad/s of the setpoint; 0: unlimited
+    max_acceleration: float = 0.0  # rad/s² of the setpoint; 0: unlimited
 
     def __post_init__(self) -> None:
         super().__post_init__()
