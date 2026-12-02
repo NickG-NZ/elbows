@@ -12,8 +12,11 @@ from .base import Recipe
 SO101_POSE_PPO = Recipe(
     name="so101_pose_ppo",
     task="so101_pose",
-    description="SO-101 to a random joint pose, from state. Deployable with `elbows-deploy`.",
+    description="SO-101 to a random joint pose, from state, with the servos as robotd drives them.",
     num_envs=64,
+    # The servos' fitted response (~1 Hz, underdamped) and robotd's 1 rad/s cap: policies trained on the stock
+    # servo model oscillate on the robot. Episodes are 4 s, since the real servos take longer to arrive.
+    task_kwargs={"actuators": "actuators_robotd.toml", "max_episode_steps": 200},
     ppo=PPOConfig(
         total_steps=5_000_000,
         rollout_steps=32,
@@ -23,6 +26,8 @@ SO101_POSE_PPO = Recipe(
         gamma=0.99,
         hidden=(128, 128),
         init_log_std=-1.0,  # actions are target positions; start with modest exploration
+        eval_every=120,  # ~20 evaluations over the run
+        patience=8,  # stop after ~1M steps without a better evaluation
     ),
 )
 
