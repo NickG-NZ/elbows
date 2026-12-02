@@ -12,8 +12,9 @@ Enter (`--yes` skips this), so nothing moves unexpectedly, e.g. after a long bui
 The goal is the task's (see its controller's `goal_help`); `--random` picks one as training did. Ctrl-C (or
 `--duration`) puts robotd in Hold.
 
-Each control step (the task's rate) the runner reads robotd's latest state (positions and velocities, from robotd's
-state estimator), gets joint targets from the task's controller, keeps them within `--max-step` of robotd's commanded pose
+The runner waits on robotd's state topic and acts on the first new state at least one control period (the task's
+rate) after the last one it acted on, so the state it uses is always fresh. For each it gets joint targets from the
+task's controller (positions and velocities from robotd's state estimator), keeps them within `--max-step` of robotd's commanded pose
 (q_cmd) so robotd's jump check and speed limit stay satisfied, and publishes a plan. The plan starts at the
 state's stamp from q_cmd (robotd's target then), reaches the targets one control step later and holds them for
 `--hold-steps` more, so a late plan is still valid; a plan starting in the future would be replaced before
@@ -21,14 +22,21 @@ robotd got past its first waypoint. Past its end robotd holds, so a stalled poli
 
 Joints are matched by name between the task and robotd (`describe`); robot joints the task doesn't drive are
 held at their commanded position.
+
+At the end it prints the latency from a measured state to the command it led to, split into the state's age when
+read, the policy's compute time, and the wait until robotd applied the plan (the first state robotd published
+following it). `--latency-log FILE` also writes them per plan (CSV, ns). robotd and this process stamp with the
+same CLOCK_MONOTONIC, so this works on the robot's host, not from another machine.
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 
@@ -41,6 +49,8 @@ from .registry import load_controller
 SETTLE_S = 0.5
 # robotd publishes state every cycle; none this long means it isn't running.
 STATE_TIMEOUT_S = 0.5
+# How long to sleep between polls of the state topic.
+POLL_S = 0.0002
 
 
 @dataclass
@@ -60,6 +70,13 @@ class RunOptions:
     enable: bool = False
     # Start without asking.
     yes: bool = False
+    # Write per-plan latencies here (CSV).
+    latency_log: Path | None = None
+
+
+def monotonic_ns() -> int:
+    """CLOCK_MONOTONIC, the clock robotd stamps its states with."""
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC)
 
 
 class StateReader:
@@ -68,6 +85,8 @@ class StateReader:
     def __init__(self, subscriber: StateSubscriber):
         self.subscriber = subscriber
         self.last_stamp_ns = 0
+        # CLOCK_MONOTONIC when the last returned state was read.
+        self.read_ns = 0
 
     def next(self, timeout: float = STATE_TIMEOUT_S) -> JointState:
         """The first state newer than the last one returned."""
@@ -76,9 +95,62 @@ class StateReader:
             state = self.subscriber.latest()
             if state is not None and state.stamp_ns > self.last_stamp_ns:
                 self.last_stamp_ns = state.stamp_ns
+                self.read_ns = monotonic_ns()
                 return state
-            time.sleep(0.001)
+            time.sleep(POLL_S)
         raise SystemExit(f"no state from robotd for {timeout} s; is it running?")
+
+
+@dataclass
+class PlanTiming:
+    """One plan's way from robotd's measurement to robotd applying it (CLOCK_MONOTONIC ns)."""
+
+    seq: int
+    measured_ns: int
+    read_ns: int
+    published_ns: int
+    applied_ns: int | None = None
+
+
+@dataclass
+class LatencyLog:
+    """Each plan's timing; a plan counts as applied at the first state robotd published following it."""
+
+    plans: dict[int, PlanTiming] = field(default_factory=dict)
+
+    def published(self, plan: Plan, read_ns: int) -> None:
+        self.plans[plan.seq] = PlanTiming(plan.seq, plan.obs_stamp_ns, read_ns, monotonic_ns())
+
+    def observe(self, state: JointState) -> None:
+        timing = self.plans.get(state.plan_seq)
+        if timing is not None and timing.applied_ns is None:
+            timing.applied_ns = state.stamp_ns
+
+    def summary(self) -> str:
+        applied = [(t, t.applied_ns) for t in self.plans.values() if t.applied_ns is not None]
+        if not applied:
+            return "latency: no plan was seen applied"
+
+        def stats(label: str, values: list[int]) -> str:
+            ms = np.array(values) / 1e6
+            return f"{label} {np.median(ms):5.1f} / {np.percentile(ms, 95):5.1f} / {ms.max():5.1f}"
+
+        parts = [
+            stats("state age at read", [t.read_ns - t.measured_ns for t, _ in applied]),
+            stats("compute", [t.published_ns - t.read_ns for t, _ in applied]),
+            stats("until applied", [applied_ns - t.published_ns for t, applied_ns in applied]),
+            stats("total", [applied_ns - t.measured_ns for t, applied_ns in applied]),
+        ]
+        skipped = len(self.plans) - len(applied)
+        header = f"latency ms (median / 95th / max), {len(applied)} plans ({skipped} never applied):"
+        return header + "\n  " + "\n  ".join(parts)
+
+    def write(self, path: Path) -> None:
+        with path.open("w", newline="") as file:
+            writer = csv.writer(file)
+            writer.writerow(["seq", "measured_ns", "read_ns", "published_ns", "applied_ns"])
+            for t in self.plans.values():
+                writer.writerow([t.seq, t.measured_ns, t.read_ns, t.published_ns, t.applied_ns or ""])
 
 
 class PlanMaker:
@@ -166,23 +238,33 @@ def ensure_enabled(node: Node, states: StateReader, enable: bool) -> None:
     time.sleep(SETTLE_S)
 
 
-def follow(node: Node, states: StateReader, plans: PlanMaker, progress: Progress, options: RunOptions) -> None:
-    """Send a plan for each control step until `options.duration` passes (or Ctrl-C)."""
+def follow(
+    node: Node, states: StateReader, plans: PlanMaker, progress: Progress, latency: LatencyLog, options: RunOptions
+) -> None:
+    """Send a plan for each control period, on the first new state of it, until `options.duration` passes (or
+    Ctrl-C)."""
     publisher = None if options.dry_run else node.publisher("plan")
-    period = plans.controller.control_dt
+    period_ns = round(plans.controller.control_dt * 1e9)
     start = time.monotonic()
-    next_tick = start
+    last_acted_ns: int | None = None
+    previous_stamp_ns: int | None = None
     while options.duration is None or time.monotonic() - start < options.duration:
-        next_tick += period
-        time.sleep(max(0.0, next_tick - time.monotonic()))
         state = states.next()
+        latency.observe(state)
         if not options.dry_run and state.mode in ("disabled", "fault"):
             raise SystemExit(f"robotd went {state.mode}; stopping")
+        # robotd's cycle, from consecutive states: act within half a cycle of each period's start.
+        cycle_ns = 0 if previous_stamp_ns is None else state.stamp_ns - previous_stamp_ns
+        previous_stamp_ns = state.stamp_ns
+        if last_acted_ns is not None and state.stamp_ns - last_acted_ns < period_ns - cycle_ns // 2:
+            continue
+        last_acted_ns = state.stamp_ns
         plan = plans.next_plan(state)
         if publisher is None:
             print(f"plan {plan.seq}: targets {np.degrees(plan.waypoints[1]).round(1)} deg")
         else:
             publisher.publish(plan)
+            latency.published(plan, states.read_ns)
         progress.update(state)
 
 
@@ -201,15 +283,23 @@ def run(controller: TaskController, options: RunOptions) -> None:
         ensure_enabled(node, states, options.enable)
     plans = PlanMaker(controller, joint_index, options)
     progress = Progress(controller, joint_index)
+    latency = LatencyLog()
     controller.begin(states.next().q_meas[joint_index])
     try:
-        follow(node, states, plans, progress, options)
+        follow(node, states, plans, progress, latency, options)
     except KeyboardInterrupt:
         pass
     finally:
         if not options.dry_run:
             hold(node)
     print(f"final {progress.describe_error(states.next())}".rstrip())
+    if not options.dry_run:
+        for _ in range(3):  # the last plans' application
+            latency.observe(states.next())
+        print(latency.summary())
+        if options.latency_log is not None:
+            latency.write(options.latency_log)
+            print(f"wrote {options.latency_log}")
 
 
 def main() -> None:
@@ -228,6 +318,7 @@ def main() -> None:
     parser.add_argument("--enable", action="store_true", help="enable robotd if it is disabled")
     parser.add_argument("--deadband", type=float, default=2.0, help="deg: hold the goal pose once this close")
     parser.add_argument("--yes", action="store_true", help="start without asking for Enter")
+    parser.add_argument("--latency-log", type=Path, default=None, help="write per-plan latencies (CSV)")
     args = parser.parse_args()
 
     controller = load_controller(args.run, deadband=math.radians(args.deadband))
@@ -242,6 +333,7 @@ def main() -> None:
         dry_run=args.dry_run,
         enable=args.enable,
         yes=args.yes,
+        latency_log=args.latency_log,
     )
     run(controller, options)
 

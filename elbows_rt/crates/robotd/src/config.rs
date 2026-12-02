@@ -32,6 +32,8 @@
 //!
 //! [robotd.estimator]                # see `estimator`; shown: the default
 //! velocity_cutoff_hz = 20.0         # low-pass on velocities differentiated from positions
+//! device_velocity = true            # use a device's measured velocity where it has one (false:
+//!                                   # differentiate positions for every joint)
 //!
 //! [robotd.safety]                   # see `controller`; shown: the defaults
 //! max_speed_rad_s = 1.0             # commanded joint speed limit
@@ -75,12 +77,16 @@ pub struct Config {
 pub struct EstimatorSection {
     /// Cutoff of the low-pass filter on velocities differentiated from positions.
     pub velocity_cutoff_hz: f32,
+    /// Use a device's measured velocity where it has one; false differentiates positions for every joint
+    /// (e.g. when the device's own estimate lags, as a servo's speed register can).
+    pub device_velocity: bool,
 }
 
 impl Default for EstimatorSection {
     fn default() -> Self {
         Self {
             velocity_cutoff_hz: 20.0,
+            device_velocity: true,
         }
     }
 }

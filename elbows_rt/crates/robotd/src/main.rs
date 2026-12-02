@@ -191,7 +191,10 @@ fn run() -> Result<(), String> {
                     &robot,
                     Box::new(ClockTrigger::from_hz(cfg.rate_hz)),
                     devices,
-                    StateEstimator::new(cfg.estimator.velocity_cutoff_hz),
+                    StateEstimator::new(
+                        cfg.estimator.velocity_cutoff_hz,
+                        cfg.estimator.device_velocity,
+                    ),
                     controller,
                     rt_link,
                     FaultLimits {

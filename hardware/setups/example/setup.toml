@@ -84,6 +84,12 @@ max_jump_rad = 0.3            # refuse plans whose target now is further than th
 # q_min = [-2.0, -1.7, -1.7, -1.7, -2.8, -0.17]
 # q_max = [2.0, 1.7, 1.5, 1.7, 2.9, 1.9]
 
+# Joint state estimation: velocity from a device's measurement where it has one, else positions differentiated
+# and low-pass filtered.
+[robotd.estimator]
+device_velocity = true        # false: differentiate positions for every joint (a device's own estimate may lag)
+velocity_cutoff_hz = 20.0
+
 # Safety checks on every joint (robotd's controller).
 [robotd.safety]
 max_speed_rad_s = 1.0         # commanded joint speed limit
