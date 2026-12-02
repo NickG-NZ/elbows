@@ -15,9 +15,9 @@ from dataclasses import dataclass
 
 import numpy as np
 import torch
+from elbows_sim.core.actions import ActionMapping
 from elbows_sim.policies import Policy
-from elbows_tasks.actions import ActionMapping
-from elbows_tasks.so101_pose import PoseTask
+from elbows_sim.tasks.pose import PoseTask
 
 
 @dataclass

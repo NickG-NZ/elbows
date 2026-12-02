@@ -17,7 +17,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import torch
-from elbows_tasks.so101_pose import GRIPPER_FRAME, PoseTask
 
 from ..core.sim import Sim
 from ..core.spec import SceneSpec, TensorSpec
@@ -25,6 +24,7 @@ from ..core.task import Task
 from ..formats.urdf import urdf_joints
 from ..robots.so101 import so101_robot
 from ..scenes import ARM_TABLETOP
+from .pose import GRIPPER_FRAME, PoseTask
 
 # The point that must be inside the goal cone. The apex is the link shoulder_lift moves (its name differs
 # between URDFs).

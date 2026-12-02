@@ -17,7 +17,6 @@ members = [
     "elbows-learn",
     "elbows-rt",
     "elbows-sim",
-    "elbows-tasks",
 ]
 
 [[package]]
@@ -873,7 +872,6 @@ version = "0.1.0"
 source = { editable = "elbows_learn" }
 dependencies = [
     { name = "elbows-sim" },
-    { name = "elbows-tasks" },
     { name = "matplotlib" },
     { name = "torch" },
 ]
@@ -893,7 +891,6 @@ robot = [
 requires-dist = [
     { name = "elbows-rt", marker = "extra == 'robot'", editable = "elbows_rt/python" },
     { name = "elbows-sim", editable = "elbows_sim" },
-    { name = "elbows-tasks", editable = "elbows_tasks" },
     { name = "lerobot", extras = ["feetech"], marker = "python_full_version >= '3.12' and extra == 'lerobot'", specifier = "==0.7.0" },
     { name = "matplotlib", specifier = ">=3.8" },
     { name = "modal", marker = "extra == 'modal'", specifier = ">=1.0" },
@@ -918,7 +915,6 @@ name = "elbows-sim"
 version = "0.1.0"
 source = { editable = "elbows_sim" }
 dependencies = [
-    { name = "elbows-tasks" },
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "torch" },
@@ -940,7 +936,6 @@ video = [
 
 [package.metadata]
 requires-dist = [
-    { name = "elbows-tasks", editable = "elbows_tasks" },
     { name = "imageio", extras = ["ffmpeg"], marker = "extra == 'video'", specifier = ">=2.34" },
     { name = "jax", extras = ["cuda12"], marker = "sys_platform == 'linux' and extra == 'mjx'" },
     { name = "mujoco", marker = "extra == 'mjx'", specifier = ">=4.0.1" },
@@ -950,22 +945,6 @@ requires-dist = [
     { name = "torch", specifier = ">=2.4" },
 ]
 provides-extras = ["mujoco", "video", "mjx"]
-
-[[package]]
-name = "elbows-tasks"
-version = "0.1.0"
-source = { editable = "elbows_tasks" }
-dependencies = [
-    { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "torch" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "numpy", specifier = ">=1.26" },
-    { name = "torch", specifier = ">=2.4" },
-]
 
 [[package]]
 name = "etils"

@@ -4,8 +4,8 @@ from pathlib import Path
 
 import torch
 
-from .kinematics import UrdfKinematics
-from .urdf import urdf_joints
+from ..core.kinematics import UrdfKinematics
+from ..formats.urdf import urdf_joints
 
 GRIPPER_FRAME = "gripper_frame_link"
 SHOULDER_JOINT = "shoulder_lift"

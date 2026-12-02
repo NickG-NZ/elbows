@@ -5,7 +5,7 @@ description = "Simulator-agnostic robot environments, tasks and evaluation (MuJo
 requires-python = ">=3.11"
 # Keep core deps minimal: this package must install into Isaac Sim's own Python later.
 # Never depend on elbows-learn (enforced by tests/test_layering.py).
-dependencies = ["elbows-tasks", "torch>=2.4", "numpy>=1.26"]
+dependencies = ["torch>=2.4", "numpy>=1.26"]
 
 [project.optional-dependencies]
 mujoco = ["mujoco>=3.3"]
@@ -22,6 +22,3 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/elbows_sim"]
-
-[tool.uv.sources]
-elbows-tasks = { workspace = true }

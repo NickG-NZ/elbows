@@ -17,10 +17,9 @@ symlink to this file; edit `AGENTS.md`.
   `.notes/lessons.md` when you learn something the hard way.
 
 ## Modules
-- **`elbows_tasks/`: shared task behavior.** Pose goals, observations, action mappings, and URDF kinematics.
-  Depends on neither sim nor learn; simulation episode logic stays in `elbows_sim`.
-- **`elbows_sim/`: environments.** Task episode adapters and simulator backends behind one `Sim` interface. Only
-  `backends/` imports a simulator; a new backend must pass the backend contract tests.
+- **`elbows_sim/`: environments and tasks.** Shared task behavior, episode adapters, and simulator backends
+  behind one `Sim` interface. Task behavior and core utilities also serve hardware deployment without constructing
+  a simulator. Only `backends/` imports a simulator; a new backend must pass the backend contract tests.
 - **`elbows_learn/`: training and deployment.** Generic methods, `recipes/` (how to learn each task), and
   `deploy/` (a per-task controller that runs a trained policy in sim or on a robot). Depends on `elbows_sim`,
   never the reverse. In interactive sessions, ask before starting training runs. GPU work goes through Modal;

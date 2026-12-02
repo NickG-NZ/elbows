@@ -5,11 +5,11 @@ from __future__ import annotations
 from pathlib import Path
 
 import torch
+from elbows_sim.core.actions import ActionMapping
 from elbows_sim.core.actuators import PositionServo
+from elbows_sim.formats.urdf import urdf_joints
 from elbows_sim.robots.so101 import so101_robot
-from elbows_tasks.actions import ActionMapping
-from elbows_tasks.so101_pose import POSE_PARAMETERS, PoseTask
-from elbows_tasks.urdf import urdf_joints
+from elbows_sim.tasks.pose import POSE_PARAMETERS, PoseTask
 
 from ..rl import MLPPolicy
 from .controller import TaskController

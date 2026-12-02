@@ -26,11 +26,3 @@ def test_sim_never_imports_learn():
 def test_only_backends_import_simulators():
     offenders = [p for p in SRC.rglob("*.py") if "backends" not in p.parts and imports(p) & SIMULATORS]
     assert not offenders, offenders
-
-
-def test_shared_tasks_do_not_import_simulators_sim_or_learn():
-    tasks = SRC.parents[2] / "elbows_tasks" / "src" / "elbows_tasks"
-    paths = list(tasks.rglob("*.py"))
-    assert paths
-    forbidden = SIMULATORS | {"elbows_sim", "elbows_learn"}
-    assert not [path for path in paths if imports(path) & forbidden]

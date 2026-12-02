@@ -5,7 +5,7 @@ description = "Model training: RL now; VLAs, world models and neural simulators 
 requires-python = ">=3.11"
 # Online RL needs only these, so this stays installable into Isaac Sim's Python.
 # Put heavy deps for offline model training (transformers, lerobot, ...) in optional extras.
-dependencies = ["elbows-tasks", "elbows-sim", "torch>=2.4", "matplotlib>=3.8"]
+dependencies = ["elbows-sim", "torch>=2.4", "matplotlib>=3.8"]
 
 [project.optional-dependencies]
 modal = ["modal>=1.0"]  # cloud GPU runs (e.g. vla/pi05_libero.py)
@@ -27,4 +27,3 @@ packages = ["src/elbows_learn"]
 [tool.uv.sources]
 elbows-sim = { workspace = true }
 elbows-rt = { workspace = true }
-elbows-tasks = { workspace = true }

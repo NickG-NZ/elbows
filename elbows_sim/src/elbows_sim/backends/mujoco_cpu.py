@@ -9,8 +9,8 @@ from __future__ import annotations
 import mujoco
 import numpy as np
 import torch
-from elbows_tasks.actions import ActionMapping
 
+from ..core.actions import ActionMapping
 from ..core.actuators import PositionServo
 from ..core.setpoint import SetpointProfile
 from ..core.sim import Sim
