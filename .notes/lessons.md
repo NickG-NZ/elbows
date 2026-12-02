@@ -31,6 +31,14 @@ vs 7.0° for "measured = command"). The sim servo was far stiffer. Speed and acc
 NOT reproduce the oscillation; adding the fitted response did (1.14 Hz in sim vs 1.1–1.3 Hz on the arm). So the
 policy's slew-limited bang-bang command was exciting the servos' ~1 Hz resonance.
 
+**Closing the loop (2026-12-01, later).** Fed the recorded command, the fitted servo model reproduced the arm's
+shoulder oscillation; in closed loop the sim did not. Emulating robotd's command path in sim (100 Hz, plans anchored
+at the observed state, interpolated, speed-capped) showed plan interpolation adds almost nothing, while ~20 ms of
+state latency plus the servo's lagging velocity reading reproduce the arm's ~1.2 Hz swing. Measured since:
+elbows-deploy's own timer added 0-10 ms of state age (now event-driven: ~1 ms); robotd applies a plan at its next
+cycle (~9 ms at 100 Hz); the STS3215 speed register lags 20 ms vs 10 ms for a 40 Hz-filtered position difference.
+Model the remaining latency in training.
+
 **What to do.**
 - Anything between the policy and the actuators on the robot (rate limits, step limits, servo speed and
   acceleration caps, latency) must be in the sim during training, or the policy learns a strategy that only works
