@@ -38,6 +38,8 @@ state latency plus the servo's lagging velocity reading reproduce the arm's ~1.2
 elbows-deploy's own timer added 0-10 ms of state age (now event-driven: ~1 ms); robotd applies a plan at its next
 cycle (~9 ms at 100 Hz); the STS3215 speed register lags 20 ms vs 10 ms for a 40 Hz-filtered position difference.
 Model the remaining latency in training.
+Result: with those two fixes alone (no retraining) the policy stopped oscillating on the arm. Latency and
+observation lag in the deploy loop matter as much as the actuator model; measure them (elbows-deploy prints them).
 
 **What to do.**
 - Anything between the policy and the actuators on the robot (rate limits, step limits, servo speed and

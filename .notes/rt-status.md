@@ -55,6 +55,11 @@ so101_pose_ppo-fitted-s0) holds the goal on the arm: settles in ~3.2 s, all join
 after (2 deg deadband). Arrival still rings (shoulder_lift ~±7 deg, ~1.2 Hz, 3 swings), as the sim predicts.
 Action-rate penalty alone (0.5, 2) made policies stop short and dither: the observation lacks the previous action.
 
+2026-12-01 night: with the event-driven deploy loop (measured 10.0 ms median / 12.2 ms max from measurement to
+command, all 500 plans applied) and robotd differentiating positions for velocity (device_velocity = false, 40 Hz),
+the penalty-2 / previous-action policy (so101_pose_ppo-fitted-prev-rate2-s0) did not visibly oscillate on the arm
+and held the goal. Not recorded (no q_cmd/q_meas trace): confirm with a recorded run.
+
 Next (topics and Zenoh commands), plan blending, recording, the
 systemd watchdog, and the device trigger.
 
