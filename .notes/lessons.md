@@ -2,6 +2,22 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-01: plain `uv sync` removes extras, and `uv run` syncs
+
+`uv sync` (and `uv run` without `--no-sync`) makes the environment match exactly what is asked for, so it
+uninstalls the `robot` extra's bindings, and a later `uv run --extra robot` rebuilds them. Twice the bindings
+vanished between runs, and once a policy launch sat building Rust before starting the robot unexpectedly. On a
+robot: `uv sync --extra robot` once after code changes, then `uv run --no-sync ...`; elbows-deploy also asks for
+Enter before moving.
+
+## 2026-12-01: verify a system-ID model against the failure before training on it
+
+Adding the servo's spec-sheet limits (speed, acceleration, torque) to the sim did not reproduce the arm's
+oscillation; a response fitted to recorded command vs measured did. Check a model reproduces the hardware failure
+with the old policy, joint by joint (the shared fit made the gripper and elbow wrong), before spending a training
+run on it. Fit with least squares and hold out a run; adding effects that don't improve held-out error (gravity on
+the joint's own angle, friction, deadband here) isn't worth it.
+
 ## 2026-12-01: rate limits after the policy turn a position policy into an integrator (sim-to-real)
 
 **What happened.** The first SO-101 run of `so101_pose_ppo` (PPO, 50 Hz position targets, trained in MuJoCo)

@@ -60,8 +60,28 @@ command, all 500 plans applied) and robotd differentiating positions for velocit
 the penalty-2 / previous-action policy (so101_pose_ppo-fitted-prev-rate2-s0) did not visibly oscillate on the arm
 and held the goal. Not recorded (no q_cmd/q_meas trace): confirm with a recorded run.
 
-Next (topics and Zenoh commands), plan blending, recording, the
-systemd watchdog, and the device trigger.
+## Next steps (as of 2026-12-01)
+
+Policies on the SO-101:
+- **Does a policy without the action-change penalty now work?** The fitted no-penalty policy
+  (so101_pose_ppo-fitted-s0) rang on arrival (run 3) under the old loop; rerun it, recorded, with the
+  event-driven runner and position-differentiated velocity.
+- **Attribute the fix:** A/B from the folded pose, recorded: new runner + device velocity, and old runner +
+  differentiated velocity. Tells us whether loop latency or velocity lag mattered more.
+- **Model the measured loop in training:** a 10 ms old state and 40 Hz-filtered differentiated velocity in the
+  so101_pose sim (the "LatencyModel" below), so policies are trained for the loop they run in.
+- **Precision:** the penalty-2 policy stops a few degrees short (shoulder in sim, gripper before the per-joint
+  fit); the 2 deg deadband hides it. Try penalty 0.5 with the previous action observed and the latency model.
+- **Recorder as a tool:** `robotctl record` or a Python command (state with q_cmd, q_meas, qd_meas, plan_seq at
+  robotd's rate); every hardware run so far needed the scratch script.
+- **Servo model:** a proper gravity term (k * MuJoCo gravity torque on the full pose) needs recordings at varied
+  poses; contact tasks need compliance (soft actuator gains), not the behavioural response stage; mjx doesn't
+  support setpoint profiles/responses yet.
+- **robotd at 200 Hz:** halves the ~9 ms wait for robotd's next cycle; test the bus timing first.
+- **READMEs/AGENTS.md:** still describe old commands (elbows-learn deploy); waiting on the user's OK to update for
+  elbows-deploy, deploy-sim, `uv sync --extra robot`, `uv run --no-sync`.
+
+Runtime: plan blending, the systemd watchdog, the device trigger.
 
 ## Open questions
 
