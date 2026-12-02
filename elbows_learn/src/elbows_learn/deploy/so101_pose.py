@@ -26,7 +26,7 @@ class So101PoseController(TaskController):
     def observe(self, joints: JointObservation) -> dict[str, torch.Tensor]:
         positions = torch.as_tensor(joints.positions, dtype=torch.float32)[None]
         velocities = torch.as_tensor(joints.velocities, dtype=torch.float32)[None]
-        return self.task.observe_joints(positions, velocities)
+        return self.task.observe_joints(positions, velocities, self.previous_action)
 
     def set_goal(self, goal: list[float] | None, seed: int) -> None:
         """A goal pose in degrees, or None for one drawn as in training. Either way it must put the gripper in the

@@ -201,6 +201,7 @@ def run(controller: TaskController, options: RunOptions) -> None:
         ensure_enabled(node, states, options.enable)
     plans = PlanMaker(controller, joint_index, options)
     progress = Progress(controller, joint_index)
+    controller.begin(states.next().q_meas[joint_index])
     try:
         follow(node, states, plans, progress, options)
     except KeyboardInterrupt:

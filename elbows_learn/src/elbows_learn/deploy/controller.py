@@ -41,6 +41,8 @@ class TaskController(ABC):
         self.env = env
         # rad; 0 turns the deadband off.
         self.deadband = deadband
+        # The policy's last normalised action [1, joints], for tasks that observe it; set by `begin`.
+        self.previous_action: torch.Tensor | None = None
         # Per joint: holding its goal (inside the deadband).
         self.holding_goal = np.zeros(len(env.task.scene.actuated_joints), dtype=bool)
         self.joints: list[str] = list(env.task.scene.actuated_joints)
@@ -49,6 +51,13 @@ class TaskController(ABC):
         extremes = env.sim.target_of(torch.stack([-torch.ones(num_joints), torch.ones(num_joints)]))
         self.lower = extremes.min(0).values.numpy()
         self.upper = extremes.max(0).values.numpy()
+
+    def begin(self, positions: np.ndarray) -> None:
+        """Start a run from joint `positions` (rad): the previous action is the one holding them, as training's
+        episodes start."""
+        start = torch.as_tensor(positions, dtype=torch.float32)[None]
+        self.previous_action = self.env.sim.action_of(start)
+        self.holding_goal[:] = False
 
     @abstractmethod
     def observe(self, joints: JointObservation) -> dict[str, torch.Tensor]:
@@ -75,6 +84,7 @@ class TaskController(ABC):
         ranges. The policy's own normalised action becomes positions through the sim's actuator mapping. Joints
         inside the deadband get their goal instead."""
         action = self.policy.act(self.observe(joints))
+        self.previous_action = action.clone()
         targets = self.env.sim.target_of(action)[0].numpy()
         goal = self.goal_pose()
         if goal is not None:

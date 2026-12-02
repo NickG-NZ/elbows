@@ -1,5 +1,7 @@
 """Deploy controllers: the robot's joints give the sim's observation; goals and steps are checked."""
 
+import dataclasses
+
 import numpy as np
 import pytest
 import torch
@@ -83,3 +85,28 @@ def test_deadband_holds_each_joint_with_hysteresis(tmp_path):
     offsets[0] = np.radians(5.0)
     controller.compute_action(JointObservation(goal + offsets, still))
     assert not controller.holding_goal[0]
+
+
+def test_previous_action_observation_matches_the_sims(tmp_path):
+    recipe = RECIPES["so101_pose_ppo_smoke"]
+    task_kwargs = {**recipe.task_kwargs, "observe_previous_action": True}
+    env = make(recipe.task, num_envs=1, **task_kwargs)
+    obs_dim = env.spec.observations["policy"].shape[0]
+    assert obs_dim == 4 * env.spec.action_dim
+    torch.manual_seed(0)
+    path = tmp_path / "policy.pt"
+    saved = dataclasses.replace(recipe, task_kwargs=task_kwargs)
+    MLPPolicy(ActorCritic(obs_dim, env.spec.action_dim, (16,))).save(path, recipe=saved.to_dict())
+    env.close()
+
+    controller = load_controller(path)
+    env = controller.env
+    env.reset(seed=3)
+    positions = env.sim.joint_pos()
+    controller.begin(positions[0].numpy())
+    # After a reset the sim's previous action holds the start pose, as `begin` does.
+    torch.testing.assert_close(controller.previous_action, env.task.previous_action)
+    joints = JointObservation(positions[0].numpy(), env.sim.joint_vel()[0].numpy())
+    torch.testing.assert_close(controller.observe(joints)["policy"], env.task.observe(env.sim)["policy"])
+    controller.compute_action(joints)
+    assert not torch.equal(controller.previous_action, env.task.previous_action)  # now the policy's own action

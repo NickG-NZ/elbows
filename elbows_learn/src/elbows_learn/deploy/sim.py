@@ -31,6 +31,7 @@ def validate_in_sim(controller: TaskController, episodes: int, seed: int, max_st
     for episode in range(episodes):
         env.reset(seed=seed + episode)
         commanded = env.sim.joint_pos()[0].numpy()
+        controller.begin(commanded)
         for _ in range(env.spec.max_episode_steps - 1):
             positions = env.sim.joint_pos()[0].numpy()
             joints = JointObservation(positions, env.sim.joint_vel()[0].numpy())
@@ -50,6 +51,7 @@ def preview(
     start_pose = torch.as_tensor(start, dtype=torch.float32)[None]
     sim.set_joint_state(env_ids, start_pose, torch.zeros_like(start_pose))
     commanded = start.astype(np.float32)
+    controller.begin(commanded)
     frames = []
     for _ in range(round(seconds / controller.control_dt)):
         positions = sim.joint_pos()[0].numpy()

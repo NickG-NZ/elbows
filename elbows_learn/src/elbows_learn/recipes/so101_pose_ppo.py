@@ -16,7 +16,8 @@ SO101_POSE_PPO = Recipe(
     num_envs=64,
     # The servos' fitted response (~1 Hz, underdamped) and robotd's 1 rad/s cap: policies trained on the stock
     # servo model oscillate on the robot. Episodes are 4 s, since the real servos take longer to arrive.
-    task_kwargs={"actuators": "actuators_robotd.toml", "max_episode_steps": 200},
+    # The policy observes its previous action, so an action-rate penalty (task arg) is learnable.
+    task_kwargs={"actuators": "actuators_robotd.toml", "max_episode_steps": 200, "observe_previous_action": True},
     ppo=PPOConfig(
         total_steps=5_000_000,
         rollout_steps=32,

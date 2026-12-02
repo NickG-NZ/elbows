@@ -48,6 +48,7 @@ class So101Pose(Task):
         self_collision: bool = True,
         velocity_penalty: float = 0.001,
         action_rate_penalty: float = 0.0,
+        observe_previous_action: bool = False,
         goal_cone_elevation_deg: float = 45.0,
         goal_cone_half_angle_deg: float = 30.0,
     ):
@@ -74,6 +75,9 @@ class So101Pose(Task):
         # Cost on the squared change of the normalised action between steps: discourages reversing, chattering
         # commands, which excite slow, underdamped servos (see .notes/lessons.md).
         self.action_rate_penalty = action_rate_penalty
+        # Append the previous normalised action to the observation, so the policy can keep its targets steady
+        # (needed for the action-rate penalty to be learnable).
+        self.observe_previous_action = observe_previous_action
         elevation = torch.deg2rad(torch.tensor(goal_cone_elevation_deg))
         self.goal_cone_axis = torch.stack([torch.cos(elevation), torch.tensor(0.0), torch.sin(elevation)])
         self.goal_cone_cos = torch.cos(torch.deg2rad(torch.tensor(goal_cone_half_angle_deg)))
@@ -89,7 +93,8 @@ class So101Pose(Task):
         self.previous_action = torch.zeros(num_envs, self.num_joints, device=device)
 
     def observation_spec(self) -> dict[str, TensorSpec]:
-        return {"policy": TensorSpec((3 * self.num_joints,))}
+        parts = 4 if self.observe_previous_action else 3
+        return {"policy": TensorSpec((parts * self.num_joints,))}
 
     def sample_pose(self, n: int, rng: torch.Generator) -> torch.Tensor:
         """`n` random poses (rad) [n, joints], within `range_fraction` of each joint's range."""
@@ -128,14 +133,22 @@ class So101Pose(Task):
         return (q - self._mid) / self._half
 
     def observe(self, sim: Sim) -> dict[str, torch.Tensor]:
-        return self.observe_joints(sim.joint_pos(), sim.joint_vel())
+        return self.observe_joints(sim.joint_pos(), sim.joint_vel(), self.previous_action)
 
-    def observe_joints(self, positions: torch.Tensor, velocities: torch.Tensor) -> dict[str, torch.Tensor]:
-        """The observation from joint positions and velocities [num_envs, joints] alone, so a real robot's
-        joint state gives the same observation as the sim's."""
+    def observe_joints(
+        self, positions: torch.Tensor, velocities: torch.Tensor, previous_action: torch.Tensor | None = None
+    ) -> dict[str, torch.Tensor]:
+        """The observation from joint positions and velocities [num_envs, joints] (and, with
+        `observe_previous_action`, the previous normalised action) alone, so a real robot's joint state gives the
+        same observation as the sim's."""
         normalised = self._normalise(positions)
         target = self._normalise(self.target)
-        return {"policy": torch.cat([normalised, 0.1 * velocities, target - normalised], dim=-1)}
+        parts = [normalised, 0.1 * velocities, target - normalised]
+        if self.observe_previous_action:
+            if previous_action is None:
+                raise ValueError("this so101_pose observes the previous action: pass it")
+            parts.append(previous_action)
+        return {"policy": torch.cat(parts, dim=-1)}
 
     def _error(self, sim: Sim) -> torch.Tensor:
         return (sim.joint_pos() - self.target).abs().max(dim=-1).values
