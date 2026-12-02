@@ -24,10 +24,20 @@ rate toward the policy's side of the goal: an integrator of sign(target − comm
 arm passes the goal) is a limit cycle: amplitude ≈ slew rate × lag, period ≈ 4 × amplitude / slew rate
 (±10° at 57°/s ≈ 0.7–0.9 s).
 
+**The missing piece, from system identification** (same recording, nonlinear least squares of robotd's q_cmd →
+q_meas): the servos as configured (P gain 16, Torque_Limit 600, Acceleration 50) respond like an underdamped
+second-order system, natural frequency 6.73 rad/s (1.07 Hz), damping ratio 0.43, with no dead time (RMSE 1.1°
+vs 7.0° for "measured = command"). The sim servo was far stiffer. Speed and acceleration caps alone in the sim did
+NOT reproduce the oscillation; adding the fitted response did (1.14 Hz in sim vs 1.1–1.3 Hz on the arm). So the
+policy's slew-limited bang-bang command was exciting the servos' ~1 Hz resonance.
+
 **What to do.**
 - Anything between the policy and the actuators on the robot (rate limits, step limits, servo speed and
   acceleration caps, latency) must be in the sim during training, or the policy learns a strategy that only works
   without them. Model the deploy chain in the sim, not just the actuator.
+- Fit the actuator response from a recording (least squares, no grid search) and check the sim reproduces the
+  hardware behaviour with the old policy before retraining: a model that can't reproduce the failure won't fix it.
+  The response stage is behavioural (stiff actuator underneath): fine for free motion, wrong for contact.
 - Check a policy's step-to-step target change in sim before hardware: large chatter means it relies on targets
   being applied exactly.
 - Record q_cmd and q_meas for every hardware run: "does the command oscillate, or only the measurement?"
