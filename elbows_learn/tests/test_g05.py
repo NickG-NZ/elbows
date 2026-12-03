@@ -1,0 +1,200 @@
+"""Hardware-free contract tests for the G0.5 adapter."""
+
+from threading import Thread
+
+import numpy as np
+import pytest
+from elbows_learn.deploy.g05 import JointMapping, make_waypoints, require_fresh
+
+try:
+    import msgpack
+    from elbows_learn.vla.g05_protocol import PolicyClient, pack, unpack
+    from websockets.sync.server import serve
+except ImportError:
+    pytest.skip("requires the g05 extra", allow_module_level=True)
+
+
+def test_upstream_numpy_wire_format():
+    # Construct the server envelope directly, independently of our encoder.
+    expected = np.array([1.0, 2.0], dtype="<f4")
+    wire = msgpack.packb(
+        {"action": {"right_arm": {"__ndarray__": True, "data": expected.tobytes(), "shape": [2], "dtype": "<f4"}}}
+    )
+    np.testing.assert_array_equal(unpack(wire)["action"]["right_arm"], expected)
+    image = np.arange(18, dtype=np.uint8).reshape(2, 3, 3).transpose(2, 0, 1)
+    np.testing.assert_array_equal(unpack(pack({"image": image}))["image"], image)
+    with pytest.raises(ValueError, match="dtype"):
+        unpack(msgpack.packb({"__ndarray__": True, "dtype": "O", "shape": [1], "data": bytes(8)}))
+
+
+def test_cached_server_steps_become_chunk():
+    requests = []
+
+    def handler(socket):
+        socket.send(pack({"action_steps": 3}))
+        for chunk in range(2):
+            for step in range(3):
+                requests.append(unpack(socket.recv()))
+                socket.send(
+                    pack(
+                        {
+                            "action": {"right_arm": np.full(6, chunk * 10 + step, dtype=np.float32)},
+                            "need_obs": step == 2,
+                        }
+                    )
+                )
+
+    with serve(handler, "127.0.0.1", 0) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        client = PolicyClient(f"ws://127.0.0.1:{server.socket.getsockname()[1]}")
+        try:
+            for chunk in range(2):
+                result = client.infer({"task": "pick up the cube"})
+                np.testing.assert_array_equal(result[:, 0], np.arange(3) + chunk * 10)
+        finally:
+            client.close()
+            server.shutdown()
+            thread.join(timeout=2)
+    assert requests == [{"task": "pick up the cube"}, {}, {}, {"task": "pick up the cube"}, {}, {}]
+
+
+def test_mapping_includes_independent_gripper_scale():
+    mapping = JointMapping([57, -57, 57, 57, 57, 100], [0, 90, 90, 0, 0, -10])
+    robot = np.array([0, -0.5, 0.5, 0, 0, 0.2])
+    model = mapping.to_model(robot)
+    assert model[-1] == 10
+    np.testing.assert_allclose(mapping.to_robot(model), robot, atol=1e-6)
+    with pytest.raises(ValueError):
+        JointMapping([0] * 6, [0] * 6)
+
+
+def test_plans_preserve_other_joints_and_bound_motion():
+    indices = np.array([5, 4, 3, 2, 1, 0])
+    command = np.zeros(7)
+    command[-1] = 0.7
+    actions = np.ones((4, 6))
+    waypoints = make_waypoints(actions, command, indices, np.full(6, -2), np.full(6, 2), 0.05)
+    np.testing.assert_allclose(waypoints[:, -1], 0.7)
+    assert np.max(np.abs(np.diff(waypoints, axis=0))) <= 0.050001
+    np.testing.assert_allclose(waypoints[0], command)
+    with pytest.raises(ValueError, match="outside"):
+        make_waypoints(actions * 3, command, indices, np.full(6, -2), np.full(6, 2), 0.05)
+    with pytest.raises(ValueError, match="invalid"):
+        make_waypoints(actions * np.nan, command, indices, np.full(6, -2), np.full(6, 2), 0.05)
+
+
+@pytest.mark.parametrize("stamps,now", [([0, 90], 100), ([101, 90], 100), ([30, 90], 100), ([80, 99], 100)])
+def test_stale_future_and_unsynchronized_observations_rejected(stamps, now):
+    with pytest.raises(ValueError):
+        require_fresh(stamps, now, max_age_ns=30, max_skew_ns=10)
+    require_fresh([90, 95], 100, max_age_ns=30, max_skew_ns=10)
+
+
+@pytest.mark.parametrize("execute", [False, True])
+@pytest.mark.parametrize("stale", [False, True])
+def test_runner_reads_topics_and_publishes_only_when_requested(tmp_path, monkeypatch, execute, stale):
+    import json
+    import time
+    from types import SimpleNamespace
+
+    from elbows_learn.deploy.g05 import JOINTS, clock_ns, run
+    from elbows_learn.vla import g05_protocol
+
+    elbows_rt = pytest.importorskip("elbows_rt")
+
+    config = tmp_path / "config.toml"
+    config.write_text("""frequency = 100
+[cameras]
+exterior = "scene"
+wrist_right = "wrist"
+[mapping]
+verified = true
+scale = [1, 1, 1, 1, 1, 1]
+offset = [0, 0, 0, 0, 0, 0]
+[limits]
+lower = [-2, -2, -2, -2, -2, -2]
+upper = [2, 2, 2, 2, 2, 2]
+""")
+    if stale:
+        config.write_text(config.read_text() + "max_observation_age = 0.008\n")
+    plans, calls, requests = [], [], []
+
+    class Node:
+        def __init__(self, *args):
+            pass
+
+        def call(self, service):
+            calls.append(service)
+            if service == "describe":
+                return {"joints": JOINTS, "cameras": ["scene", "wrist"]}
+            return {"ok": True, "message": "holding"}
+
+        def subscriber(self, topic):
+            assert topic == "state"
+            return SimpleNamespace(
+                latest=lambda: SimpleNamespace(
+                    stamp_ns=clock_ns(),
+                    q_cmd=np.zeros(6),
+                    q_meas=np.zeros(6),
+                    plan_seq=0,
+                    plans_rejected=0,
+                    mode="hold",
+                )
+            )
+
+        def camera(self, device):
+            assert device in ("scene", "wrist")
+            return SimpleNamespace(
+                latest=lambda: SimpleNamespace(stamp_ns=clock_ns(), rgb=np.zeros((4, 5, 3), dtype=np.uint8))
+            )
+
+        def publisher(self, topic):
+            calls.append("publisher")
+            assert topic == "plan"
+            return SimpleNamespace(publish=plans.append)
+
+    class Client:
+        steps = 2
+
+        def __init__(self, url):
+            pass
+
+        def infer(self, request):
+            requests.append(request)
+            time.sleep(0.01)
+            return np.full((2, 6), 0.1, dtype=np.float32)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(elbows_rt, "Node", Node)
+    monkeypatch.setattr(g05_protocol, "PolicyClient", Client)
+    monkeypatch.setattr("builtins.input", lambda prompt: "")
+    log = tmp_path / "run.jsonl"
+    run(
+        SimpleNamespace(
+            config=config,
+            execute=execute,
+            duration=0.08,
+            robot="test",
+            server="ws://test",
+            task="pick up cube",
+            log=log,
+        )
+    )
+    assert requests
+    assert requests[0]["images"]["exterior"].shape == (3, 4, 5)
+    assert requests[0]["state"]["right_arm"].shape == (6,)
+    records = [json.loads(line) for line in log.read_text().splitlines()]
+    assert any(row["kind"] == "state" for row in records)
+    assert any(row["kind"] == "prediction" for row in records)
+    assert ("publisher" in calls) is execute
+    assert ("hold" in calls) is execute
+    assert "enable" not in calls
+    if execute and not stale:
+        assert plans
+        assert plans[0].obs_stamp_ns < plans[0].t0_ns  # original inference stamp retained
+        assert plans[0].waypoints.shape == (3, 6)
+    else:
+        assert plans == []

@@ -26,7 +26,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use bytemuck::Zeroable;
-use numpy::{AllowTypeChange, PyArray1, PyArray2, PyArrayLike2, PyUntypedArrayMethods};
+use numpy::{
+    AllowTypeChange, IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayLike2, PyUntypedArrayMethods,
+};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use rt_core::Message;
@@ -173,6 +175,21 @@ impl Node {
                 "no Python subscriber for topic {other:?} (have: \"state\", \"plan\")"
             ))),
         }
+    }
+
+    /// Subscribe to a local robotd camera. Images are not bridged over Zenoh.
+    fn camera(&self, device: &str) -> PyResult<ImageSubscriber> {
+        if !matches!(self.inner.link(), Link::Local) {
+            return Err(PyValueError::new_err("camera topics are local-only"));
+        }
+        if device.is_empty() || device.contains('/') {
+            return Err(PyValueError::new_err("expected a camera device name"));
+        }
+        let inner = self
+            .inner
+            .subscriber(&rt_core::topics::camera(device))
+            .map_err(runtime_error)?;
+        Ok(ImageSubscriber { inner })
     }
 
     /// Call `callback` with each new message on `topic` ("state" or "plan") while the node spins
@@ -467,9 +484,67 @@ impl StateSubscriber {
     }
 }
 
+/// An owned RGB copy: no shared-memory sample survives into Python.
+#[pyclass(frozen, module = "elbows_rt")]
+struct ImageFrame {
+    #[pyo3(get)]
+    stamp_ns: u64,
+    #[pyo3(get)]
+    seq: u64,
+    rgb: numpy::ndarray::Array3<u8>,
+}
+
+impl ImageFrame {
+    fn from_image(image: &msgs::Image) -> PyResult<Self> {
+        let shape = (image.height as usize, image.width as usize, 3);
+        let expected = shape.0.checked_mul(shape.1).and_then(|n| n.checked_mul(3));
+        if image.format != msgs::PixelFormat::Rgb8 as u32
+            || shape.0 == 0
+            || shape.1 == 0
+            || expected != Some(image.len as usize)
+            || image.len as usize > msgs::MAX_IMAGE_BYTES
+        {
+            return Err(PyValueError::new_err("invalid RGB8 camera frame"));
+        }
+        let rgb = numpy::ndarray::Array3::from_shape_vec(shape, image.pixels().to_vec())
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(Self {
+            stamp_ns: image.stamp_ns,
+            seq: image.seq,
+            rgb,
+        })
+    }
+}
+
+#[pymethods]
+impl ImageFrame {
+    /// HWC RGB uint8 pixels, copied independently of the shared-memory publisher.
+    #[getter]
+    fn rgb<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray3<u8>> {
+        self.rgb.clone().into_pyarray(py)
+    }
+}
+
+#[pyclass(unsendable, module = "elbows_rt")]
+struct ImageSubscriber {
+    inner: rt_node::Subscriber<msgs::Image>,
+}
+
+#[pymethods]
+impl ImageSubscriber {
+    fn latest(&self) -> PyResult<Option<ImageFrame>> {
+        self.inner
+            .latest_with(ImageFrame::from_image)
+            .map_err(runtime_error)?
+            .transpose()
+    }
+}
+
 #[pymodule]
 fn _rt(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Node>()?;
+    module.add_class::<ImageFrame>()?;
+    module.add_class::<ImageSubscriber>()?;
     module.add_class::<JointState>()?;
     module.add_class::<Plan>()?;
     module.add_class::<PlanPublisher>()?;
@@ -479,4 +554,53 @@ fn _rt(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("MAX_WAYPOINTS", MAX_WAYPOINTS)?;
     module.add("DEFAULT_ENDPOINT", rt_node::DEFAULT_ENDPOINT)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+
+    #[test]
+    fn camera_frame_owns_pixels_after_publisher_drops() {
+        let robot = format!("py-image-{}", std::process::id());
+        let node = rt_node::Node::new(&robot, "test", Link::Local).unwrap();
+        let topic = rt_core::topics::camera("wrist");
+        let publisher = node.publisher(&topic).unwrap();
+        let subscriber = node.subscriber(&topic).unwrap();
+        publisher
+            .publish_with(|image| {
+                image.stamp_ns = 123;
+                image.seq = 7;
+                image.width = 2;
+                image.height = 1;
+                image.format = msgs::PixelFormat::Rgb8 as u32;
+                image.len = 6;
+                image.data[..6].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+            })
+            .unwrap();
+        let frame = subscriber
+            .latest_with(ImageFrame::from_image)
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        drop(publisher);
+        assert_eq!(frame.stamp_ns, 123);
+        assert_eq!(frame.seq, 7);
+        assert_eq!(frame.rgb.shape(), &[1, 2, 3]);
+        assert_eq!(frame.rgb.as_slice().unwrap(), &[1, 2, 3, 4, 5, 6]);
+        assert!(subscriber.latest_with(|_| ()).unwrap().is_none());
+    }
+
+    #[test]
+    fn malformed_camera_metadata_is_rejected() {
+        let mut image: Box<msgs::Image> = bytemuck::zeroed_box();
+        image.width = u32::MAX;
+        image.height = u32::MAX;
+        assert!(ImageFrame::from_image(&image).is_err());
+        image.width = 1;
+        image.height = 1;
+        image.format = msgs::PixelFormat::Rgb8 as u32;
+        image.len = 2;
+        assert!(ImageFrame::from_image(&image).is_err());
+    }
 }
