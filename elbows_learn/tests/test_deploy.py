@@ -11,12 +11,12 @@ from elbows_learn.recipes import RECIPES
 from elbows_learn.rl import MLPPolicy
 from elbows_learn.rl.ppo import ActorCritic
 
-from elbows_sim import make
+from elbows_sim import make_task_env
 
 
 def save_checkpoint(tmp_path, recipe_name="so101_pose_ppo_smoke"):
     recipe = RECIPES[recipe_name]
-    env = make(recipe.task, num_envs=1, **recipe.task_kwargs)
+    env = make_task_env(recipe.task, num_envs=1, **recipe.task_kwargs)
     obs_dim = env.spec.observations["policy"].shape[0]
     action_dim = env.spec.action_dim
     env.close()
@@ -34,7 +34,7 @@ def test_loads_the_tasks_controller(tmp_path):
 
 def test_observation_matches_the_sims(tmp_path):
     controller = load_controller(save_checkpoint(tmp_path))
-    env = make(controller.task_name, num_envs=1, **controller.task_kwargs)
+    env = make_task_env(controller.task_name, num_envs=1, **controller.task_kwargs)
     env.reset(seed=3)
     controller.task.target.copy_(env.task.target)
     positions = env.sim.joint_pos()
@@ -91,7 +91,7 @@ def test_deadband_holds_each_joint_with_hysteresis(tmp_path):
 def test_previous_action_observation_matches_the_sims(tmp_path):
     recipe = RECIPES["so101_pose_ppo_smoke"]
     task_kwargs = {**recipe.task_kwargs, "observe_previous_action": True}
-    env = make(recipe.task, num_envs=1, **task_kwargs)
+    env = make_task_env(recipe.task, num_envs=1, **task_kwargs)
     obs_dim = env.spec.observations["policy"].shape[0]
     assert obs_dim == 4 * env.spec.action_dim
     torch.manual_seed(0)
@@ -101,7 +101,7 @@ def test_previous_action_observation_matches_the_sims(tmp_path):
     env.close()
 
     controller = load_controller(path)
-    env = make(controller.task_name, num_envs=1, **controller.task_kwargs)
+    env = make_task_env(controller.task_name, num_envs=1, **controller.task_kwargs)
     env.reset(seed=3)
     controller.task.target.copy_(env.task.target)
     positions = env.sim.joint_pos()
@@ -143,7 +143,7 @@ assert np.isfinite(targets).all()
 @pytest.mark.parametrize("actuators", [None, "actuators_robotd.toml"])
 def test_deployment_action_mapping_matches_sim(tmp_path, actuators):
     recipe = dataclasses.replace(RECIPES["so101_pose_ppo_smoke"], task_kwargs={"actuators": actuators})
-    env = make(recipe.task, num_envs=1, **recipe.task_kwargs)
+    env = make_task_env(recipe.task, num_envs=1, **recipe.task_kwargs)
     path = tmp_path / "policy.pt"
     MLPPolicy(ActorCritic(env.spec.observations["policy"].shape[0], env.spec.action_dim, (16,))).save(
         path, recipe=recipe.to_dict()

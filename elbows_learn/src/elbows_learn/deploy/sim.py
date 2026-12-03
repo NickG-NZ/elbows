@@ -22,14 +22,14 @@ import numpy as np
 import torch
 from elbows_sim.evaluate import save_video
 
-from elbows_sim import make
+from elbows_sim import make_task_env
 
 from .controller import JointObservation, TaskController, limit_step
 from .registry import load_controller
 
 
 def validate_in_sim(controller: TaskController, episodes: int, seed: int, max_step: float) -> dict[str, float]:
-    with closing(make(controller.task_name, num_envs=1, **controller.task_kwargs)) as env:
+    with closing(make_task_env(controller.task_name, num_envs=1, **controller.task_kwargs)) as env:
         successes = []
         for episode in range(episodes):
             env.reset(seed=seed + episode)
@@ -50,7 +50,7 @@ def preview(
 ) -> tuple[list[torch.Tensor], float | None]:
     """Run the controller from `start` (rad) for `seconds` with the sim stepped directly (no episode resets),
     rendering every step. Returns the frames and the final distance to the goal."""
-    with closing(make(controller.task_name, num_envs=1, **controller.task_kwargs)) as env:
+    with closing(make_task_env(controller.task_name, num_envs=1, **controller.task_kwargs)) as env:
         sim = env.sim
         env_ids = torch.tensor([0])
         start_pose = torch.as_tensor(start, dtype=torch.float32)[None]

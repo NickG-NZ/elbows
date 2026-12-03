@@ -3,11 +3,11 @@
 import torch
 from elbows_sim.tasks.so101_pose import GRIPPER_FRAME
 
-from elbows_sim import make
+from elbows_sim import make_task_env
 
 
 def test_targets_are_in_the_goal_cone():
-    env = make("so101_pose", num_envs=16)
+    env = make_task_env("so101_pose", num_envs=16)
     env.reset()
     task = env.task
     env_ids = torch.arange(16)
@@ -21,7 +21,7 @@ def test_targets_are_in_the_goal_cone():
 
 
 def test_kinematic_goal_checks_match_mujoco_without_mutating_state():
-    env = make("so101_pose", num_envs=64)
+    env = make_task_env("so101_pose", num_envs=64)
     task = env.task
     poses = task.sample_pose(64, torch.Generator().manual_seed(123))
     env.sim.set_joint_state(torch.arange(64), poses, torch.zeros_like(poses))

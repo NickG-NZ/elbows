@@ -30,7 +30,7 @@ def main() -> None:
     p.add_argument("--size", type=int, nargs=2, default=(640, 480), metavar=("W", "H"))
     a = p.parse_args()
 
-    env = elbows_sim.make("so101_dance", num_envs=1, **({"urdf": a.urdf} if a.urdf else {}))
+    env = elbows_sim.make_task_env("so101_dance", num_envs=1, **({"urdf": a.urdf} if a.urdf else {}))
     task, sim = env.task, env.sim
     ids = torch.zeros(1, dtype=torch.long, device=env.device)
     dt = sim.control_dt

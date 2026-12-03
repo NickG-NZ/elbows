@@ -1,4 +1,4 @@
-"""Build environments by name: `make("reach", backend="mujoco", num_envs=64)`."""
+"""Build environments by name: `make_task_env("reach", backend="mujoco", num_envs=64)`."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from .core.env import TaskEnv
 from .tasks.registry import TASKS
 
 
-def make(
+def make_task_env(
     task: str,
     backend: str = "mujoco",
     num_envs: int = 1,
@@ -17,7 +17,7 @@ def make(
     seed: int = 0,
     **task_kwargs,
 ) -> TaskEnv:
-    """Build a vectorised env, e.g. `elbows_sim.make("reach", backend="mujoco", num_envs=64)`."""
+    """Build a vectorised env, e.g. `elbows_sim.make_task_env("reach", backend="mujoco", num_envs=64)`."""
     if task not in TASKS:
         raise KeyError(f"unknown task {task!r}; choose from {sorted(TASKS)}")
     t = TASKS[task](**task_kwargs)

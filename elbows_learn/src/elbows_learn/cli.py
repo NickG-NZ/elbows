@@ -12,7 +12,7 @@ import torch
 from elbows_sim.backends import BACKENDS
 from elbows_sim.evaluate import evaluate, save_video
 
-from elbows_sim import TaskEnv, make
+from elbows_sim import TaskEnv, make_task_env
 
 from .deploy import sim as deploy_sim
 from .plots import plot_training
@@ -56,7 +56,7 @@ def cmd_train(args: argparse.Namespace) -> None:
     out.mkdir(parents=True, exist_ok=True)
     (out / "recipe.json").write_text(json.dumps(recipe.to_dict(), indent=2))
     torch.manual_seed(args.seed)
-    env = make(
+    env = make_task_env(
         recipe.task,
         backend=recipe.backend,
         num_envs=recipe.num_envs,
@@ -81,7 +81,7 @@ def cmd_train(args: argparse.Namespace) -> None:
     eval_env = None
     evaluate_policy = None
     if recipe.eval_episodes:
-        eval_env = make(
+        eval_env = make_task_env(
             recipe.task,
             backend=recipe.backend,
             num_envs=min(recipe.num_envs, recipe.eval_episodes),
@@ -134,7 +134,7 @@ def run_eval(
 ) -> None:
     policy, ckpt = MLPPolicy.load(checkpoint)
     r = ckpt["recipe"]
-    env = make(
+    env = make_task_env(
         r["task"], backend=backend or r["backend"], num_envs=num_envs, device=device, seed=seed, **r["task_kwargs"]
     )
     policy.to(env.device)

@@ -11,7 +11,7 @@ import elbows_sim
 
 def test_ppo_learns_reach(tmp_path):
     torch.manual_seed(0)
-    env = elbows_sim.make("reach", backend="mujoco", num_envs=32, seed=0)
+    env = elbows_sim.make_task_env("reach", backend="mujoco", num_envs=32, seed=0)
     rows = []
     policy = train(env, PPOConfig(total_steps=150_000), rows.append).policy
     returns = [r["ep_return"] for r in rows if "ep_return" in r]  # rows only have it when episodes finished
@@ -28,7 +28,7 @@ def test_ppo_learns_reach(tmp_path):
 
 
 def small_reach():
-    return elbows_sim.make("reach", backend="mujoco", num_envs=8, seed=0)
+    return elbows_sim.make_task_env("reach", backend="mujoco", num_envs=8, seed=0)
 
 
 SMALL = PPOConfig(total_steps=8 * 32 * 40, eval_every=2)

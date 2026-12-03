@@ -21,7 +21,7 @@ def backend(request) -> str:
 
 @pytest.fixture
 def env(backend):
-    e = elbows_sim.make("reach", backend=backend, num_envs=N)
+    e = elbows_sim.make_task_env("reach", backend=backend, num_envs=N)
     yield e
     e.close()
 
@@ -37,7 +37,7 @@ def test_spec_and_shapes(env):
 
 
 def test_reset_is_seeded(backend):
-    a, b = (elbows_sim.make("reach", backend=backend, num_envs=N) for _ in range(2))
+    a, b = (elbows_sim.make_task_env("reach", backend=backend, num_envs=N) for _ in range(2))
     torch.testing.assert_close(a.reset(seed=7)["policy"], b.reset(seed=7)["policy"])
     assert not torch.allclose(a.reset(seed=7)["policy"], a.reset(seed=8)["policy"])
 
@@ -116,7 +116,7 @@ def test_marker_and_target_agree(env):
 
 
 def test_auto_reset_and_episode_info(backend):
-    env = elbows_sim.make("reach", backend=backend, num_envs=N, max_episode_steps=5)
+    env = elbows_sim.make_task_env("reach", backend=backend, num_envs=N, max_episode_steps=5)
     env.reset(seed=0)
     for i in range(5):
         res = env.step(torch.zeros(N, 2))

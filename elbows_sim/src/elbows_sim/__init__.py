@@ -1,8 +1,8 @@
-"""elbows_sim: simulator-agnostic robot environments. `make()` (in `environments.py`) is the main entry point."""
+"""elbows_sim: simulator-agnostic robot environments. `make_task_env()` (in `environments.py`) is the main entry point."""
 
 from .backends.registry import available_backends, make_sim
 from .core import EnvSpec, SceneSpec, Sim, StepResult, Task, TaskEnv, TensorSpec, VecEnv
-from .environments import make
+from .environments import make_task_env
 from .tasks.registry import TASKS
 
 __all__ = [
@@ -16,6 +16,6 @@ __all__ = [
     "TensorSpec",
     "VecEnv",
     "available_backends",
-    "make",
     "make_sim",
+    "make_task_env",
 ]

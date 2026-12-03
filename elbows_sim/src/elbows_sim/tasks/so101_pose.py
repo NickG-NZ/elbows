@@ -8,7 +8,7 @@ drawn within `range_fraction` of each joint's range and redrawn until they are i
 safe workspace; it doesn't check clearance from the table along the way. Start poses are drawn from the whole
 `range_fraction` range.
 
-Works with the stock arm or any modified URDF: `make("so101_pose", urdf="~/so101_6dof.urdf")`.
+Works with the stock arm or any modified URDF: `make_task_env("so101_pose", urdf="~/so101_6dof.urdf")`.
 Actions and observations size themselves to the URDF's actuated joints (tree order).
 """
 

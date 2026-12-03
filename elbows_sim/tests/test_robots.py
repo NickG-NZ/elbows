@@ -127,7 +127,7 @@ def test_dc_motor_takes_torque_commands(backend, six_dof_urdf, tmp_path):
     near its no-load speed instead of holding a position."""
     f = tmp_path / "actuators.toml"
     f.write_text(f'[default]\n{SERVO}\n[joints.elbow_rotate]\ntype = "dc_motor"\nstall_torque = 2\nno_load_speed = 4\n')
-    env = elbows_sim.make("so101_pose", backend=backend, num_envs=1, urdf=six_dof_urdf, actuators=f)
+    env = elbows_sim.make_task_env("so101_pose", backend=backend, num_envs=1, urdf=six_dof_urdf, actuators=f)
     env.reset(seed=0)
     j = env.task.scene.actuated_joints.index("elbow_rotate")
     q = torch.zeros(1, 7, device=env.device)
@@ -146,7 +146,7 @@ def test_dc_motor_takes_torque_commands(backend, six_dof_urdf, tmp_path):
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_custom_urdf_loads_and_tracks(backend, six_dof_urdf):
-    env = elbows_sim.make("so101_pose", backend=backend, num_envs=2, urdf=six_dof_urdf)
+    env = elbows_sim.make_task_env("so101_pose", backend=backend, num_envs=2, urdf=six_dof_urdf)
     assert env.spec.action_dim == 7 and env.task.scene.actuated_joints[3] == "elbow_rotate"
     env.reset(seed=0)
     ids = torch.arange(2, device=env.device)
@@ -163,7 +163,7 @@ def test_custom_urdf_loads_and_tracks(backend, six_dof_urdf):
 
 
 def test_stock_so101_tracks_reachable_targets():
-    env = elbows_sim.make("so101_pose", backend="mujoco", num_envs=8)
+    env = elbows_sim.make_task_env("so101_pose", backend="mujoco", num_envs=8)
     env.reset(seed=0)
     for _ in range(90):  # episodes are 100 steps; stay inside the first one
         env.step((env.task.target - env.task._mid) / env.task._half)
@@ -177,7 +177,7 @@ def test_stock_so101_tracks_reachable_targets():
 
 def test_dance_reference_and_reward_ranking():
     """Copying the reference beats doing nothing; adding the analytic wrist correction beats both."""
-    env = elbows_sim.make("so101_dance", num_envs=8, max_episode_steps=60)
+    env = elbows_sim.make_task_env("so101_dance", num_envs=8, max_episode_steps=60)
     names = list(env.task.scene.actuated_joints)
     assert "wrist_flex" in names and not env.task.danced[names.index("wrist_flex")]
 
@@ -203,7 +203,7 @@ def test_dance_reference_and_reward_ranking():
 
 
 def test_dance_on_custom_urdf_dances_the_forearm_roll(six_dof_urdf):
-    env = elbows_sim.make("so101_dance", num_envs=2, urdf=six_dof_urdf, max_episode_steps=10)
+    env = elbows_sim.make_task_env("so101_dance", num_envs=2, urdf=six_dof_urdf, max_episode_steps=10)
     names = list(env.task.scene.actuated_joints)
     assert env.task.danced[names.index("elbow_rotate")]
     obs = env.reset(seed=0)
@@ -224,7 +224,7 @@ FLOOR_POSE = [-0.03, 1.11, -0.12, 0.35, -0.63, 0.63]  # reaching down into the f
 def test_servo_top_speed_matches_datasheet(backend, six_dof_urdf):
     """A saturated, unloaded joint tops out at (stall - friction) / back-EMF damping, just under the
     datasheet's no-load speed (0.222 s/60 deg = 4.72 rad/s)."""
-    env = elbows_sim.make("so101_pose", backend=backend, num_envs=1, urdf=six_dof_urdf)
+    env = elbows_sim.make_task_env("so101_pose", backend=backend, num_envs=1, urdf=six_dof_urdf)
     env.reset(seed=0)
     j = env.task.scene.actuated_joints.index("elbow_rotate")  # vertical axis: no gravity load
     q = torch.zeros(1, 7, device=env.device)
@@ -244,7 +244,7 @@ def test_servo_top_speed_matches_datasheet(backend, six_dof_urdf):
 
 
 def test_wrist_roll_hard_stop_and_command_range():
-    env = elbows_sim.make("so101_pose", num_envs=1)
+    env = elbows_sim.make_task_env("so101_pose", num_envs=1)
     j = env.task.scene.actuated_joints.index("wrist_roll")
     stop = env.sim.joint_limits()[j]
     torch.testing.assert_close(stop, torch.tensor([-163.4, 170.4]).deg2rad(), atol=1e-4, rtol=0)
@@ -303,7 +303,7 @@ def _make_with_robot(r):
 
 
 def test_robot_contacts_self_floor_and_clear():
-    env = elbows_sim.make("so101_pose", num_envs=3)
+    env = elbows_sim.make_task_env("so101_pose", num_envs=3)
     env.reset(seed=0)
     q = torch.tensor([HOME, SELF_POSE, FLOOR_POSE])
     env.sim.set_joint_state(torch.arange(3), q, torch.zeros_like(q))
@@ -313,7 +313,7 @@ def test_robot_contacts_self_floor_and_clear():
 
 
 def test_dance_ends_episode_on_collision():
-    env = elbows_sim.make("so101_dance", num_envs=2)
+    env = elbows_sim.make_task_env("so101_dance", num_envs=2)
     env.reset(seed=0)
     q = torch.tensor([SELF_POSE, HOME])
     env.sim.set_joint_state(torch.arange(2), q, torch.zeros_like(q))
@@ -326,11 +326,11 @@ def test_dance_ends_episode_on_collision():
 @pytest.mark.parametrize("bpm", [(60, 120), (100, 200), (120, 100), [0, 0]])
 def test_dance_rejects_unsafe_bpm(bpm):
     with pytest.raises(ValueError):
-        elbows_sim.make("so101_dance", num_envs=1, bpm=bpm)
+        elbows_sim.make_task_env("so101_dance", num_envs=1, bpm=bpm)
 
 
 def test_dance_accepts_bpm_list():
-    env = elbows_sim.make("so101_dance", num_envs=1, bpm=[100, 120])
+    env = elbows_sim.make_task_env("so101_dance", num_envs=1, bpm=[100, 120])
     assert env.task.bpm == (100.0, 120.0)
     env.close()
 
