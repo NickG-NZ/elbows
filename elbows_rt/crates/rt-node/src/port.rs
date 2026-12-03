@@ -88,7 +88,7 @@ impl<T: Message> Subscriber<T> {
     }
 
     /// Readable once something has arrived, until [`clear_wake`](Self::clear_wake): for waiting on
-    /// several subscribers at once, as [`Executor`](crate::Executor) does.
+    /// several subscribers at once, as [`Node::spin`](crate::Node::spin) does.
     pub fn wake_fd(&self) -> BorrowedFd<'_> {
         match self {
             Self::Ipc(s) => s.wake_fd(),

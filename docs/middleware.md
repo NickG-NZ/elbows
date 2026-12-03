@@ -259,26 +259,30 @@ node.call(&ENABLE, &())?;
   node. The claim lapses when its owner dies.
 - The backends' own types (`IpcNode`, `NetPublisher`, …) are for bridges and tests.
 
-**Waiting instead of polling.** Code off the RT thread sleeps until messages arrive, on either link:
+**Callbacks, or a subscriber you read yourself.** Code off the RT thread sleeps until messages
+arrive, on either link:
 
 ```rust
-let state = states.wait(Duration::from_millis(500))?;   // newest unread, or None after the timeout
+node.subscribe(&STATE, move |s| { /* plans.publish(…) */ })?;  // callback subscription
+node.spin(&stop)?;                                              // run callbacks until `stop` is set
 
-let mut executor = Executor::new();                     // callbacks, for several subscribers
-executor.subscribe(node.subscriber(&STATE)?, |s| { /* plans.publish(…) */ });
-executor.spin(&stop)?;                                  // until `stop` is set
+let states = node.subscriber(&STATE)?;                          // or read it yourself:
+let state = states.wait(Duration::from_millis(500))?;           // newest unread, or None after the timeout
 ```
 
+- `node.subscribe` registers a callback; `node.spin` (or `spin_once(timeout)`) sleeps until any of
+  the node's subscriptions has something, then runs their callbacks: a `Latest` topic's with the
+  newest message, a `Queue` topic's with each in order. Each node has one executor inside it, and
+  its callbacks run one at a time on the spinning thread (nodes are per-thread). A callback can't
+  subscribe or spin on its own node (`NodeError::InCallback`); service calls from it are fine,
+  because Zenoh delivers the reply on its own threads.
 - Every subscriber exposes a wake-up descriptor (`wake_fd`) that turns readable when something
   arrives, and `clear_wake` to consume it before reading. Local subscribers use their iceoryx2
   listener; network subscribers use a Unix socket pair that Zenoh's receive thread writes to
-  (coalesced the same way). `wait` and the `Executor` sleep in `poll` on these, so local and network
-  subscribers mix in one executor.
-- The `Executor` calls a `Latest` subscriber's callback with the newest message and a `Queue`
-  subscriber's with each in order. Callbacks run one at a time on the spinning thread, so they can
-  borrow that thread's ports.
-- Python has `wait(timeout)` on its subscribers. It releases the GIL while it sleeps and wakes every
-  100 ms to check for Ctrl-C.
+  (coalesced the same way). Spinning and `wait` sleep in `poll` on these.
+- Python has the same `node.subscribe(topic, callback)`, `node.spin()` and `node.spin_once(timeout)`,
+  and `wait(timeout)` on subscribers. They release the GIL while they sleep and wake every 100 ms to
+  check for Ctrl-C; a callback's exception stops the spin and is raised from it.
 - The RT thread doesn't wait: it polls its topics once per cycle, as below.
 
 ### Zenoh: the control plane and off-host topics (`rt-net`)

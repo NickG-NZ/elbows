@@ -11,9 +11,29 @@
 //! touches it. A node that publishes, subscribes or serves over the network announces itself, and
 //! shows up in `robotctl status` until it exits or its connection drops.
 //!
-//! Readers off the RT thread needn't poll: [`Subscriber::wait`] sleeps until a message arrives, and
-//! an [`Executor`] calls callbacks as messages arrive on any of several subscribers. Both work the
-//! same on either link. The RT thread polls instead, once per cycle, so its timing stays fixed.
+//! Two ways to read a topic, the same on either link:
+//!
+//! - **Callbacks:** [`Node::subscribe`] registers a callback, and [`Node::spin`] sleeps until messages
+//!   arrive and calls the callbacks. For policies, viewers and other event-driven code.
+//! - **A subscriber you read yourself:** [`Node::subscriber`] returns one to poll
+//!   ([`Subscriber::latest`]) or wait on ([`Subscriber::wait`]). The RT thread polls its topics once
+//!   per cycle this way, so its timing stays fixed.
+//!
+//! ```no_run
+//! # use rt_node::{Link, Node};
+//! # use rt_core::topics::{PLAN, STATE};
+//! # use std::sync::atomic::AtomicBool;
+//! # fn main() -> Result<(), rt_node::NodeError> {
+//! let node = Node::new("so101", "policy", Link::Local)?;
+//! let plans = node.publisher(&PLAN)?;
+//! node.subscribe(&STATE, move |state| {
+//!     // compute a plan from `state`, then `plans.publish(&plan)`
+//! #   let _ = (&plans, state);
+//! })?;
+//! node.spin(&AtomicBool::new(false))?;
+//! # Ok(())
+//! # }
+//! ```
 //!
 //! A node and its ports are `!Send` (iceoryx2's are): each thread creates its own, during setup.
 
@@ -21,7 +41,9 @@ mod executor;
 mod port;
 mod readiness;
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use rt_core::Message;
 use rt_core::services::Service;
@@ -31,7 +53,8 @@ use rt_net::{LivelinessToken, NetConfig, Session};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-pub use executor::{Executor, STOP_CHECK};
+use executor::Executor;
+pub use executor::STOP_CHECK;
 pub use port::{Publisher, Subscriber};
 pub use rt_net::{CALL_TIMEOUT, DEFAULT_ENDPOINT, NetError, NodeEvent, NodeWatch, Server};
 
@@ -54,6 +77,9 @@ pub enum NodeError {
     /// Waiting for messages failed (`poll`).
     #[error("waiting for messages: {0}")]
     Wait(std::io::Error),
+    /// A callback tried to subscribe or spin on the node that is running it.
+    #[error("can't subscribe or spin from inside one of the node's callbacks")]
+    InCallback,
 }
 
 pub struct Node {
@@ -64,6 +90,8 @@ pub struct Node {
     ipc: Option<IpcNode>,
     net: OnceCell<Session>,
     presence: OnceCell<LivelinessToken>,
+    /// Callback subscriptions. Borrowed mutably while callbacks run, so a callback can't reenter it.
+    executor: RefCell<Executor>,
 }
 
 impl Node {
@@ -82,6 +110,7 @@ impl Node {
             ipc,
             net: OnceCell::new(),
             presence: OnceCell::new(),
+            executor: RefCell::default(),
         })
     }
 
@@ -118,6 +147,62 @@ impl Node {
             Some(ipc) => Subscriber::Ipc(ipc.subscriber(topic)?),
             None => self.net_subscriber(topic)?,
         })
+    }
+
+    /// Call `callback` with what arrives on `topic` while the node spins ([`spin`](Self::spin),
+    /// [`spin_once`](Self::spin_once)): on a `Latest` topic the newest message (older unread ones are
+    /// skipped), on a `Queue` topic every message in order. Callbacks run one at a time on the
+    /// spinning thread; to answer, move a publisher into the callback. The messages came from other
+    /// processes: validate them before use.
+    pub fn subscribe<T: Message>(
+        &self,
+        topic: &Topic<T>,
+        callback: impl FnMut(T) + 'static,
+    ) -> Result<(), NodeError> {
+        let subscriber = self.subscriber(topic)?;
+        let mut executor = self
+            .executor
+            .try_borrow_mut()
+            .map_err(|_| NodeError::InCallback)?;
+        executor.subscribe(subscriber, callback);
+        Ok(())
+    }
+
+    /// Run callbacks until `stop` is set (checked at least every [`STOP_CHECK`]), sleeping while
+    /// nothing arrives.
+    pub fn spin(&self, stop: &AtomicBool) -> Result<(), NodeError> {
+        while !stop.load(Ordering::Relaxed) {
+            self.spin_once(Some(STOP_CHECK))?;
+        }
+        Ok(())
+    }
+
+    /// Wait up to `timeout` (`None`: until something arrives), then run the callbacks of every
+    /// subscription with something new. How many messages were handled: 0 after a timeout or a
+    /// signal.
+    pub fn spin_once(&self, timeout: Option<Duration>) -> Result<usize, NodeError> {
+        let ready = {
+            let executor = self
+                .executor
+                .try_borrow()
+                .map_err(|_| NodeError::InCallback)?;
+            executor.wait(timeout)?
+        };
+        self.executor
+            .try_borrow_mut()
+            .map_err(|_| NodeError::InCallback)?
+            .dispatch(&ready)
+    }
+
+    /// Sleep up to `timeout` until a callback subscription has something, without running any
+    /// callbacks; whether one has. For bindings that must release a lock while they sleep, then
+    /// `spin_once(Some(Duration::ZERO))` with it held.
+    pub fn wait_for_messages(&self, timeout: Option<Duration>) -> Result<bool, NodeError> {
+        let executor = self
+            .executor
+            .try_borrow()
+            .map_err(|_| NodeError::InCallback)?;
+        Ok(executor.wait(timeout)?.contains(&true))
     }
 
     /// Publish `topic` over the network whatever the link. For bridges.

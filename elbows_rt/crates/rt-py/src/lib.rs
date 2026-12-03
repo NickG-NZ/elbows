@@ -11,6 +11,8 @@
 //! plans = node.publisher("plan")
 //! state = states.latest()                              # JointState or None
 //! state = states.wait(0.5)                             # sleeps until one arrives; None after 0.5 s
+//! node.subscribe("state", on_state)                    # or callbacks: on_state(JointState)
+//! node.spin()                                          # runs them until Ctrl-C or one raises
 //! plans.publish(Plan(seq, t0_ns=state.stamp_ns, obs_stamp_ns=state.stamp_ns, dt_ns=20_000_000,
 //!                    waypoints=waypoints))             # [n, joints] array, rad
 //! node.call("enable")                                  # robotd's reply, as a dict
@@ -19,11 +21,13 @@
 //! Topics are picked by name; each name has one message type, as in `rt_core::topics`. Ports are
 //! bound to the thread that made them (iceoryx2 ports aren't `Send`).
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use bytemuck::Zeroable;
 use numpy::{AllowTypeChange, PyArray1, PyArray2, PyArrayLike2, PyUntypedArrayMethods};
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use rt_core::Message;
 use rt_core::msgs::{self, MAX_JOINTS, MAX_WAYPOINTS, Mode};
@@ -66,16 +70,51 @@ fn wait_without_gil<T: Message>(
     }
 }
 
-/// A subscriber borrowed into `Python::detach`, which wants its closure `Send`.
-struct OnThisThread<'a, T: Message>(&'a rt_node::Subscriber<T>);
+/// A node or subscriber borrowed into `Python::detach`, which wants its closure `Send`.
+struct OnThisThread<'a, T>(&'a T);
 
-// SAFETY: `detach` runs the closure synchronously on the calling thread, so the subscriber (whose
-// iceoryx2 port isn't `Send`) is only ever used on the thread that owns it.
-unsafe impl<T: Message> Send for OnThisThread<'_, T> {}
+// SAFETY: `detach` runs the closure synchronously on the calling thread, so the node or subscriber
+// (whose iceoryx2 ports aren't `Send`) is only ever used on the thread that owns it.
+unsafe impl<T> Send for OnThisThread<'_, T> {}
 
-impl<T: Message> OnThisThread<'_, T> {
+impl<T: Message> OnThisThread<'_, rt_node::Subscriber<T>> {
     fn wait(self, timeout: Duration) -> Result<Option<T>, NodeError> {
         self.0.wait(timeout)
+    }
+}
+
+impl OnThisThread<'_, rt_node::Node> {
+    fn wait_for_messages(self, timeout: Duration) -> Result<bool, NodeError> {
+        self.0.wait_for_messages(Some(timeout))
+    }
+}
+
+/// The first exception a Python callback raised during a spin, re-raised by the spin.
+type CallbackError = Rc<RefCell<Option<PyErr>>>;
+
+/// A Rust callback that wraps each message for Python (`wrap`) and calls `callback` with it. After
+/// one raises, the rest of that spin's messages are dropped, so the exception surfaces promptly.
+fn python_callback<T, W>(
+    callback: Py<PyAny>,
+    error: CallbackError,
+    wrap: impl Fn(T) -> W + 'static,
+) -> impl FnMut(T) + 'static
+where
+    T: Message,
+    W: pyo3::PyClass + Into<pyo3::PyClassInitializer<W>>,
+{
+    move |message| {
+        if error.borrow().is_some() {
+            return;
+        }
+        // Callbacks run inside `spin_once`, which holds the GIL: attaching just gets its token.
+        let result = Python::attach(|py| {
+            let message = Py::new(py, wrap(message))?;
+            callback.call1(py, (message,)).map(drop)
+        });
+        if let Err(raised) = result {
+            *error.borrow_mut() = Some(raised);
+        }
     }
 }
 
@@ -83,6 +122,7 @@ impl<T: Message> OnThisThread<'_, T> {
 #[pyclass(unsendable, module = "elbows_rt")]
 struct Node {
     inner: rt_node::Node,
+    callback_error: CallbackError,
 }
 
 #[pymethods]
@@ -95,7 +135,10 @@ impl Node {
     fn new(robot: &str, name: &str, remote: Option<String>) -> PyResult<Self> {
         let link = remote.map_or(Link::Local, Link::Remote);
         let inner = rt_node::Node::new(robot, name, link).map_err(runtime_error)?;
-        Ok(Self { inner })
+        Ok(Self {
+            inner,
+            callback_error: CallbackError::default(),
+        })
     }
 
     #[getter]
@@ -135,6 +178,81 @@ impl Node {
             other => Err(PyValueError::new_err(format!(
                 "no Python subscriber for topic {other:?} (have: \"state\", \"plan\")"
             ))),
+        }
+    }
+
+    /// Call `callback` with each new message on `topic` ("state" or "plan") while the node spins
+    /// (`spin`, `spin_once`): the newest, since both are latest-value topics. Callbacks run one at a
+    /// time on the spinning thread; one that raises stops the spin with its exception.
+    fn subscribe(&self, py: Python<'_>, topic: &str, callback: Py<PyAny>) -> PyResult<()> {
+        if !callback.bind(py).is_callable() {
+            return Err(PyTypeError::new_err("callback must be callable"));
+        }
+        let error = Rc::clone(&self.callback_error);
+        match topic {
+            "state" => {
+                let deliver = python_callback(callback, error, |inner| JointState { inner });
+                self.inner.subscribe(&STATE, deliver)
+            }
+            "plan" => {
+                let deliver = python_callback(callback, error, |plan| Plan {
+                    inner: Box::new(plan),
+                });
+                self.inner.subscribe(&PLAN, deliver)
+            }
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "no Python subscriber for topic {other:?} (have: \"state\", \"plan\")"
+                )));
+            }
+        }
+        .map_err(runtime_error)
+    }
+
+    /// Wait up to `timeout` seconds (None: until something arrives) for messages, then run the
+    /// callbacks of every subscription with something new. How many messages were handled: 0 after
+    /// the timeout. Sleeps without holding the GIL; Ctrl-C interrupts it.
+    #[pyo3(signature = (timeout = None))]
+    fn spin_once(&self, py: Python<'_>, timeout: Option<f64>) -> PyResult<usize> {
+        let deadline = timeout
+            .map(|t| {
+                Duration::try_from_secs_f64(t)
+                    .map_err(|e| PyValueError::new_err(format!("timeout {t}: {e}")))
+            })
+            .transpose()?
+            .map(|t| Instant::now() + t);
+        loop {
+            let slice = deadline.map_or(SIGNAL_CHECK, |d| {
+                d.saturating_duration_since(Instant::now())
+                    .min(SIGNAL_CHECK)
+            });
+            let node = OnThisThread(&self.inner);
+            let ready = py
+                .detach(move || node.wait_for_messages(slice))
+                .map_err(runtime_error)?;
+            if ready {
+                let handled = self
+                    .inner
+                    .spin_once(Some(Duration::ZERO))
+                    .map_err(runtime_error)?;
+                if let Some(raised) = self.callback_error.borrow_mut().take() {
+                    return Err(raised);
+                }
+                if handled > 0 {
+                    return Ok(handled);
+                }
+            }
+            py.check_signals()?;
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                return Ok(0);
+            }
+        }
+    }
+
+    /// Run callbacks until Ctrl-C or a callback raises, sleeping while nothing arrives.
+    fn spin(&self, py: Python<'_>) -> PyResult<()> {
+        loop {
+            self.spin_once(py, None)?;
         }
     }
 
