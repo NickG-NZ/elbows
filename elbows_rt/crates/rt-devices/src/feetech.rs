@@ -273,7 +273,8 @@ impl FeetechBus {
 
         // Check the table before opening the port.
         Self::check_table(&ranges, table).map_err(&config)?;
-        let io = SerialTransport::open(&port, baud).map_err(|e| config(e.to_string()))?;
+        let io: SerialTransport =
+            SerialTransport::open(&port, baud).map_err(|e| config(e.to_string()))?;
         Self::new(name, ranges, table, Box::new(io)).map_err(config)
     }
 
