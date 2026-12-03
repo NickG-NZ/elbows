@@ -5,20 +5,12 @@
 //! encodes or blocks: that, not the enum, is what keeps the RT thread real-time safe. The Zenoh
 //! variant allocates (encoding) and may lock, so it belongs off the RT thread.
 
-use std::os::fd::BorrowedFd;
-use std::time::{Duration, Instant};
-
 use rt_core::Message;
-use rt_core::topics::Pattern;
 use rt_ipc::{IpcPublisher, IpcSubscriber};
 use rt_net::{NetPublisher, NetSubscriber};
 
 use crate::NodeError;
-use crate::readiness::wait_readable;
 
-// The iceoryx2 variant is ~1.5 KB (its port and event endpoint), the Zenoh one ~100 bytes. Ports are
-// made once and live long, and boxing would add an indirection on the RT thread's path.
-#[allow(clippy::large_enum_variant)]
 pub enum Publisher<T: Message> {
     Ipc(IpcPublisher<T>),
     Net(NetPublisher<T>),
@@ -49,63 +41,12 @@ impl<T: Message> Publisher<T> {
     }
 }
 
-// The iceoryx2 variant is ~1.5 KB (its port and event endpoint), the Zenoh one ~100 bytes. Ports are
-// made once and live long, and boxing would add an indirection on the RT thread's path.
-#[allow(clippy::large_enum_variant)]
 pub enum Subscriber<T: Message> {
     Ipc(IpcSubscriber<T>),
     Net(NetSubscriber<T>),
 }
 
 impl<T: Message> Subscriber<T> {
-    pub fn pattern(&self) -> Pattern {
-        match self {
-            Self::Ipc(s) => s.pattern(),
-            Self::Net(s) => s.pattern(),
-        }
-    }
-
-    /// The newest unread message, waiting up to `timeout` for one if there is none yet. `None` if
-    /// nothing arrived in time, or a signal interrupted the wait (so a caller can check for Ctrl-C).
-    /// Sleeps while it waits. Not for the RT thread.
-    pub fn wait(&self, timeout: Duration) -> Result<Option<T>, NodeError> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            self.clear_wake()?;
-            if let Some(message) = self.latest()? {
-                return Ok(Some(message));
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Ok(None);
-            }
-            let ready =
-                wait_readable(&[self.wake_fd()], Some(remaining)).map_err(NodeError::Wait)?;
-            if !ready[0] && Instant::now() < deadline {
-                return Ok(None); // a signal
-            }
-        }
-    }
-
-    /// Readable once something has arrived, until [`clear_wake`](Self::clear_wake): for waiting on
-    /// several subscribers at once, as [`Node::spin`](crate::Node::spin) does.
-    pub fn wake_fd(&self) -> BorrowedFd<'_> {
-        match self {
-            Self::Ipc(s) => s.wake_fd(),
-            Self::Net(s) => s.wake_fd(),
-        }
-    }
-
-    /// Consume the wake-ups so far. Call before reading, so a message arriving after the read wakes
-    /// the reader again.
-    pub fn clear_wake(&self) -> Result<(), NodeError> {
-        match self {
-            Self::Ipc(s) => s.clear_wake()?,
-            Self::Net(s) => s.clear_wake(),
-        }
-        Ok(())
-    }
-
     /// The newest unread message, if any; older unread ones are discarded. It came from another
     /// process: validate it before use.
     pub fn latest(&self) -> Result<Option<T>, NodeError> {

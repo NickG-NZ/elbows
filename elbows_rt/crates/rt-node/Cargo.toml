@@ -12,7 +12,6 @@ rt-core.workspace = true
 rt-ipc.workspace = true
 rt-net.workspace = true
 bytemuck.workspace = true
-libc.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 

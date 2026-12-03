@@ -13,11 +13,12 @@
 //!
 //! Two ways to read a topic, the same on either link:
 //!
-//! - **Callbacks:** [`Node::subscribe`] registers a callback, and [`Node::spin`] sleeps until messages
-//!   arrive and calls the callbacks. For policies, viewers and other event-driven code.
-//! - **A subscriber you read yourself:** [`Node::subscriber`] returns one to poll
-//!   ([`Subscriber::latest`]) or wait on ([`Subscriber::wait`]). The RT thread polls its topics once
-//!   per cycle this way, so its timing stays fixed.
+//! - **Callbacks:** [`Node::subscribe`] registers a callback, and [`Node::spin`] calls the callbacks
+//!   as messages arrive (checking every [`SPIN_PERIOD`]). For policies, viewers and other
+//!   event-driven code.
+//! - **A subscriber you read yourself:** [`Node::subscriber`] returns one to read when you choose
+//!   ([`Subscriber::latest`], [`Subscriber::drain`]). The RT thread reads its topics once per cycle
+//!   this way, so its timing stays fixed.
 //!
 //! ```no_run
 //! # use rt_node::{Link, Node};
@@ -39,11 +40,9 @@
 
 mod executor;
 mod port;
-mod readiness;
 
 use std::cell::{OnceCell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use rt_core::Message;
 use rt_core::services::Service;
@@ -54,7 +53,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use executor::Executor;
-pub use executor::STOP_CHECK;
+pub use executor::SPIN_PERIOD;
 pub use port::{Publisher, Subscriber};
 pub use rt_net::{CALL_TIMEOUT, DEFAULT_ENDPOINT, NetError, NodeEvent, NodeWatch, Server};
 
@@ -75,8 +74,6 @@ pub enum NodeError {
     #[error(transparent)]
     Net(#[from] NetError),
     /// Waiting for messages failed (`poll`).
-    #[error("waiting for messages: {0}")]
-    Wait(std::io::Error),
     /// A callback tried to subscribe or spin on the node that is running it.
     #[error("can't subscribe or spin from inside one of the node's callbacks")]
     InCallback,
@@ -164,45 +161,27 @@ impl Node {
             .executor
             .try_borrow_mut()
             .map_err(|_| NodeError::InCallback)?;
-        executor.subscribe(subscriber, callback);
+        executor.subscribe(subscriber, topic.pattern, callback);
         Ok(())
     }
 
-    /// Run callbacks until `stop` is set (checked at least every [`STOP_CHECK`]), sleeping while
-    /// nothing arrives.
+    /// Run callbacks until `stop` is set, sleeping [`SPIN_PERIOD`] whenever nothing has arrived.
     pub fn spin(&self, stop: &AtomicBool) -> Result<(), NodeError> {
         while !stop.load(Ordering::Relaxed) {
-            self.spin_once(Some(STOP_CHECK))?;
+            if self.spin_once()? == 0 {
+                std::thread::sleep(SPIN_PERIOD);
+            }
         }
         Ok(())
     }
 
-    /// Wait up to `timeout` (`None`: until something arrives), then run the callbacks of every
-    /// subscription with something new. How many messages were handled: 0 after a timeout or a
-    /// signal.
-    pub fn spin_once(&self, timeout: Option<Duration>) -> Result<usize, NodeError> {
-        let ready = {
-            let executor = self
-                .executor
-                .try_borrow()
-                .map_err(|_| NodeError::InCallback)?;
-            executor.wait(timeout)?
-        };
+    /// Run the callbacks of every subscription with something new, without waiting. How many
+    /// messages were handled. For callers with their own loop.
+    pub fn spin_once(&self) -> Result<usize, NodeError> {
         self.executor
             .try_borrow_mut()
             .map_err(|_| NodeError::InCallback)?
-            .dispatch(&ready)
-    }
-
-    /// Sleep up to `timeout` until a callback subscription has something, without running any
-    /// callbacks; whether one has. For bindings that must release a lock while they sleep, then
-    /// `spin_once(Some(Duration::ZERO))` with it held.
-    pub fn wait_for_messages(&self, timeout: Option<Duration>) -> Result<bool, NodeError> {
-        let executor = self
-            .executor
-            .try_borrow()
-            .map_err(|_| NodeError::InCallback)?;
-        Ok(executor.wait(timeout)?.contains(&true))
+            .dispatch()
     }
 
     /// Publish `topic` over the network whatever the link. For bridges.

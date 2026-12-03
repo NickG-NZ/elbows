@@ -5586,7 +5586,6 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "iceoryx2",
- "libc",
  "rt-core",
  "thiserror 2.0.21",
 ]
@@ -5610,7 +5609,6 @@ name = "rt-node"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
- "libc",
  "rt-core",
  "rt-ipc",
  "rt-net",

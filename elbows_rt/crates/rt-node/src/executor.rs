@@ -1,18 +1,18 @@
-//! The node's callback subscriptions ([`Node::subscribe`](crate::Node::subscribe)): it sleeps until
-//! one of them has something new, then calls that subscription's callback. Nothing polls while
-//! nothing arrives. Each node has one; the node and its callbacks stay on one thread.
+//! The node's callback subscriptions ([`Node::subscribe`](crate::Node::subscribe)). Spinning checks
+//! each subscription with a non-blocking read and calls its callback; when none had anything it
+//! sleeps [`SPIN_PERIOD`]. Each node has one; the node and its callbacks stay on one thread.
 
-use std::os::fd::BorrowedFd;
 use std::time::Duration;
 
 use rt_core::Message;
 use rt_core::topics::Pattern;
 
-use crate::readiness::wait_readable;
 use crate::{NodeError, Subscriber};
 
-/// How often [`Node::spin`](crate::Node::spin) checks its stop flag when nothing arrives.
-pub const STOP_CHECK: Duration = Duration::from_millis(100);
+/// How long a spinning node sleeps when no subscription had anything: the most a callback lags its
+/// message. Off the RT thread nothing notices 1 ms, and a sleep costs far less than a wake-up path
+/// through every transport.
+pub const SPIN_PERIOD: Duration = Duration::from_millis(1);
 
 #[derive(Default)]
 pub(crate) struct Executor {
@@ -23,52 +23,40 @@ impl Executor {
     pub(crate) fn subscribe<T: Message>(
         &mut self,
         subscriber: Subscriber<T>,
+        pattern: Pattern,
         callback: impl FnMut(T) + 'static,
     ) {
         self.subscriptions.push(Box::new(Callback {
             subscriber,
+            pattern,
             callback,
         }));
     }
 
-    /// Sleep up to `timeout` (`None`: no limit) until a subscription has something. Which do: none
-    /// after a timeout or a signal.
-    pub(crate) fn wait(&self, timeout: Option<Duration>) -> Result<Vec<bool>, NodeError> {
-        let fds: Vec<BorrowedFd<'_>> = self.subscriptions.iter().map(|s| s.wake_fd()).collect();
-        wait_readable(&fds, timeout).map_err(NodeError::Wait)
-    }
-
-    /// Run the callbacks of the subscriptions marked `ready`. How many messages they got.
-    pub(crate) fn dispatch(&mut self, ready: &[bool]) -> Result<usize, NodeError> {
+    /// Pass what has arrived on every subscription to its callback. How many messages they got.
+    pub(crate) fn dispatch(&mut self) -> Result<usize, NodeError> {
         let mut handled = 0;
-        for (subscription, &ready) in self.subscriptions.iter_mut().zip(ready) {
-            if ready {
-                handled += subscription.dispatch()?;
-            }
+        for subscription in &mut self.subscriptions {
+            handled += subscription.dispatch()?;
         }
         Ok(handled)
     }
 }
 
 trait Subscription {
-    fn wake_fd(&self) -> BorrowedFd<'_>;
-    /// Clear the wake-up and pass what arrived to the callback. How many messages it got.
+    /// Pass what has arrived to the callback. How many messages it got.
     fn dispatch(&mut self) -> Result<usize, NodeError>;
 }
 
 struct Callback<T: Message, F> {
     subscriber: Subscriber<T>,
+    pattern: Pattern,
     callback: F,
 }
 
 impl<T: Message, F: FnMut(T)> Subscription for Callback<T, F> {
-    fn wake_fd(&self) -> BorrowedFd<'_> {
-        self.subscriber.wake_fd()
-    }
-
     fn dispatch(&mut self) -> Result<usize, NodeError> {
-        self.subscriber.clear_wake()?;
-        match self.subscriber.pattern() {
+        match self.pattern {
             Pattern::Latest => match self.subscriber.latest()? {
                 Some(message) => {
                     (self.callback)(message);
@@ -149,34 +137,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn wait_sleeps_until_a_message_arrives() {
-        let robot = robot("wait");
-        let node = Node::new(&robot, "reader", Link::Local).unwrap();
-        let states = node.subscriber(&STATE).unwrap();
-        let started = Instant::now();
-        assert!(states.wait(Duration::from_millis(50)).unwrap().is_none());
-        assert!(
-            started.elapsed() >= Duration::from_millis(50),
-            "waited out the timeout"
-        );
-
-        let _publishing = LaterPublisher::start(&robot, &STATE, &[5], Duration::from_millis(100));
-        let started = Instant::now();
-        let got = states.wait(Duration::from_secs(5)).unwrap();
-        assert_eq!(got.map(|s| s.cycle), Some(5));
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "woken, not timed out"
-        );
-    }
-
     /// Spin until `done` or 5 s pass, calling `each` before every spin.
     fn spin_until(node: &Node, mut each: impl FnMut(), done: impl Fn() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !done() && Instant::now() < deadline {
             each();
-            node.spin_once(Some(Duration::from_millis(20))).unwrap();
+            if node.spin_once().unwrap() == 0 {
+                std::thread::sleep(SPIN_PERIOD);
+            }
         }
     }
 

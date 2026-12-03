@@ -30,10 +30,7 @@ Network, Python and GPU jitter only affect when a plan arrives. They never affec
 └────────────────────────────┘ state, ts └────────────────────────────────────────────┘
 ```
 
-The real-time thread never touches the network, the GPU or the allocator, and never blocks on a lock.
-Its one socket operation is waking readers that sleep on its topics: a publish sends one non-blocking
-datagram on a local Unix socket to each reader that has cleared its wake-up since the last one, and
-nothing when no reader waits (see `middleware.md`, Messaging).
+The real-time thread never touches a socket, the GPU or the allocator, and never blocks on a lock.
 
 ## The plan
 

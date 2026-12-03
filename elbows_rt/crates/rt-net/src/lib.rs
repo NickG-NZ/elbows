@@ -17,7 +17,6 @@
 
 pub mod client;
 pub mod codec;
-mod inbox;
 pub mod keys;
 pub mod presence;
 pub mod pubsub;
@@ -45,9 +44,6 @@ pub enum NetError {
     Owned { key: String },
     #[error("decode: {0}")]
     Decode(String),
-    /// Setting up a subscriber's wake-up socket failed.
-    #[error("wake-up socket: {0}")]
-    Wake(#[from] std::io::Error),
 }
 
 pub(crate) fn zerr(e: impl std::fmt::Display) -> NetError {
