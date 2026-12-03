@@ -4,9 +4,11 @@
 //! Nothing here can block Zenoh: Zenoh delivers into each subscriber's buffer on its own receive
 //! thread, and a full buffer drops its oldest message (as iceoryx2 does) rather than making that
 //! thread wait, which would stall every subscriber on the session. The buffer is sized by the
-//! topic's pattern: 1 for `Latest`, `depth` for `Queue`.
+//! topic's pattern: 1 for `Latest`, `depth` for `Queue`. Each subscriber has its own buffer, so any
+//! number can [`wait`](NetSubscriber::wait) on a topic at once; the receive thread wakes each.
 
 use std::marker::PhantomData;
+use std::time::{Duration, Instant};
 
 use rt_core::topics::{Pattern, Topic};
 use zenoh::handlers::{RingChannel, RingChannelHandler};
@@ -41,6 +43,7 @@ impl<T, C: Codec<T>> NetPublisher<T, C> {
 
 pub struct NetSubscriber<T, C = Raw> {
     subscriber: zenoh::pubsub::Subscriber<RingChannelHandler<Sample>>,
+    pattern: Pattern,
     _types: PhantomData<fn() -> (T, C)>,
 }
 
@@ -57,8 +60,30 @@ impl<T, C: Codec<T>> NetSubscriber<T, C> {
             .map_err(zerr)?;
         Ok(Self {
             subscriber,
+            pattern: topic.pattern,
             _types: PhantomData,
         })
+    }
+
+    /// The next message, sleeping up to `timeout` until one arrives: on a `Latest` topic the newest
+    /// unread, on a `Queue` topic the oldest unread, so repeated calls see each in order. Messages
+    /// that don't decode as `T` are skipped. `None` if nothing arrived in time.
+    pub fn wait(&self, timeout: Duration) -> Option<T> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let first = self.subscriber.recv_deadline(deadline).ok().flatten()?;
+            let decode = |s: Sample| C::decode(&s.payload().to_bytes()).ok();
+            let next = match self.pattern {
+                Pattern::Latest => {
+                    let rest = std::iter::from_fn(|| self.subscriber.try_recv().ok().flatten());
+                    std::iter::once(first).chain(rest).filter_map(decode).last()
+                }
+                Pattern::Queue { .. } => decode(first),
+            };
+            if next.is_some() {
+                return next;
+            }
+        }
     }
 
     /// Every message still buffered, oldest first; undecodable ones as errors.
@@ -134,5 +159,45 @@ mod tests {
         let kept: Vec<u64> = queue.drain().map(|s| s.unwrap().cycle).collect();
         assert!(kept.len() <= 4, "a queue keeps its depth: {kept:?}");
         assert_eq!(kept.last(), Some(&2_001));
+    }
+
+    /// Several subscribers to one topic sleep in `wait` at once, and each gets the message.
+    #[test]
+    fn every_waiting_subscriber_gets_the_message() {
+        let endpoint = format!("tcp/127.0.0.1:{}", 20_000 + std::process::id() % 1000);
+        let a = open(&NetConfig::server(std::slice::from_ref(&endpoint))).unwrap();
+        let b = open(&NetConfig::client(&endpoint)).unwrap();
+        let out = NetPublisher::<JointState>::new(&a, "w", &QUEUE).unwrap();
+        let subs: Vec<_> = (0..3)
+            .map(|_| NetSubscriber::<JointState>::new(&b, "w", &QUEUE).unwrap())
+            .collect();
+        assert!(
+            subs[0].wait(Duration::from_millis(20)).is_none(),
+            "times out"
+        );
+        // Until connected, a publish goes nowhere: wait for the first to arrive, then clear.
+        assert!((0..200).any(|_| {
+            out.publish(&state(0)).unwrap();
+            subs.iter()
+                .all(|s| s.wait(Duration::from_millis(10)).is_some())
+        }));
+        std::thread::sleep(Duration::from_millis(50));
+        subs.iter().for_each(|s| s.drain().for_each(drop));
+
+        std::thread::scope(|scope| {
+            let waiters: Vec<_> = subs
+                .iter()
+                .map(|s| scope.spawn(move || s.wait(Duration::from_secs(5)).map(|m| m.cycle)))
+                .collect();
+            std::thread::sleep(Duration::from_millis(100));
+            out.publish(&state(1)).unwrap();
+            out.publish(&state(2)).unwrap();
+            for waiter in waiters {
+                assert_eq!(waiter.join().unwrap(), Some(1), "the oldest, in order");
+            }
+        });
+        for s in &subs {
+            assert_eq!(s.wait(Duration::from_secs(1)).map(|m| m.cycle), Some(2));
+        }
     }
 }

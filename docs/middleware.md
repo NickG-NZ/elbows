@@ -191,6 +191,13 @@ How `rt-ipc` maps these onto iceoryx2 (0.10), checked against its source and tes
   creates its own node and ports during setup. The RT thread creates its own before the loop.
 - `publish` and `receive` don't allocate. They may make syscalls when a peer connects or
   disconnects. Accepted for research robots; measure on the target.
+- **Waiting:** each topic has a companion iceoryx2 event service under the same name (iceoryx2 keys
+  services by name and messaging pattern). Each publisher holds a notifier and notifies after every
+  send; each subscriber holds its own listener, so every subscriber waiting on the topic wakes.
+  iceoryx2 coalesces: a listener gets one datagram, then nothing more until it clears, so a
+  subscriber that never waits costs one datagram ever, and the RT thread sends at most one
+  non-blocking datagram per waiting subscriber per publish. A failed notification doesn't fail the
+  publish; the waiting subscriber sleeps until its timeout.
 - **Samples live in their publisher's shared memory.** When a publisher drops, its subscribers lose
   the samples they hadn't read yet.
 
@@ -252,15 +259,24 @@ node.call(&ENABLE, &())?;
   node. The claim lapses when its owner dies.
 - The backends' own types (`IpcNode`, `NetPublisher`, …) are for bridges and tests.
 
-**Callbacks, or a subscriber you read yourself.** The same on either link:
+**Waiting, callbacks, or reading when you choose.** The same on either link:
 
 ```rust
 node.subscribe(&STATE, move |s| { /* plans.publish(…) */ })?;  // callback subscription
 node.spin(&stop)?;                                              // run callbacks until `stop` is set
 
-let states = node.subscriber(&STATE)?;                          // or read it yourself
-let state = states.latest()?;                                   // newest unread, or None
+let states = node.subscriber(&STATE)?;                          // or a subscriber of your own:
+let state = states.wait(Duration::from_millis(500))?;           // sleeps until the next arrives
+let state = states.latest()?;                                   // newest unread, or None at once
 ```
+
+- `subscriber.wait(timeout)` sleeps until the next message arrives: on a `Latest` topic the newest
+  unread, on a `Queue` topic the oldest unread, so repeated calls see each in order. `None` after
+  the timeout. Each subscriber wakes on its own, so any number, in any processes, can wait on one
+  topic at once. Each transport's own blocking wait does it: a local subscriber sleeps on its
+  iceoryx2 listener (above), a network one on its Zenoh ring buffer, which Zenoh's receive thread
+  fills. Python's `wait(timeout)` releases the GIL while it sleeps and wakes every 100 ms to check
+  for Ctrl-C.
 
 - `node.subscribe` registers a callback. `node.spin` checks every subscription with a non-blocking
   read and runs the callbacks of those with something new: a `Latest` topic's with the newest
@@ -271,14 +287,14 @@ let state = states.latest()?;                                   // newest unread
   thread (nodes are per-thread). A callback can't subscribe or spin on its own node
   (`NodeError::InCallback`); service calls from it are fine, because Zenoh delivers the reply on
   its own threads.
-- **Why poll rather than wake:** a node's topics can come over both transports, and neither can
-  wake a thread waiting on the other. Sleep-polling at 1 ms costs a fraction of a percent of a core
-  per spinning thread and no latency that a policy notices, and it keeps the RT thread's publish
-  free of syscalls.
+- **Why `spin` polls when `wait` doesn't:** one subscriber waits on its own transport, but a node's
+  subscriptions can span both, and neither transport can wake a thread waiting on the other.
+  Bridging them would take a wait primitive of our own over both; sleep-polling at 1 ms costs a
+  fraction of a percent of a core per spinning thread and no latency a policy notices.
 - Python has the same `node.subscribe(topic, callback)`, `node.spin()` and `node.spin_once()`.
   `spin` releases the GIL while it sleeps and stops on Ctrl-C or when a callback raises, re-raising
   its exception.
-- The RT thread doesn't spin: it reads its topics once per cycle, as below.
+- The RT thread neither waits nor spins: it reads its topics once per cycle, as below.
 
 ### Zenoh: the control plane and off-host topics (`rt-net`)
 

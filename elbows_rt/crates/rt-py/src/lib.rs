@@ -10,6 +10,7 @@
 //! states = node.subscriber("state")
 //! plans = node.publisher("plan")
 //! state = states.latest()                              # JointState or None
+//! state = states.wait(0.5)                             # sleeps until one arrives; None after 0.5 s
 //! node.subscribe("state", on_state)                    # or callbacks: on_state(JointState)
 //! node.spin()                                          # runs them until Ctrl-C or one raises
 //! plans.publish(Plan(seq, t0_ns=state.stamp_ns, obs_stamp_ns=state.stamp_ns, dt_ns=20_000_000,
@@ -22,6 +23,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use bytemuck::Zeroable;
 use numpy::{AllowTypeChange, PyArray1, PyArray2, PyArrayLike2, PyUntypedArrayMethods};
@@ -35,6 +37,50 @@ use rt_node::{Link, NodeError, SPIN_PERIOD};
 
 fn runtime_error(error: NodeError) -> PyErr {
     PyRuntimeError::new_err(error.to_string())
+}
+
+/// How often a waiting subscriber takes the GIL back to check for Ctrl-C.
+const SIGNAL_CHECK: Duration = Duration::from_millis(100);
+
+/// `subscriber.wait(timeout)` without holding the GIL, so other Python threads run meanwhile, and
+/// interruptible by Ctrl-C.
+fn wait_without_gil<T: Message>(
+    py: Python<'_>,
+    subscriber: &rt_node::Subscriber<T>,
+    timeout_s: f64,
+) -> PyResult<Option<T>> {
+    let timeout = Duration::try_from_secs_f64(timeout_s)
+        .map_err(|e| PyValueError::new_err(format!("timeout {timeout_s}: {e}")))?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        let slice = deadline
+            .saturating_duration_since(Instant::now())
+            .min(SIGNAL_CHECK);
+        let on_this_thread = OnThisThread(subscriber);
+        let got = py
+            .detach(move || on_this_thread.wait(slice))
+            .map_err(runtime_error)?;
+        if got.is_some() {
+            return Ok(got);
+        }
+        py.check_signals()?;
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+    }
+}
+
+/// A subscriber borrowed into `Python::detach`, which wants its closure `Send`.
+struct OnThisThread<'a, T: Message>(&'a rt_node::Subscriber<T>);
+
+// SAFETY: `detach` runs the closure synchronously on the calling thread, so the subscriber (whose
+// iceoryx2 ports aren't `Send`) is only ever used on the thread that owns it.
+unsafe impl<T: Message> Send for OnThisThread<'_, T> {}
+
+impl<T: Message> OnThisThread<'_, T> {
+    fn wait(self, timeout: Duration) -> Result<Option<T>, NodeError> {
+        self.0.wait(timeout)
+    }
 }
 
 /// The first exception a Python callback raised during a spin, re-raised by the spin.
@@ -389,6 +435,15 @@ impl PlanSubscriber {
             inner: Box::new(plan),
         }))
     }
+
+    /// The newest unread plan, sleeping up to `timeout` seconds until one arrives; None if none
+    /// did. Releases the GIL while it sleeps; Ctrl-C interrupts it.
+    fn wait(&self, py: Python<'_>, timeout: f64) -> PyResult<Option<Plan>> {
+        let plan = wait_without_gil(py, &self.inner, timeout)?;
+        Ok(plan.map(|plan| Plan {
+            inner: Box::new(plan),
+        }))
+    }
 }
 
 #[pyclass(unsendable, module = "elbows_rt")]
@@ -401,6 +456,13 @@ impl StateSubscriber {
     /// The newest state, or None if none arrived.
     fn latest(&self) -> PyResult<Option<JointState>> {
         let state = self.inner.latest().map_err(runtime_error)?;
+        Ok(state.map(|inner| JointState { inner }))
+    }
+
+    /// The newest unread state, sleeping up to `timeout` seconds until one arrives; None if none
+    /// did. Releases the GIL while it sleeps; Ctrl-C interrupts it.
+    fn wait(&self, py: Python<'_>, timeout: f64) -> PyResult<Option<JointState>> {
+        let state = wait_without_gil(py, &self.inner, timeout)?;
         Ok(state.map(|inner| JointState { inner }))
     }
 }

@@ -17,8 +17,9 @@
 //!   as messages arrive (checking every [`SPIN_PERIOD`]). For policies, viewers and other
 //!   event-driven code.
 //! - **A subscriber you read yourself:** [`Node::subscriber`] returns one to read when you choose
-//!   ([`Subscriber::latest`], [`Subscriber::drain`]). The RT thread reads its topics once per cycle
-//!   this way, so its timing stays fixed.
+//!   ([`Subscriber::latest`], [`Subscriber::drain`]) or to sleep on until the next message arrives
+//!   ([`Subscriber::wait`]); any number of subscribers can wait on one topic at once. The RT thread
+//!   reads its topics once per cycle without waiting, so its timing stays fixed.
 //!
 //! ```no_run
 //! # use rt_node::{Link, Node};
@@ -275,6 +276,37 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
             f()
         })
+    }
+
+    /// Two nodes on their own threads (a policy and a logger, say) wait on robotd's state at once;
+    /// each wakes with the same new state.
+    #[test]
+    fn subscribers_wait_on_a_topic_together() {
+        let robot = robot("wait_together");
+        let publisher_node = Node::new(&robot, "robotd", Link::Local).unwrap();
+        let states = publisher_node.publisher(&STATE).unwrap();
+        let ready = std::sync::Arc::new(std::sync::Barrier::new(3));
+        let waiters: Vec<_> = ["policy", "logger"]
+            .into_iter()
+            .map(|name| {
+                let (robot, ready) = (robot.clone(), std::sync::Arc::clone(&ready));
+                std::thread::spawn(move || {
+                    let node = Node::new(&robot, name, Link::Local).unwrap();
+                    let subscriber = node.subscriber(&STATE).unwrap();
+                    ready.wait();
+                    subscriber
+                        .wait(Duration::from_secs(5))
+                        .unwrap()
+                        .map(|s| s.cycle)
+                })
+            })
+            .collect();
+        ready.wait();
+        std::thread::sleep(Duration::from_millis(100));
+        states.publish(&state(42)).unwrap();
+        for waiter in waiters {
+            assert_eq!(waiter.join().unwrap(), Some(42));
+        }
     }
 
     #[test]

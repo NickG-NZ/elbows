@@ -5,12 +5,17 @@
 //! encodes or blocks: that, not the enum, is what keeps the RT thread real-time safe. The Zenoh
 //! variant allocates (encoding) and may lock, so it belongs off the RT thread.
 
+use std::time::Duration;
+
 use rt_core::Message;
 use rt_ipc::{IpcPublisher, IpcSubscriber};
 use rt_net::{NetPublisher, NetSubscriber};
 
 use crate::NodeError;
 
+// The iceoryx2 variant is ~1.5 KB (its port and event endpoint), the Zenoh one ~100 bytes. Ports are
+// made once and live long, and boxing would add an indirection on the RT thread's path.
+#[allow(clippy::large_enum_variant)]
 pub enum Publisher<T: Message> {
     Ipc(IpcPublisher<T>),
     Net(NetPublisher<T>),
@@ -41,12 +46,28 @@ impl<T: Message> Publisher<T> {
     }
 }
 
+// The iceoryx2 variant is ~1.5 KB (its port and event endpoint), the Zenoh one ~100 bytes. Ports are
+// made once and live long, and boxing would add an indirection on the RT thread's path.
+#[allow(clippy::large_enum_variant)]
 pub enum Subscriber<T: Message> {
     Ipc(IpcSubscriber<T>),
     Net(NetSubscriber<T>),
 }
 
 impl<T: Message> Subscriber<T> {
+    /// The next message, sleeping up to `timeout` until one arrives: on a `Latest` topic the newest
+    /// unread (older ones are discarded), on a `Queue` topic the oldest unread, so repeated calls see
+    /// each in order. `None` if nothing arrived in time, or (on a local node) a signal interrupted
+    /// the sleep, so a caller can check for Ctrl-C. Each subscriber wakes on its own: any number can
+    /// wait on one topic at once. Not for the RT thread. It came from another process: validate it
+    /// before use.
+    pub fn wait(&self, timeout: Duration) -> Result<Option<T>, NodeError> {
+        match self {
+            Self::Ipc(s) => Ok(s.wait(timeout)?),
+            Self::Net(s) => Ok(s.wait(timeout)),
+        }
+    }
+
     /// The newest unread message, if any; older unread ones are discarded. It came from another
     /// process: validate it before use.
     pub fn latest(&self) -> Result<Option<T>, NodeError> {

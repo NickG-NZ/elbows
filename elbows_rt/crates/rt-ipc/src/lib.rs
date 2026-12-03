@@ -9,19 +9,29 @@
 //!   publisher.
 //! - [`Pattern::Latest`]: buffer of 1, and a late subscriber gets the last value on connecting.
 //! - [`Pattern::Queue`]: buffer of `depth`, every sample in order (until it overflows).
+//! - **Waiting:** every topic has a companion iceoryx2 event service under the same name (iceoryx2
+//!   keys services by name and messaging pattern). A publish notifies it, and each subscriber's own
+//!   listener wakes, so any number of subscribers can [`wait`](IpcSubscriber::wait) on a topic at
+//!   once. A notification is one non-blocking datagram per listener, sent only if that listener
+//!   hasn't been woken since it last cleared: a subscriber that never waits costs one, ever.
 //!
 //! Ports use iceoryx2's single-threaded `ipc` variant: no locks inside `publish`/`receive`, but a
 //! [`IpcNode`] and its ports are `!Send`. Each thread creates its own, during setup.
 //!
 //! In the RT loop, `publish` and `latest`/`drain` don't allocate. They may make syscalls when a
-//! peer connects or disconnects, which iceoryx2 picks up on the next call.
+//! peer connects or disconnects, which iceoryx2 picks up on the next call, and `publish` makes one
+//! non-blocking `send` per subscriber that is waiting.
 
 use std::marker::PhantomData;
 use std::sync::Once;
+use std::time::{Duration, Instant};
 
+use iceoryx2::port::listener::{Listener, ListenerWaitError};
+use iceoryx2::port::notifier::Notifier;
 use iceoryx2::port::publisher::Publisher as IoxPublisher;
 use iceoryx2::port::subscriber::Subscriber as IoxSubscriber;
 use iceoryx2::prelude::*;
+use iceoryx2::service::port_factory::event::PortFactory as EventPortFactory;
 use iceoryx2::service::port_factory::publish_subscribe::PortFactory;
 use rt_core::topics::{Pattern, Topic};
 
@@ -110,6 +120,20 @@ impl IpcNode {
             .map_err(setup(format!("open topic {name}")))
     }
 
+    /// The topic's event service, which wakes waiting subscribers.
+    fn events<T>(&self, topic: &Topic<T>) -> Result<EventPortFactory<ipc::Service>, IpcError> {
+        let name = self.topic_name(topic);
+        let service_name =
+            ServiceName::new(&name).map_err(setup(format!("topic name {name:?}")))?;
+        self.node
+            .service_builder(&service_name)
+            .event()
+            .max_listeners(MAX_SUBSCRIBERS)
+            .max_nodes(MAX_NODES)
+            .open_or_create()
+            .map_err(setup(format!("open events of topic {name}")))
+    }
+
     /// The topic's single publisher. Fails if another live process already publishes it.
     pub fn publisher<T: Message>(&self, topic: &Topic<T>) -> Result<IpcPublisher<T>, IpcError> {
         let port = self
@@ -118,7 +142,12 @@ impl IpcNode {
             .backpressure_strategy(BackpressureStrategy::DiscardData)
             .create()
             .map_err(setup(format!("publish {}", self.topic_name(topic))))?;
-        Ok(IpcPublisher { port })
+        let notifier = self
+            .events(topic)?
+            .notifier_builder()
+            .create()
+            .map_err(setup(format!("notify {}", self.topic_name(topic))))?;
+        Ok(IpcPublisher { port, notifier })
     }
 
     pub fn subscriber<T: Message>(&self, topic: &Topic<T>) -> Result<IpcSubscriber<T>, IpcError> {
@@ -127,8 +156,15 @@ impl IpcNode {
             .subscriber_builder()
             .create()
             .map_err(setup(format!("subscribe {}", self.topic_name(topic))))?;
+        let listener = self
+            .events(topic)?
+            .listener_builder()
+            .create()
+            .map_err(setup(format!("listen to {}", self.topic_name(topic))))?;
         Ok(IpcSubscriber {
             port,
+            listener,
+            pattern: topic.pattern,
             _msg: PhantomData,
         })
     }
@@ -136,15 +172,15 @@ impl IpcNode {
 
 pub struct IpcPublisher<T: Message> {
     port: IoxPublisher<ipc::Service, T, ()>,
+    notifier: Notifier<ipc::Service>,
 }
 
 impl<T: Message> IpcPublisher<T> {
-    /// Send a copy of `value` to every subscriber. Never blocks.
+    /// Send a copy of `value` to every subscriber and wake those waiting. Never blocks.
     pub fn publish(&self, value: &T) -> Result<(), IpcError> {
-        self.port
-            .send_copy(*value)
-            .map(|_| ())
-            .map_err(|_| IpcError::Send)
+        self.port.send_copy(*value).map_err(|_| IpcError::Send)?;
+        self.wake();
+        Ok(())
     }
 
     /// Fill a message in place in shared memory (it starts zeroed) and send it. For messages too big
@@ -157,16 +193,61 @@ impl<T: Message> IpcPublisher<T> {
         // SAFETY: zeroed just above, and all-zero bytes are a valid `T` (it is `Pod`).
         let mut sample = unsafe { sample.assume_init() };
         fill(sample.payload_mut());
-        sample.send().map(|_| ()).map_err(|_| IpcError::Send)
+        sample.send().map_err(|_| IpcError::Send)?;
+        self.wake();
+        Ok(())
+    }
+
+    /// The sample is already delivered: a failed notification only leaves a waiting subscriber
+    /// asleep until its timeout, so it isn't an error of the publish.
+    fn wake(&self) {
+        let _ = self.notifier.notify();
     }
 }
 
 pub struct IpcSubscriber<T: Message> {
     port: IoxSubscriber<ipc::Service, T, ()>,
+    listener: Listener<ipc::Service>,
+    pattern: Pattern,
     _msg: PhantomData<T>,
 }
 
 impl<T: Message> IpcSubscriber<T> {
+    /// The next message, sleeping up to `timeout` until one arrives: on a `Latest` topic the newest
+    /// unread (older ones are discarded), on a `Queue` topic the oldest unread, so repeated calls see
+    /// each in order. `None` if nothing arrived in time or a signal interrupted the sleep. Not for
+    /// the RT thread.
+    pub fn wait(&self, timeout: Duration) -> Result<Option<T>, IpcError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            // Clear before reading, so a sample published after the read wakes the sleep below.
+            self.listener
+                .try_wait(|_| {})
+                .map_err(|_| IpcError::Receive)?;
+            let next = match self.pattern {
+                Pattern::Latest => self.latest()?,
+                Pattern::Queue { .. } => self.receive_one()?,
+            };
+            if next.is_some() {
+                return Ok(next);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(None);
+            }
+            match self.listener.timed_wait(|_| {}, remaining) {
+                Ok(_) => {}
+                Err(ListenerWaitError::InterruptSignal) => return Ok(None),
+                Err(_) => return Err(IpcError::Receive),
+            }
+        }
+    }
+
+    fn receive_one(&self) -> Result<Option<T>, IpcError> {
+        let sample = self.port.receive().map_err(|_| IpcError::Receive)?;
+        Ok(sample.map(|sample| *sample))
+    }
+
     /// The newest unread sample, if any; older unread ones are discarded. Copied out of shared
     /// memory: if it came from another process, validate it before use.
     pub fn latest(&self) -> Result<Option<T>, IpcError> {
@@ -261,6 +342,78 @@ mod tests {
         let mut got = Vec::new();
         sub.drain(|c| got.push(c.n)).unwrap();
         assert_eq!(got, [3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn wait_times_out_when_nothing_arrives() {
+        let ns = ns("wait_timeout");
+        let node = IpcNode::new(&ns, "test").unwrap();
+        let _publisher = node.publisher(&QUEUE).unwrap();
+        let sub = node.subscriber(&QUEUE).unwrap();
+        let started = Instant::now();
+        assert_eq!(sub.wait(Duration::from_millis(50)).unwrap(), None);
+        assert!(started.elapsed() >= Duration::from_millis(50));
+    }
+
+    /// A queue's `wait` returns each sample in order; a latest-value topic's, the newest.
+    #[test]
+    fn wait_returns_the_next_per_pattern() {
+        let ns = ns("wait_order");
+        let node = IpcNode::new(&ns, "test").unwrap();
+        let (queue, latest) = (
+            node.publisher(&QUEUE).unwrap(),
+            node.publisher(&LATEST).unwrap(),
+        );
+        let (queue_sub, latest_sub) = (
+            node.subscriber(&QUEUE).unwrap(),
+            node.subscriber(&LATEST).unwrap(),
+        );
+        for n in 1..=3 {
+            queue.publish(&Counter { n }).unwrap();
+            latest.publish(&Counter { n }).unwrap();
+        }
+        let wait = |sub: &IpcSubscriber<Counter>| sub.wait(Duration::ZERO).unwrap().map(|c| c.n);
+        assert_eq!(
+            [wait(&queue_sub), wait(&queue_sub), wait(&queue_sub)],
+            [Some(1), Some(2), Some(3)]
+        );
+        assert_eq!(wait(&latest_sub), Some(3));
+        assert_eq!(wait(&latest_sub), None, "read once");
+    }
+
+    /// Subscribers on other threads (as in other processes) all sleep in `wait`, and one publish
+    /// wakes every one of them.
+    #[test]
+    fn one_publish_wakes_every_waiting_subscriber() {
+        const WAITERS: usize = 3;
+        let ns = ns("wait_many");
+        let node = IpcNode::new(&ns, "test").unwrap();
+        let publisher = node.publisher(&QUEUE).unwrap();
+        let ready = std::sync::Arc::new(std::sync::Barrier::new(WAITERS + 1));
+        let waiters: Vec<_> = (0..WAITERS)
+            .map(|i| {
+                let (ns, ready) = (ns.clone(), std::sync::Arc::clone(&ready));
+                std::thread::spawn(move || {
+                    let node = IpcNode::new(&ns, &format!("waiter{i}")).unwrap();
+                    let sub = node.subscriber(&QUEUE).unwrap();
+                    ready.wait();
+                    let started = Instant::now();
+                    let got = sub.wait(Duration::from_secs(5)).unwrap().map(|c| c.n);
+                    (got, started.elapsed())
+                })
+            })
+            .collect();
+        ready.wait();
+        std::thread::sleep(Duration::from_millis(100)); // let them fall asleep
+        publisher.publish(&Counter { n: 7 }).unwrap();
+        for waiter in waiters {
+            let (got, waited) = waiter.join().unwrap();
+            assert_eq!(got, Some(7));
+            assert!(
+                waited >= Duration::from_millis(50) && waited < Duration::from_secs(2),
+                "slept, then was woken: {waited:?}"
+            );
+        }
     }
 
     #[test]
