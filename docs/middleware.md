@@ -191,6 +191,15 @@ How `rt-ipc` maps these onto iceoryx2 (0.10), checked against its source and tes
   creates its own node and ports during setup. The RT thread creates its own before the loop.
 - `publish` and `receive` don't allocate. They may make syscalls when a peer connects or
   disconnects. Accepted for research robots; measure on the target.
+- **Waking readers:** each topic has a companion iceoryx2 event service under the same name (iceoryx2
+  keys services by name and messaging pattern). Each publisher holds a notifier and notifies after
+  every send; each subscriber holds a listener, whose file descriptor turns readable when notified.
+  iceoryx2 coalesces: a listener gets one datagram, then nothing more until it clears, so a reader
+  that only polls costs one datagram ever, and the RT thread sends at most one non-blocking datagram
+  per waiting reader per publish. A failed notification doesn't fail the publish; the reader just
+  waits until its timeout.
+- **Samples live in their publisher's shared memory.** When a publisher drops, its subscribers lose
+  the samples they hadn't read yet.
 
 ### Plans are latest-value, not a queue
 
@@ -250,6 +259,28 @@ node.call(&ENABLE, &())?;
   node. The claim lapses when its owner dies.
 - The backends' own types (`IpcNode`, `NetPublisher`, …) are for bridges and tests.
 
+**Waiting instead of polling.** Code off the RT thread sleeps until messages arrive, on either link:
+
+```rust
+let state = states.wait(Duration::from_millis(500))?;   // newest unread, or None after the timeout
+
+let mut executor = Executor::new();                     // callbacks, for several subscribers
+executor.subscribe(node.subscriber(&STATE)?, |s| { /* plans.publish(…) */ });
+executor.spin(&stop)?;                                  // until `stop` is set
+```
+
+- Every subscriber exposes a wake-up descriptor (`wake_fd`) that turns readable when something
+  arrives, and `clear_wake` to consume it before reading. Local subscribers use their iceoryx2
+  listener; network subscribers use a Unix socket pair that Zenoh's receive thread writes to
+  (coalesced the same way). `wait` and the `Executor` sleep in `poll` on these, so local and network
+  subscribers mix in one executor.
+- The `Executor` calls a `Latest` subscriber's callback with the newest message and a `Queue`
+  subscriber's with each in order. Callbacks run one at a time on the spinning thread, so they can
+  borrow that thread's ports.
+- Python has `wait(timeout)` on its subscribers. It releases the GIL while it sleeps and wakes every
+  100 ms to check for Ctrl-C.
+- The RT thread doesn't wait: it polls its topics once per cycle, as below.
+
 ### Zenoh: the control plane and off-host topics (`rt-net`)
 
 **Decision: Zenoh is robotd's control plane, locally and remotely, and carries every topic that
@@ -272,7 +303,8 @@ in our code.
   forces a version bump. Services use `Json` (readable; easy from Python and the shell). A topic
   that must reach clients in other languages can switch to a schema codec (protobuf) on its own.
 - **Nothing blocks Zenoh.** Each subscriber has a ring buffer sized by the topic's pattern (1 for
-  `Latest`, `depth` for `Queue`) that drops its oldest when full, as iceoryx2 does. A subscriber that
+  `Latest`, `depth` for `Queue`) that drops its oldest when full, as iceoryx2 does, and is woken
+  through a non-blocking socket send. A subscriber that
   stops reading loses messages; it never stalls the session. Node presence events and pending
   service requests are bounded the same way. Unlike iceoryx2, a late subscriber doesn't yet get the
   last value, and one publisher per topic isn't enforced over Zenoh.

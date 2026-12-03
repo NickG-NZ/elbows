@@ -49,8 +49,6 @@ from .registry import load_controller
 SETTLE_S = 0.5
 # robotd publishes state every cycle; none this long means it isn't running.
 STATE_TIMEOUT_S = 0.5
-# How long to sleep between polls of the state topic.
-POLL_S = 0.0002
 
 
 @dataclass
@@ -80,7 +78,7 @@ def monotonic_ns() -> int:
 
 
 class StateReader:
-    """robotd's state, waiting for each new one."""
+    """robotd's state, sleeping until each new one arrives."""
 
     def __init__(self, subscriber: StateSubscriber):
         self.subscriber = subscriber
@@ -91,13 +89,12 @@ class StateReader:
     def next(self, timeout: float = STATE_TIMEOUT_S) -> JointState:
         """The first state newer than the last one returned."""
         deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            state = self.subscriber.latest()
+        while (remaining := deadline - time.monotonic()) > 0:
+            state = self.subscriber.wait(remaining)
             if state is not None and state.stamp_ns > self.last_stamp_ns:
                 self.last_stamp_ns = state.stamp_ns
                 self.read_ns = monotonic_ns()
                 return state
-            time.sleep(POLL_S)
         raise SystemExit(f"no state from robotd for {timeout} s; is it running?")
 
 

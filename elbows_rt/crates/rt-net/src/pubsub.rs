@@ -4,16 +4,19 @@
 //! Nothing here can block Zenoh: Zenoh delivers into each subscriber's buffer on its own receive
 //! thread, and a full buffer drops its oldest message (as iceoryx2 does) rather than making that
 //! thread wait, which would stall every subscriber on the session. The buffer is sized by the
-//! topic's pattern: 1 for `Latest`, `depth` for `Queue`.
+//! topic's pattern: 1 for `Latest`, `depth` for `Queue`. Each delivery also wakes the subscriber's
+//! owner if it sleeps in `poll` on [`NetSubscriber::wake_fd`].
 
 use std::marker::PhantomData;
+use std::os::fd::BorrowedFd;
+use std::sync::Arc;
 
 use rt_core::topics::{Pattern, Topic};
-use zenoh::handlers::{RingChannel, RingChannelHandler};
 use zenoh::sample::Sample;
 use zenoh::{Session, Wait};
 
 use crate::codec::{Codec, Raw};
+use crate::inbox::Inbox;
 use crate::keys::topic_key;
 use crate::{NetError, zerr};
 
@@ -40,7 +43,10 @@ impl<T, C: Codec<T>> NetPublisher<T, C> {
 }
 
 pub struct NetSubscriber<T, C = Raw> {
-    subscriber: zenoh::pubsub::Subscriber<RingChannelHandler<Sample>>,
+    inbox: Arc<Inbox<Sample>>,
+    pattern: Pattern,
+    /// Delivers into `inbox` until dropped.
+    _subscriber: zenoh::pubsub::Subscriber<()>,
     _types: PhantomData<fn() -> (T, C)>,
 }
 
@@ -50,21 +56,39 @@ impl<T, C: Codec<T>> NetSubscriber<T, C> {
             Pattern::Latest => 1,
             Pattern::Queue { depth } => depth,
         };
+        let inbox = Arc::new(Inbox::new(capacity)?);
+        let delivery = Arc::clone(&inbox);
         let subscriber = session
             .declare_subscriber(topic_key(robot, topic))
-            .with(RingChannel::new(capacity))
+            .callback(move |sample| delivery.push(sample))
             .wait()
             .map_err(zerr)?;
         Ok(Self {
-            subscriber,
+            inbox,
+            pattern: topic.pattern,
+            _subscriber: subscriber,
             _types: PhantomData,
         })
     }
 
+    pub fn pattern(&self) -> Pattern {
+        self.pattern
+    }
+
+    /// Readable once a message has arrived, until [`clear_wake`](Self::clear_wake). For `poll`.
+    pub fn wake_fd(&self) -> BorrowedFd<'_> {
+        self.inbox.wake_fd()
+    }
+
+    /// Consume the wake-ups so far. Call before reading, so a message arriving after the read wakes
+    /// the reader again.
+    pub fn clear_wake(&self) {
+        self.inbox.clear_wake();
+    }
+
     /// Every message still buffered, oldest first; undecodable ones as errors.
     pub fn drain(&self) -> impl Iterator<Item = Result<T, NetError>> + '_ {
-        std::iter::from_fn(|| self.subscriber.try_recv().ok().flatten())
-            .map(|s| C::decode(&s.payload().to_bytes()))
+        std::iter::from_fn(|| self.inbox.pop()).map(|s| C::decode(&s.payload().to_bytes()))
     }
 
     /// The newest valid message received since the last call, if any.
@@ -74,7 +98,7 @@ impl<T, C: Codec<T>> NetSubscriber<T, C> {
 
     /// Like `latest`, decoding over `out` (for values too big for the stack). Whether there was one.
     pub fn latest_into(&self, out: &mut T) -> bool {
-        let samples = std::iter::from_fn(|| self.subscriber.try_recv().ok().flatten());
+        let samples = std::iter::from_fn(|| self.inbox.pop());
         let mut got = false;
         for s in samples {
             got |= C::decode_into(&s.payload().to_bytes(), out).is_ok();

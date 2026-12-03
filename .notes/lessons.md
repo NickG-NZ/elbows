@@ -2,6 +2,13 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-02: iceoryx2 samples die with their publisher
+
+A test published from a short-lived thread and then read on another: the reader was woken but found nothing.
+iceoryx2 keeps samples in the publisher's shared-memory segment, so when the publisher drops, its subscribers
+lose what they hadn't read. Keep a publisher alive until its readers are done; in tests, hold it open until the
+reader finishes.
+
 ## 2026-12-01: plain `uv sync` removes extras, and `uv run` syncs
 
 `uv sync` (and `uv run` without `--no-sync`) makes the environment match exactly what is asked for, so it

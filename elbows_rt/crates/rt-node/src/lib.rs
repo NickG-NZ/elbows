@@ -11,9 +11,15 @@
 //! touches it. A node that publishes, subscribes or serves over the network announces itself, and
 //! shows up in `robotctl status` until it exits or its connection drops.
 //!
+//! Readers off the RT thread needn't poll: [`Subscriber::wait`] sleeps until a message arrives, and
+//! an [`Executor`] calls callbacks as messages arrive on any of several subscribers. Both work the
+//! same on either link. The RT thread polls instead, once per cycle, so its timing stays fixed.
+//!
 //! A node and its ports are `!Send` (iceoryx2's are): each thread creates its own, during setup.
 
+mod executor;
 mod port;
+mod readiness;
 
 use std::cell::OnceCell;
 
@@ -25,6 +31,7 @@ use rt_net::{LivelinessToken, NetConfig, Session};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+pub use executor::{Executor, STOP_CHECK};
 pub use port::{Publisher, Subscriber};
 pub use rt_net::{CALL_TIMEOUT, DEFAULT_ENDPOINT, NetError, NodeEvent, NodeWatch, Server};
 
@@ -44,6 +51,9 @@ pub enum NodeError {
     Ipc(#[from] IpcError),
     #[error(transparent)]
     Net(#[from] NetError),
+    /// Waiting for messages failed (`poll`).
+    #[error("waiting for messages: {0}")]
+    Wait(std::io::Error),
 }
 
 pub struct Node {
