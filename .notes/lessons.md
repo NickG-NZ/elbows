@@ -2,6 +2,17 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-03: UVC format negotiation must account for the host backend
+
+The BRIO 301 and Innomaker U20CAM were discoverable on macOS but neither opened
+with a forced MJPEG request. AVFoundation exposed YUYV instead. Try the RGB
+decoder's supported codecs when opening. Do not use nokhwa 0.10.11's
+`compatible_camera_formats()` on this backend to choose a mode: its
+`compatible_list_by_resolution` filters with `!= fourcc`, excluding the requested
+codec and yielding an empty list when only one codec is advertised. Both cameras
+opened at 640x480/30 with direct YUYV negotiation. A successful device enumeration
+alone does not establish that capture works; verify frames through the topics.
+
 ## 2026-12-03: policy adapters consume the rig setup
 
 The first G0.5 adapter put camera roles, coordinate mapping and copied robot limits

@@ -21,10 +21,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use nokhwa::pixel_format::RgbFormat;
+use nokhwa::pixel_format::{FormatDecoder, RgbFormat};
 use nokhwa::utils::{
-    ApiBackend, CameraFormat, CameraIndex, CameraInfo, FrameFormat, RequestedFormat,
-    RequestedFormatType,
+    ApiBackend, CameraFormat, CameraIndex, CameraInfo, RequestedFormat, RequestedFormatType,
 };
 use rt_core::msgs::{MAX_IMAGE_BYTES, PixelFormat};
 use rt_core::time::monotonic_ns;
@@ -178,14 +177,26 @@ impl StreamDevice for Camera {
             Ok(i) => CameraIndex::Index(i),
             Err(_) => CameraIndex::String(chosen.index.clone()),
         };
-        let wanted = CameraFormat::new_from(
-            self.cfg.width,
-            self.cfg.height,
-            FrameFormat::MJPEG,
-            self.cfg.fps,
-        );
-        let format = RequestedFormat::new::<RgbFormat>(RequestedFormatType::Closest(wanted));
-        let mut camera = nokhwa::Camera::new(index, format).map_err(|e| fail("opening", &e))?;
+        // AVFoundation may expose decoded YUYV rather than the USB camera's MJPEG.
+        // Avoid compatible_camera_formats(): nokhwa 0.10.11's AVFoundation
+        // compatible_list_by_resolution incorrectly excludes the requested codec.
+        let mut errors = Vec::new();
+        let mut opened = None;
+        for &codec in RgbFormat::FORMATS {
+            let wanted =
+                CameraFormat::new_from(self.cfg.width, self.cfg.height, codec, self.cfg.fps);
+            let request = RequestedFormat::new::<RgbFormat>(RequestedFormatType::Closest(wanted));
+            match nokhwa::Camera::new(index.clone(), request) {
+                Ok(camera) => {
+                    opened = Some(camera);
+                    break;
+                }
+                Err(error) => errors.push(format!("{codec:?}: {error}")),
+            }
+        }
+        let mut camera = opened.ok_or_else(|| {
+            DeviceError::Protocol(format!("opening {}: {}", chosen.name, errors.join("; ")))
+        })?;
         camera.open_stream().map_err(|e| fail("starting", &e))?;
         let mode = camera.camera_format();
         let (width, height) = (mode.width(), mode.height());
