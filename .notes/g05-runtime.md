@@ -24,9 +24,10 @@ Modal server implementation:
   scale-down, Modal proxy authentication. Proxy credentials created and stored
   directly in Doppler `elbows/dev` as `MODAL_KEY` / `MODAL_SECRET`.
 - `g05_smoke.py` checks full action chunks with synthetic observations through
-  our PolicyClient. No robot connection or motion. Local protocol suite: 20 tests
+  our PolicyClient. No robot connection or motion. Local protocol suite: 28 tests
   passed, including secure endpoint credential scoping, lossless full-size image
-  transport, decompression bounds and both legacy/compressed chunk protocols.
+  transport, decompression bounds, legacy/compressed protocols and one-request
+  whole chunks through the actual server handler and client.
 
 Live inference verified on 2026-12-03:
 - The user granted Hugging Face access and added `HF_TOKEN`. All 12 selected files
@@ -35,16 +36,31 @@ Live inference verified on 2026-12-03:
   authenticated deployed WebSocket endpoint. Client times: 47.437 s cold,
   4.555 s and 4.507 s warm. Server recompute: 44.540 s cold, 1.675 s and 1.665 s
   warm. These timings exclude initial model loading / connection setup.
-- Warm model inference alone exceeds the 450 ms client / 500 ms robotd age limits.
-  The remaining ~2.9 s per chunk includes 32 sequential request/response exchanges
-  across the network. Do not enable robot execution with this latency. Future
-  work should return an entire chunk in one exchange and address model latency /
-  deployment timing without hiding old observation timestamps.
+- That initial per-step baseline added ~2.9 s per chunk through 32 sequential
+  request/response exchanges. It is superseded by the whole-chunk deployment below.
 - Modal's 2 MiB message limit initially closed the connection on a raw three-camera
   request. `g05_upstream.py` now advertises a lossless zlib envelope; the client
   compresses only when negotiated. Original observations reach upstream unchanged.
   A retry immediately after rolling deployment reached the previous container;
   confirm `request_encoding=zlib-v1` in the handshake when diagnosing deployment.
+
+Whole-chunk deployment verified on 2026-12-03:
+- Handshake now advertises `action_format=chunk-v1`. The wrapper calls upstream
+  inference once and drains its cache in-process; one observation produces one
+  full `[32, 6]` response. Original model and preprocessing are unchanged. Legacy
+  per-step servers remain supported by the client.
+- Synthetic test at the agreed working frequency of 15 Hz returned four finite
+  chunks. Cold request: 57.096 s total / 56.807 s server. Warm requests:
+  2.569 / 2.346 s, 2.511 / 2.328 s, 2.495 / 2.311 s (total / server).
+  Connection setup and model loading are excluded. Request compression and
+  round-trip overhead totalled 0.18–0.22 s, versus ~2.9 s in the prior protocol.
+- The server was slower in this run than the earlier 30 Hz baseline; do not
+  attribute that difference to the frequency change without a controlled test.
+  Total warm latency still exceeds the ~2.13 s chunk duration at 15 Hz. Continuous
+  movement needs further inference/timing work; no hardware execution was tested.
+- `g05_smoke --require-chunks` rejects old per-step instances during rolling
+  deployment. The smoke frequency defaults to 15 Hz and each result includes
+  server processing time, allowing transport to be measured separately.
 
 Outstanding live validation:
 - Cameras are configured by stable IDs and both feeds were verified responsive.

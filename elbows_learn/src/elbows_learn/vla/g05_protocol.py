@@ -51,10 +51,11 @@ def unpack(payload: bytes) -> dict:
 
 
 class PolicyClient:
-    """Collect the server's cached single-step replies into one timed action chunk."""
+    """Fetch a complete chunk, with compatibility for upstream single-step servers."""
 
     def __init__(self, url: str, timeout: float = 30):
         self.timeout = timeout
+        self.server_seconds: float | None = None
         headers = {}
         endpoint = urlsplit(url)
         if endpoint.scheme == "wss" and (endpoint.hostname or "").endswith(".modal.run"):
@@ -71,6 +72,8 @@ class PolicyClient:
             self.steps = self.metadata["action_steps"]
             if type(self.steps) is not int or not 1 <= self.steps <= 63:
                 raise ValueError("server action_steps must be between 1 and 63")
+            if self.metadata.get("action_format") not in (None, "chunk-v1"):
+                raise ValueError("unsupported G0.5 action format")
         except BaseException:
             self.socket.close()
             raise
@@ -83,6 +86,16 @@ class PolicyClient:
         return unpack(self.socket.recv(timeout=self.timeout))
 
     def infer(self, observation: dict) -> np.ndarray:
+        self.server_seconds = None
+        if self.metadata.get("action_format") == "chunk-v1":
+            response = self.request(observation)
+            actions = np.asarray(response.get("action", {}).get("right_arm"), dtype=np.float32)
+            if actions.shape != (self.steps, 6) or not np.isfinite(actions).all():
+                raise ValueError("G0.5 must return a complete finite right_arm chunk")
+            if response.get("need_obs") is not True:
+                raise ValueError("G0.5 chunk response must request a new observation")
+            self.server_seconds = response.get("server_seconds")
+            return actions
         actions = []
         for step in range(self.steps):
             response = self.request(observation if step == 0 else {})

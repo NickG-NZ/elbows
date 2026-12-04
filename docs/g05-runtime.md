@@ -87,18 +87,23 @@ Check model loading and full action chunks with synthetic observations before
 connecting the robot adapter:
 
 ```sh
-doppler run -- uv run python -m elbows_learn.vla.g05_smoke --server wss://YOUR_ENDPOINT.modal.run
+doppler run -- uv run python -m elbows_learn.vla.g05_smoke --server wss://YOUR_ENDPOINT.modal.run --require-chunks
 ```
 
 This check reports chunk shape, finite values and timing; it does not validate
 task success or physical calibration. Its longer timeout accommodates cold
 loading and compilation. The robot adapter retains its observation-age limits.
 
-The server handshake supplies `action_steps`. The client sends CHW uint8 RGB,
-`state.right_arm`, the language task, `embodiment_type = so100`, and frequency.
-It drains the cached replies with empty requests until the chunk ends, requiring
-six finite absolute `right_arm` targets at every step. It does not accept missing
-action components or silently reinterpret a different server protocol.
+The server handshake supplies `action_steps`, `action_format = chunk-v1`, and the
+request encoding. The client sends CHW uint8 RGB, `state.right_arm`, the language
+task, `embodiment_type = so100`, and frequency. Our server wrapper runs upstream
+inference once, collects its cached actions in-process, and returns the whole
+`[action_steps, 6]` array in one response. Each response requires a fresh
+observation for the next chunk and includes server processing time. The client
+rejects incomplete or nonfinite chunks. It retains per-step compatibility when
+connected directly to the original upstream server; `--require-chunks` makes the
+smoke check reject that older protocol. Smoke checks default to the working
+15 Hz execution assumption, adjustable with `--frequency`.
 
 ## Joint mapping and execution
 
