@@ -51,11 +51,40 @@ in `OpenGalaxea/GalaxeaVLA` revision
 `89f2322b4ad016e192437adc1a2c253b05bab246`, specifically
 `scripts/serve_policy.py` and `src/g05/utils/websocket/msgpack.py`.
 
-The upstream GPU entrypoint is `scripts/serve_policy.py`, with
-`--ckpt_path <g05-so101>/checkpoints/model_state_dict.pt --action_steps 16
- eval_embodiment=so100`. GPU workloads belong on Modal. This local client does not
-install the upstream training stack or launch a GPU server; supply its WebSocket
-URL using `--server`. Gated checkpoint access must already be granted.
+The Modal service definition is `elbows_learn/src/elbows_learn/vla/g05_server.py`.
+It builds the pinned upstream environment, isolates its required Python 3.10 from
+Modal's Python 3.11, and caches the SO-101 weights and shared processor/tokenizer
+in the `elbows-g05-checkpoints` volume. Both source and checkpoint revisions are
+pinned in that file. The GPU entrypoint is upstream `scripts/serve_policy.py`,
+using `--action_steps 32 eval_embodiment=so100`, bf16, torch compilation and SDPA,
+matching the upstream SO-101 launcher.
+
+Accept access to `OpenGalaxea/G05` on Hugging Face and store a read token as
+`HF_TOKEN` in Doppler project `elbows`, config `dev`. Then:
+
+```sh
+doppler run -- uv run modal run elbows_learn/src/elbows_learn/vla/g05_server.py --check-only
+doppler run -- uv run modal run elbows_learn/src/elbows_learn/vla/g05_server.py --download-only
+doppler run -- uv run modal deploy elbows_learn/src/elbows_learn/vla/g05_server.py
+```
+
+The service uses one A100-80GB container, scales to zero after five idle minutes,
+and requires Modal proxy authentication. Store the proxy token pair as
+`MODAL_KEY` and `MODAL_SECRET` in Doppler; these differ from Modal SDK credentials
+(`MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET`). The client sends them only to secure
+`wss://*.modal.run` endpoints. Use the deployed URL with `https://` changed to
+`wss://` for `--server`.
+
+Check model loading and full action chunks with synthetic observations before
+connecting the robot adapter:
+
+```sh
+doppler run -- uv run python -m elbows_learn.vla.g05_smoke --server wss://YOUR_ENDPOINT.modal.run
+```
+
+This check reports chunk shape, finite values and timing; it does not validate
+task success or physical calibration. Its longer timeout accommodates cold
+loading and compilation. The robot adapter retains its observation-age limits.
 
 The server handshake supplies `action_steps`. The client sends CHW uint8 RGB,
 `state.right_arm`, the language task, `embodiment_type = so100`, and frequency.

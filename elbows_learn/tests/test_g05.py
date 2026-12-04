@@ -224,3 +224,33 @@ frequency = 15
     assert limits["max_observation_age"] == pytest.approx(0.18)
     _, from_file = load_setup(path)
     np.testing.assert_array_equal(from_file["upper"], limits["upper"])
+
+
+@pytest.mark.parametrize(
+    ("url", "authenticated"),
+    [("wss://elbows-g05-serve.modal.run", True), ("wss://example.com", False), ("ws://localhost:8765", False)],
+)
+def test_modal_credentials_only_sent_to_secure_modal_endpoint(monkeypatch, url, authenticated):
+    from elbows_learn.vla import g05_protocol
+
+    monkeypatch.setenv("MODAL_KEY", "test-key")
+    monkeypatch.setenv("MODAL_SECRET", "test-secret")
+    captured = {}
+
+    class Socket:
+        def recv(self, **kwargs):
+            return pack({"action_steps": 32})
+
+        def close(self):
+            pass
+
+    def connect(url, **kwargs):
+        captured.update(kwargs)
+        return Socket()
+
+    monkeypatch.setattr(g05_protocol, "connect", connect)
+    client = PolicyClient(url)
+    client.close()
+    assert captured["additional_headers"] == (
+        {"Modal-Key": "test-key", "Modal-Secret": "test-secret"} if authenticated else {}
+    )

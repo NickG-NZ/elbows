@@ -2,6 +2,14 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-03: G0.5's full environment includes native simulation dependencies
+
+Building the upstream frozen lockfile for inference failed on `egl-probe`,
+pulled in by `robomimic`, because CMake was absent. The Modal image needs CMake
+and EGL development headers even though the server runs no simulator. Keep the
+upstream Python 3.10 environment isolated from our Python 3.11+ code and check
+`scripts/serve_policy.py --help` during the image build before allocating a GPU.
+
 ## 2026-12-03: distinguish slow viewing from stalled camera capture
 
 Both camera panels appeared delayed during SO-101 bring-up. There were two

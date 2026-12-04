@@ -6,7 +6,9 @@ src/g05/utils/websocket/msgpack.py (inspected 2026-12-03).
 
 from __future__ import annotations
 
+import os
 from typing import Any
+from urllib.parse import urlsplit
 
 import msgpack
 import numpy as np
@@ -51,7 +53,17 @@ class PolicyClient:
 
     def __init__(self, url: str, timeout: float = 30):
         self.timeout = timeout
-        self.socket = connect(url, open_timeout=timeout, max_size=8 * 1024 * 1024, proxy=None)
+        headers = {}
+        endpoint = urlsplit(url)
+        if endpoint.scheme == "wss" and (endpoint.hostname or "").endswith(".modal.run"):
+            key, secret = os.environ.get("MODAL_KEY"), os.environ.get("MODAL_SECRET")
+            if bool(key) != bool(secret):
+                raise ValueError("Modal proxy authentication requires both MODAL_KEY and MODAL_SECRET")
+            if key and secret:
+                headers = {"Modal-Key": key, "Modal-Secret": secret}
+        self.socket = connect(
+            url, open_timeout=timeout, max_size=8 * 1024 * 1024, proxy=None, additional_headers=headers
+        )
         try:
             self.metadata = unpack(self.socket.recv(timeout=timeout))
             self.steps = self.metadata["action_steps"]
