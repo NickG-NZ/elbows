@@ -36,6 +36,8 @@ image = (
         f"cd {ROOT} && PYTHONPATH={ROOT / 'src'} .venv/bin/python scripts/serve_policy.py --help",
     )
     .env({"PYTHONPATH": str(ROOT / "src"), "PYTHONUNBUFFERED": "1", "HF_HOME": "/models/hf"})
+    .add_local_file(Path(__file__).with_name("g05_transport.py"), "/opt/elbows/g05_transport.py")
+    .add_local_file(Path(__file__).with_name("g05_upstream.py"), "/opt/elbows/g05_upstream.py")
 )
 app = modal.App("elbows-g05", image=image)
 volume = modal.Volume.from_name("elbows-g05-checkpoints", create_if_missing=True)
@@ -79,7 +81,7 @@ def start_server() -> subprocess.Popen:
     return subprocess.Popen(
         [
             PYTHON,
-            "scripts/serve_policy.py",
+            "/opt/elbows/g05_upstream.py",
             "--ckpt_path",
             str(weights),
             "--host",

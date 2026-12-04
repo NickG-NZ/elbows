@@ -27,14 +27,21 @@ def test_upstream_numpy_wire_format():
         unpack(msgpack.packb({"__ndarray__": True, "dtype": "O", "shape": [1], "data": bytes(8)}))
 
 
-def test_cached_server_steps_become_chunk():
+@pytest.mark.parametrize("compressed", [False, True])
+def test_cached_server_steps_become_chunk(compressed):
+    from elbows_learn.vla.g05_transport import ENCODING, decompress_request
+
     requests = []
 
     def handler(socket):
-        socket.send(pack({"action_steps": 3}))
+        metadata = {"action_steps": 3}
+        if compressed:
+            metadata["request_encoding"] = ENCODING
+        socket.send(pack(metadata))
         for chunk in range(2):
             for step in range(3):
-                requests.append(unpack(socket.recv()))
+                payload = socket.recv()
+                requests.append(unpack(decompress_request(payload) if compressed else payload))
                 socket.send(
                     pack(
                         {
@@ -265,3 +272,33 @@ def test_modal_credentials_only_sent_to_secure_modal_endpoint(monkeypatch, url, 
     assert captured["additional_headers"] == (
         {"Modal-Key": "test-key", "Modal-Secret": "test-secret"} if authenticated else {}
     )
+
+
+def test_modal_compression_preserves_full_camera_observation():
+    from elbows_learn.vla.g05_transport import MAX_MESSAGE_BYTES, compress_request, decompress_request
+
+    rng = np.random.default_rng(42)
+    observation = {
+        "images": {
+            "exterior": rng.integers(0, 256, (3, 480, 640), dtype=np.uint8),
+            "wrist_right": rng.integers(0, 256, (3, 480, 640), dtype=np.uint8),
+            "wrist_left": np.zeros((3, 480, 640), dtype=np.uint8),
+        }
+    }
+    raw = pack(observation)
+    assert len(raw) > MAX_MESSAGE_BYTES
+    compressed = compress_request(raw)
+    assert len(compressed) < MAX_MESSAGE_BYTES
+    assert decompress_request(compressed) == raw
+    assert decompress_request(raw) == raw
+
+
+def test_compressed_observation_rejects_truncation_and_expansion():
+    import zlib
+
+    from elbows_learn.vla.g05_transport import MAX_OBSERVATION_BYTES, PREFIX, compress_request, decompress_request
+
+    with pytest.raises(ValueError, match="Invalid"):
+        decompress_request(compress_request(b"observation")[:-1])
+    with pytest.raises(ValueError, match="8 MiB"):
+        decompress_request(PREFIX + zlib.compress(bytes(MAX_OBSERVATION_BYTES + 1)))

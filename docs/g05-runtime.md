@@ -59,6 +59,14 @@ pinned in that file. The GPU entrypoint is upstream `scripts/serve_policy.py`,
 using `--action_steps 32 eval_embodiment=so100`, bf16, torch compilation and SDPA,
 matching the upstream SO-101 launcher.
 
+`g05_upstream.py` adds a negotiated lossless zlib request envelope around the
+upstream MessagePack protocol. Modal limits WebSocket messages to 2 MiB; three
+raw 640×480 RGB slots exceed that. The wrapper restores the original bytes before
+upstream preprocessing, with an 8 MiB decoded limit. Two physical 640×480 cameras
+plus the blank slot fit even with incompressible physical-camera pixels.
+Oversized compressed requests fail locally with a clear error. The client keeps
+using plain MessagePack when connecting to an upstream server without the envelope.
+
 Accept access to `OpenGalaxea/G05` on Hugging Face and store a read token as
 `HF_TOKEN` in Doppler project `elbows`, config `dev`. Then:
 

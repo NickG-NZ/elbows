@@ -24,18 +24,33 @@ Modal server implementation:
   scale-down, Modal proxy authentication. Proxy credentials created and stored
   directly in Doppler `elbows/dev` as `MODAL_KEY` / `MODAL_SECRET`.
 - `g05_smoke.py` checks full action chunks with synthetic observations through
-  our PolicyClient. No robot connection or motion. Local protocol suite: 16 tests
-  passed, including secure endpoint credential scoping.
+  our PolicyClient. No robot connection or motion. Local protocol suite: 20 tests
+  passed, including secure endpoint credential scoping, lossless full-size image
+  transport, decompression bounds and both legacy/compressed chunk protocols.
+
+Live inference verified on 2026-12-03:
+- The user granted Hugging Face access and added `HF_TOKEN`. All 12 selected files
+  downloaded into the volume. Model log: 946/946 entries loaded, no partial loads.
+- Three synthetic chunks each returned finite `[32, 6]` actions through the
+  authenticated deployed WebSocket endpoint. Client times: 47.437 s cold,
+  4.555 s and 4.507 s warm. Server recompute: 44.540 s cold, 1.675 s and 1.665 s
+  warm. These timings exclude initial model loading / connection setup.
+- Warm model inference alone exceeds the 450 ms client / 500 ms robotd age limits.
+  The remaining ~2.9 s per chunk includes 32 sequential request/response exchanges
+  across the network. Do not enable robot execution with this latency. Future
+  work should return an entire chunk in one exchange and address model latency /
+  deployment timing without hiding old observation timestamps.
+- Modal's 2 MiB message limit initially closed the connection on a raw three-camera
+  request. `g05_upstream.py` now advertises a lossless zlib envelope; the client
+  compresses only when negotiated. Original observations reach upstream unchanged.
+  A retry immediately after rolling deployment reached the previous container;
+  confirm `request_encoding=zlib-v1` in the handshake when diagnosing deployment.
 
 Outstanding live validation:
 - Cameras are configured by stable IDs and both feeds were verified responsive.
-- Checkpoint access is blocked: anonymous download returned HTTP 401; no
-  `HF_TOKEN` was available in Doppler and no existing Modal secret held it.
-  User was asked to accept Hugging Face access and add the token to Doppler.
-  Weights have not been loaded and inference has not been validated yet.
 - Calibrate model coordinates against our URDF-aligned radians, including
   gripper scaling. The example mapping is illustrative and verified=false.
-- Measure warmed inference plus network latency against the 450 ms client and
+- Measure real-camera inference and reduce latency against the 450 ms client and
   500 ms robotd age limits. Do not relabel timestamps to hide slow inference.
 - Evaluate chunk duration / replanning cadence before continuous manipulation.
   Inference now overlaps execution (`replan_lead`). Elapsed actions are skipped by
@@ -45,5 +60,5 @@ Outstanding live validation:
 
 Deployment: `elbows-g05` in Modal workspace `nick-3`, environment `main`.
 WebSocket URL: `wss://nick-3--elbows-g05-serve.us-east.modal.run`.
-Deployment succeeded and unauthenticated requests return HTTP 401. It is not
-inference-ready until `--download-only` succeeds and `g05_smoke` passes.
+Deployment, checkpoint download and synthetic inference passed. Unauthenticated
+requests return HTTP 401. The service scales down after five idle minutes.

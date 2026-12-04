@@ -2,6 +2,20 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-03: account for Modal's message limit and per-action network round trips
+
+G0.5 loaded correctly but sending three raw 640×480 RGB slots closed the socket:
+the observation exceeds Modal's 2 MiB WebSocket message limit. WebSocket deflate
+isn't supported by Modal. A negotiated application-level zlib envelope preserves
+the original image bytes and fits our two-camera-plus-blank configuration. Test
+with random physical-camera pixels as well as blank smoke-test images.
+
+The upstream server caches a chunk but returns one action per request. Collecting
+all 32 actions remotely took ~4.5 s despite warmed server recompute of ~1.67 s.
+Measure model time separately from transport, and fetch whole chunks in one
+exchange before pursuing networked robot execution. Even eliminating those
+round trips does not meet our existing 450–500 ms observation-age limits.
+
 ## 2026-12-03: G0.5's full environment includes native simulation dependencies
 
 Building the upstream frozen lockfile for inference failed on `egl-probe`,

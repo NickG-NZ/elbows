@@ -14,6 +14,8 @@ import msgpack
 import numpy as np
 from websockets.sync.client import connect
 
+from elbows_learn.vla.g05_transport import ENCODING, compress_request
+
 
 def _encode(value: Any) -> dict:
     if isinstance(value, np.ndarray) and value.dtype.kind in "buif":
@@ -74,7 +76,10 @@ class PolicyClient:
             raise
 
     def request(self, observation: dict) -> dict:
-        self.socket.send(pack(observation))
+        payload = pack(observation)
+        if self.metadata.get("request_encoding") == ENCODING:
+            payload = compress_request(payload)
+        self.socket.send(payload)
         return unpack(self.socket.recv(timeout=self.timeout))
 
     def infer(self, observation: dict) -> np.ndarray:
