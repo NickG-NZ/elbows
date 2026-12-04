@@ -275,8 +275,8 @@ fn update(
 /// the cameras below. Explicit, so every joint gets its plot.
 fn layout(joints: &[String], cameras: &[&str]) -> rerun::blueprint::Blueprint {
     use rerun::blueprint::{
-        Blueprint, ContainerLike, Grid, Horizontal, Spatial2DView, Spatial3DView, TimeSeriesView,
-        Vertical,
+        Blueprint, ContainerLike, Grid, Horizontal, Spatial2DView, Spatial3DView, TimePanel,
+        TimeSeriesView, Vertical,
     };
     // Per joint: its angle (measured, commanded) above its velocity.
     let plots: Vec<ContainerLike> = joints
@@ -308,7 +308,11 @@ fn layout(joints: &[String], cameras: &[&str]) -> rerun::blueprint::Blueprint {
             .collect();
         Vertical::new([top.into(), Horizontal::new(feeds).into()]).into()
     };
-    Blueprint::new(root)
+    Blueprint::new(root).with_time_panel(
+        TimePanel::new()
+            .with_timeline("robot_time")
+            .with_play_state(rerun::blueprint::components::PlayState::Following),
+    )
 }
 
 fn log(rec: &RecordingStream, path: &str, what: &impl rerun::AsComponents) -> Result<(), String> {
