@@ -1,4 +1,4 @@
-"""Check a deployable policy in the sim as it will run on a robot: through its task controller, with targets
+"""Check a deployable policy in the sim as it will run on a robot: through the SO-101 pose adapter, with targets
 limited per step and turned back into the sim's actions.
 
     uv run elbows-learn deploy-sim runs/so101_pose_ppo-mujoco-s0 [--episodes 16] [--max-step 0.02]
@@ -24,12 +24,12 @@ from elbows_sim.evaluate import save_video
 
 from elbows_sim import make_task_env
 
-from .controller import JointObservation, TaskController, limit_step
-from .registry import load_controller
+from .controller import JointObservation, limit_step
+from .so101_pose import So101PoseController, load_so101_pose
 
 
-def validate_in_sim(controller: TaskController, episodes: int, seed: int, max_step: float) -> dict[str, float]:
-    with closing(make_task_env(controller.task_name, num_envs=1, **controller.task_kwargs)) as env:
+def validate_in_sim(controller: So101PoseController, episodes: int, seed: int, max_step: float) -> dict[str, float]:
+    with closing(make_task_env("so101_pose", num_envs=1, **controller.sim_kwargs)) as env:
         successes = []
         for episode in range(episodes):
             env.reset(seed=seed + episode)
@@ -46,11 +46,11 @@ def validate_in_sim(controller: TaskController, episodes: int, seed: int, max_st
 
 
 def preview(
-    controller: TaskController, start: np.ndarray, seconds: float, max_step: float, camera: str, size: int
+    controller: So101PoseController, start: np.ndarray, seconds: float, max_step: float, camera: str, size: int
 ) -> tuple[list[torch.Tensor], float | None]:
     """Run the controller from `start` (rad) for `seconds` with the sim stepped directly (no episode resets),
     rendering every step. Returns the frames and the final distance to the goal."""
-    with closing(make_task_env(controller.task_name, num_envs=1, **controller.task_kwargs)) as env:
+    with closing(make_task_env("so101_pose", num_envs=1, **controller.sim_kwargs)) as env:
         sim = env.sim
         env_ids = torch.tensor([0])
         start_pose = torch.as_tensor(start, dtype=torch.float32)[None]
@@ -87,7 +87,7 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
 
 
 def cmd_deploy_sim(args: argparse.Namespace) -> None:
-    controller = load_controller(args.run, deadband=math.radians(args.deadband))
+    controller = load_so101_pose(args.run, deadband=math.radians(args.deadband))
     if args.goal is None:
         results = validate_in_sim(controller, args.episodes, args.seed, args.max_step)
         print("sim", json.dumps({key: round(value, 4) for key, value in results.items()}))

@@ -8,7 +8,7 @@ import pytest
 try:
     import msgpack
     from elbows_learn.deploy.g05 import JointMapping, make_waypoints, remaining_actions, require_fresh
-    from elbows_learn.vla.g05_protocol import PolicyClient, pack, unpack
+    from elbows_learn.deploy.g05_protocol import PolicyClient, pack, unpack
     from websockets.sync.server import serve
 except ImportError:
     pytest.skip("requires the g05 extra", allow_module_level=True)
@@ -29,7 +29,7 @@ def test_upstream_numpy_wire_format():
 
 @pytest.mark.parametrize("compressed", [False, True])
 def test_cached_server_steps_become_chunk(compressed):
-    from elbows_learn.vla.g05_transport import ENCODING, decompress_request
+    from elbows_learn.deploy.g05_transport import ENCODING, decompress_request
 
     requests = []
 
@@ -261,7 +261,7 @@ frequency = 15
     [("wss://elbows-g05-serve.modal.run", True), ("wss://example.com", False), ("ws://localhost:8765", False)],
 )
 def test_modal_credentials_only_sent_to_secure_modal_endpoint(monkeypatch, url, authenticated):
-    from elbows_learn.vla import g05_protocol
+    from elbows_learn.deploy import g05_protocol
 
     monkeypatch.setenv("MODAL_KEY", "test-key")
     monkeypatch.setenv("MODAL_SECRET", "test-secret")
@@ -287,7 +287,7 @@ def test_modal_credentials_only_sent_to_secure_modal_endpoint(monkeypatch, url, 
 
 
 def test_modal_compression_preserves_full_camera_observation():
-    from elbows_learn.vla.g05_transport import MAX_MESSAGE_BYTES, compress_request, decompress_request
+    from elbows_learn.deploy.g05_transport import MAX_MESSAGE_BYTES, compress_request, decompress_request
 
     rng = np.random.default_rng(42)
     observation = {
@@ -308,7 +308,7 @@ def test_modal_compression_preserves_full_camera_observation():
 def test_compressed_observation_rejects_truncation_and_expansion():
     import zlib
 
-    from elbows_learn.vla.g05_transport import MAX_OBSERVATION_BYTES, PREFIX, compress_request, decompress_request
+    from elbows_learn.deploy.g05_transport import MAX_OBSERVATION_BYTES, PREFIX, compress_request, decompress_request
 
     with pytest.raises(ValueError, match="Invalid"):
         decompress_request(compress_request(b"observation")[:-1])

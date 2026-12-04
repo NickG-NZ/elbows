@@ -5,7 +5,7 @@ import dataclasses
 import numpy as np
 import pytest
 import torch
-from elbows_learn.deploy import JointObservation, limit_step, load_controller
+from elbows_learn.deploy import JointObservation, limit_step, load_so101_pose
 from elbows_learn.deploy.so101_pose import So101PoseController
 from elbows_learn.recipes import RECIPES
 from elbows_learn.rl import MLPPolicy
@@ -26,15 +26,15 @@ def save_checkpoint(tmp_path, recipe_name="so101_pose_ppo_smoke"):
     return path
 
 
-def test_loads_the_tasks_controller(tmp_path):
-    assert isinstance(load_controller(save_checkpoint(tmp_path)), So101PoseController)
-    with pytest.raises(ValueError, match="no controller"):
-        load_controller(save_checkpoint(tmp_path, "so101_dance_ppo_smoke"))
+def test_loads_legacy_pose_checkpoint(tmp_path):
+    assert isinstance(load_so101_pose(save_checkpoint(tmp_path)), So101PoseController)
+    with pytest.raises(ValueError, match="deployment contract"):
+        load_so101_pose(save_checkpoint(tmp_path, "so101_dance_ppo_smoke"))
 
 
 def test_observation_matches_the_sims(tmp_path):
-    controller = load_controller(save_checkpoint(tmp_path))
-    env = make_task_env(controller.task_name, num_envs=1, **controller.task_kwargs)
+    controller = load_so101_pose(save_checkpoint(tmp_path))
+    env = make_task_env("so101_pose", num_envs=1, **controller.sim_kwargs)
     env.reset(seed=3)
     controller.task.target.copy_(env.task.target)
     positions = env.sim.joint_pos()
@@ -44,7 +44,7 @@ def test_observation_matches_the_sims(tmp_path):
 
 
 def test_goals_are_checked(tmp_path):
-    controller = load_controller(save_checkpoint(tmp_path))
+    controller = load_so101_pose(save_checkpoint(tmp_path))
     controller.set_goal([0, -45, 20, 40, 0, 10], seed=0)
     np.testing.assert_allclose(np.degrees(controller.goal_pose()), [0, -45, 20, 40, 0, 10], atol=1e-4)
     with pytest.raises(ValueError, match="needs 6 angles"):
@@ -58,7 +58,7 @@ def test_goals_are_checked(tmp_path):
 
 
 def test_targets_stay_in_range_and_steps_are_limited(tmp_path):
-    controller = load_controller(save_checkpoint(tmp_path))
+    controller = load_so101_pose(save_checkpoint(tmp_path))
     controller.set_goal(None, seed=0)
     commanded = np.zeros(len(controller.joints), dtype=np.float32)
     for _ in range(5):
@@ -72,7 +72,7 @@ def test_targets_stay_in_range_and_steps_are_limited(tmp_path):
 
 
 def test_deadband_holds_each_joint_with_hysteresis(tmp_path):
-    controller = load_controller(save_checkpoint(tmp_path), deadband=np.radians(2.0))
+    controller = load_so101_pose(save_checkpoint(tmp_path), deadband=np.radians(2.0))
     controller.set_goal([0, -45, 20, 40, 0, 10], seed=0)
     goal = controller.goal_pose()
     still = np.zeros_like(goal)
@@ -100,8 +100,8 @@ def test_previous_action_observation_matches_the_sims(tmp_path):
     MLPPolicy(ActorCritic(obs_dim, env.spec.action_dim, (16,))).save(path, recipe=saved.to_dict())
     env.close()
 
-    controller = load_controller(path)
-    env = make_task_env(controller.task_name, num_envs=1, **controller.task_kwargs)
+    controller = load_so101_pose(path)
+    env = make_task_env("so101_pose", num_envs=1, **controller.sim_kwargs)
     env.reset(seed=3)
     controller.task.target.copy_(env.task.target)
     positions = env.sim.joint_pos()
@@ -129,8 +129,8 @@ class NoSimulator(importlib.abc.MetaPathFinder):
             raise AssertionError(f"hardware deployment imported {fullname}")
 sys.meta_path.insert(0, NoSimulator())
 import numpy as np
-from elbows_learn.deploy import load_controller, JointObservation
-controller = load_controller(sys.argv[1])
+from elbows_learn.deploy import load_so101_pose, JointObservation
+controller = load_so101_pose(sys.argv[1])
 controller.set_goal(None, seed=5)
 positions = controller.goal_pose()
 controller.begin(positions)
@@ -148,7 +148,7 @@ def test_deployment_action_mapping_matches_sim(tmp_path, actuators):
     MLPPolicy(ActorCritic(env.spec.observations["policy"].shape[0], env.spec.action_dim, (16,))).save(
         path, recipe=recipe.to_dict()
     )
-    controller = load_controller(path)
+    controller = load_so101_pose(path)
     actions = torch.rand((64, env.spec.action_dim), generator=torch.Generator().manual_seed(1)) * 3 - 1.5
     targets = controller.mapping.target_of(actions)
     torch.testing.assert_close(targets, env.sim.target_of(actions))
@@ -159,6 +159,31 @@ def test_deployment_action_mapping_matches_sim(tmp_path, actuators):
 def test_deployment_sim_validation(tmp_path):
     from elbows_learn.deploy.sim import validate_in_sim
 
-    controller = load_controller(save_checkpoint(tmp_path))
+    controller = load_so101_pose(save_checkpoint(tmp_path))
     result = validate_in_sim(controller, episodes=1, seed=0, max_step=0.02)
     assert 0 <= result["success"] <= 1
+
+
+def test_deployment_contract_does_not_select_by_training_task(tmp_path):
+    path = save_checkpoint(tmp_path)
+    policy, _ = MLPPolicy.load(path)
+    metadata = RECIPES["so101_pose_ppo_smoke"].checkpoint_metadata()
+    metadata["recipe"]["task"] = "a_mixture_of_scenes_and_goals"
+    policy.save(path, **metadata)
+    controller = load_so101_pose(path)
+    controller.set_goal(None, seed=1)
+    assert len(controller.joints) == 6
+    # Inference also works with no training recipe at all.
+    policy.save(path, deployment=metadata["deployment"])
+    assert isinstance(load_so101_pose(path), So101PoseController)
+
+
+def test_pose_adapter_rejects_incompatible_contract(tmp_path):
+    path = save_checkpoint(tmp_path)
+    policy, _ = MLPPolicy.load(path)
+    policy.save(path, deployment={"adapter": "cartesian_velocity", "config": {}})
+    with pytest.raises(ValueError, match="adapter"):
+        load_so101_pose(path)
+    policy.save(path, deployment={"adapter": "so101_pose", "config": {"observe_previous_action": True}})
+    with pytest.raises(ValueError, match="dimensions"):
+        load_so101_pose(path)

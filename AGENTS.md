@@ -21,7 +21,9 @@ symlink to this file; edit `AGENTS.md`.
   behind one `Sim` interface. Task behavior and core utilities also serve hardware deployment without constructing
   a simulator. Only `backends/` imports a simulator; a new backend must pass the backend contract tests.
 - **`elbows_learn/`: training and deployment.** Generic methods, `recipes/` (how to learn each task), and
-  `deploy/` (a per-task controller that runs a trained policy in sim or on a robot). Depends on `elbows_sim`,
+  `deploy/` (inference servers and concrete policy nodes for model/robot pairings; goals are runtime inputs,
+  not deployment types). Policy nodes translate model observations/actions to the robot's supported command
+  format; do not impose a universal joint-position controller interface. Depends on `elbows_sim`,
   never the reverse. In interactive sessions, ask before starting training runs. GPU work goes through Modal;
   cloud VMs have no GPU.
 - **`elbows_rt/`: Rust real-time runtime.** `robotd` (the only process touching hardware), `robotctl`,

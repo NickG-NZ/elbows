@@ -14,7 +14,7 @@ import msgpack
 import numpy as np
 from websockets.sync.client import connect
 
-from elbows_learn.vla.g05_transport import ENCODING, compress_request
+from elbows_learn.deploy.g05_transport import ENCODING, compress_request
 
 
 def _encode(value: Any) -> dict:

@@ -22,6 +22,14 @@ class Recipe:
     backend: str = "mujoco"  # default only; any backend that implements the task works
     task_kwargs: dict = field(default_factory=dict)
     eval_episodes: int = 32
+    # Explicit model/robot adapter, independent of the environment used to train it.
+    deployment_adapter: str | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+    def checkpoint_metadata(self) -> dict:
+        metadata = {"recipe": self.to_dict()}
+        if self.deployment_adapter is not None:
+            metadata["deployment"] = {"adapter": self.deployment_adapter, "config": dict(self.task_kwargs)}
+        return metadata

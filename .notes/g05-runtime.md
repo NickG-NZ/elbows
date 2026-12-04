@@ -11,7 +11,7 @@ mapping, freshness, bounded plans, dry-run versus execution, and owned camera
 pixels after the publisher drops. No hardware was enabled or moved.
 
 Modal server implementation:
-- `elbows_learn/vla/g05_server.py` builds upstream revision
+- `elbows_learn/deploy/g05_server.py` builds upstream revision
   `89f2322b4ad016e192437adc1a2c253b05bab246` with its frozen uv lockfile in an
   isolated Python 3.10.16 environment (Modal host Python 3.11). CUDA 12.8.1.
   The image build and upstream CLI import check passed. Native dependencies
@@ -78,3 +78,17 @@ Deployment: `elbows-g05` in Modal workspace `nick-3`, environment `main`.
 WebSocket URL: `wss://nick-3--elbows-g05-serve.us-east.modal.run`.
 Deployment, checkpoint download and synthetic inference passed. Unauthenticated
 requests return HTTP 401. The service scales down after five idle minutes.
+
+Deployment organization — 2026-12-04:
+- G0.5 serving, transport and smoke modules moved from `vla/` to `deploy/`,
+  alongside the concrete G0.5/SO-101 node. Modal application name and URL remain
+  unchanged; deployment from the new entrypoint was verified.
+- Removed the task-dispatched deployment registry and pose-specific generic
+  `TaskController`. Pose code now lives in `So101PoseController`, loaded explicitly
+  by `load_so101_pose`. New pose recipes save an explicit deployment contract;
+  existing pose checkpoints have a guarded legacy metadata fallback.
+- Deployment tests cover unrelated/missing training-task provenance, incompatible
+  adapter/dimensions, observation/action equivalence and simulator-free loading.
+  Existing recipe, pose deployment and G0.5 tests: 42 passed.
+- This refactor does not add dataset/task-mixture training or a universal robot
+  adaptation interface. Training mixtures remain separate work.

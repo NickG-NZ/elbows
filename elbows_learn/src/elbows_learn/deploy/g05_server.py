@@ -121,4 +121,4 @@ def main(check_only: bool = False, download_only: bool = False) -> None:
         return
     download.remote()
     if not download_only:
-        print("Checkpoint ready. Deploy with: uv run modal deploy elbows_learn/src/elbows_learn/vla/g05_server.py")
+        print("Checkpoint ready. Deploy with: uv run modal deploy elbows_learn/src/elbows_learn/deploy/g05_server.py")

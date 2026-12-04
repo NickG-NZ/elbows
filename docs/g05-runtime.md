@@ -51,7 +51,7 @@ in `OpenGalaxea/GalaxeaVLA` revision
 `89f2322b4ad016e192437adc1a2c253b05bab246`, specifically
 `scripts/serve_policy.py` and `src/g05/utils/websocket/msgpack.py`.
 
-The Modal service definition is `elbows_learn/src/elbows_learn/vla/g05_server.py`.
+The Modal service definition is `elbows_learn/src/elbows_learn/deploy/g05_server.py`.
 It builds the pinned upstream environment, isolates its required Python 3.10 from
 Modal's Python 3.11, and caches the SO-101 weights and shared processor/tokenizer
 in the `elbows-g05-checkpoints` volume. Both source and checkpoint revisions are
@@ -71,9 +71,9 @@ Accept access to `OpenGalaxea/G05` on Hugging Face and store a read token as
 `HF_TOKEN` in Doppler project `elbows`, config `dev`. Then:
 
 ```sh
-doppler run -- uv run modal run elbows_learn/src/elbows_learn/vla/g05_server.py --check-only
-doppler run -- uv run modal run elbows_learn/src/elbows_learn/vla/g05_server.py --download-only
-doppler run -- uv run modal deploy elbows_learn/src/elbows_learn/vla/g05_server.py
+doppler run -- uv run modal run elbows_learn/src/elbows_learn/deploy/g05_server.py --check-only
+doppler run -- uv run modal run elbows_learn/src/elbows_learn/deploy/g05_server.py --download-only
+doppler run -- uv run modal deploy elbows_learn/src/elbows_learn/deploy/g05_server.py
 ```
 
 The service uses one A100-80GB container, scales to zero after five idle minutes,
@@ -87,7 +87,7 @@ Check model loading and full action chunks with synthetic observations before
 connecting the robot adapter:
 
 ```sh
-doppler run -- uv run python -m elbows_learn.vla.g05_smoke --server wss://YOUR_ENDPOINT.modal.run --require-chunks
+doppler run -- uv run python -m elbows_learn.deploy.g05_smoke --server wss://YOUR_ENDPOINT.modal.run --require-chunks
 ```
 
 This check reports chunk shape, finite values and timing; it does not validate

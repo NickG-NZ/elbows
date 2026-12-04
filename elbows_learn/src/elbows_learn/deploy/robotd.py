@@ -12,9 +12,9 @@ Enter (`--yes` skips this), so nothing moves unexpectedly, e.g. after a long bui
 The goal is the task's (see its controller's `goal_help`); `--random` picks one as training did. Ctrl-C (or
 `--duration`) puts robotd in Hold.
 
-The runner waits on robotd's state topic and acts on the first new state at least one control period (the task's
+The runner waits on robotd's state topic and acts on the first new state at least one control period (the policy's
 rate) after the last one it acted on, so the state it uses is always fresh. For each it gets joint targets from the
-task's controller (positions and velocities from robotd's state estimator), keeps them within `--max-step` of robotd's commanded pose
+SO-101 pose adapter (positions and velocities from robotd's state estimator), keeps them within `--max-step` of robotd's commanded pose
 (q_cmd) so robotd's jump check and speed limit stay satisfied, and publishes a plan. The plan starts at the
 state's stamp from q_cmd (robotd's target then), reaches the targets one control step later and holds them for
 `--hold-steps` more, so a late plan is still valid; a plan starting in the future would be replaced before
@@ -42,8 +42,8 @@ import numpy as np
 
 from elbows_rt import JointState, Node, Plan, StateSubscriber
 
-from .controller import JointObservation, TaskController, limit_step
-from .registry import load_controller
+from .controller import JointObservation, limit_step
+from .so101_pose import So101PoseController, load_so101_pose
 
 # robotd's hold check after `enable` refuses plans for 0.4 s.
 SETTLE_S = 0.5
@@ -153,7 +153,7 @@ class LatencyLog:
 class PlanMaker:
     """Turns each robot state into the next plan, in the robot's joint order."""
 
-    def __init__(self, controller: TaskController, joint_index: np.ndarray, options: RunOptions):
+    def __init__(self, controller: So101PoseController, joint_index: np.ndarray, options: RunOptions):
         self.controller = controller
         self.joint_index = joint_index
         self.max_step = options.max_step
@@ -177,7 +177,7 @@ class PlanMaker:
 class Progress:
     """Prints robotd's mode, the distance to the goal and plans rejected since the start, once a second."""
 
-    def __init__(self, controller: TaskController, joint_index: np.ndarray):
+    def __init__(self, controller: So101PoseController, joint_index: np.ndarray):
         self.controller = controller
         self.joint_index = joint_index
         self.first_rejected: int | None = None
@@ -207,7 +207,7 @@ def task_joint_index(robot_joints: list[str], task_joints: list[str]) -> np.ndar
     return np.array([robot_joints.index(joint) for joint in task_joints])
 
 
-def confirm_start(controller: TaskController, state: JointState, joint_index: np.ndarray, robot: str) -> None:
+def confirm_start(controller: So101PoseController, state: JointState, joint_index: np.ndarray, robot: str) -> None:
     """Show what is about to happen and wait for Enter; Ctrl-C (or end of input) cancels."""
     pose = np.degrees(state.q_meas[joint_index]).round(1)
     print(f"robotd ({robot}) is {state.mode}; joints {controller.joints}")
@@ -270,7 +270,7 @@ def hold(node: Node) -> None:
     print("robotd holding" if reply["ok"] else reply["message"])
 
 
-def run(controller: TaskController, options: RunOptions) -> None:
+def run(controller: So101PoseController, options: RunOptions) -> None:
     node = Node(options.robot, "policy", remote=options.remote)
     states = StateReader(node.subscriber("state"))
     joint_index = task_joint_index(node.call("describe")["joints"], controller.joints)
@@ -300,12 +300,12 @@ def run(controller: TaskController, options: RunOptions) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="elbows-deploy", description="run a trained policy on a robot via robotd")
+    parser = argparse.ArgumentParser(prog="elbows-deploy", description="run an SO-101 pose MLP through robotd")
     parser.add_argument("run", help="a training run directory (or its policy.pt)")
     parser.add_argument("--robot", default="so101")
     parser.add_argument("--remote", default=None, help="robotd's Zenoh endpoint, from another machine")
     goal = parser.add_mutually_exclusive_group(required=True)
-    goal.add_argument("--goal", type=float, nargs="+", help="the task's goal (see its controller)")
+    goal.add_argument("--goal", type=float, nargs="+", help="target joint angles in degrees, in SO-101 joint order")
     goal.add_argument("--random", action="store_true", help="a goal picked as in training")
     parser.add_argument("--seed", type=int, default=0, help="for --random")
     parser.add_argument("--max-step", type=float, default=0.02, help="rad per step (0.02 at 50 Hz = 1 rad/s)")
@@ -318,7 +318,7 @@ def main() -> None:
     parser.add_argument("--latency-log", type=Path, default=None, help="write per-plan latencies (CSV)")
     args = parser.parse_args()
 
-    controller = load_controller(args.run, deadband=math.radians(args.deadband))
+    controller = load_so101_pose(args.run, deadband=math.radians(args.deadband))
     controller.set_goal(args.goal, args.seed)
     print(f"{type(controller).__name__}: joints {controller.joints}, {1 / controller.control_dt:.0f} Hz")
     options = RunOptions(

@@ -8,7 +8,7 @@ import time
 
 import numpy as np
 
-from elbows_learn.vla.g05_protocol import PolicyClient
+from elbows_learn.deploy.g05_protocol import PolicyClient
 
 
 def main() -> None:

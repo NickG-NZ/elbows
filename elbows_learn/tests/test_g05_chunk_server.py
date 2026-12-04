@@ -9,9 +9,9 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from elbows_learn.vla import g05_protocol
-from elbows_learn.vla.g05_protocol import PolicyClient, pack, unpack
-from elbows_learn.vla.g05_transport import ENCODING, decompress_request
+from elbows_learn.deploy import g05_protocol
+from elbows_learn.deploy.g05_protocol import PolicyClient, pack, unpack
+from elbows_learn.deploy.g05_transport import ENCODING, decompress_request
 from websockets.sync.server import serve
 
 

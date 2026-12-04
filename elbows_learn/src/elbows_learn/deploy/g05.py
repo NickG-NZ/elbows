@@ -18,7 +18,7 @@ from typing import TextIO, cast
 
 import numpy as np
 
-from elbows_learn.vla.g05_protocol import PolicyClient
+from elbows_learn.deploy.g05_protocol import PolicyClient
 from elbows_rt import MAX_WAYPOINTS, ImageFrame, ImageSubscriber, JointState, Node, Plan
 
 JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]

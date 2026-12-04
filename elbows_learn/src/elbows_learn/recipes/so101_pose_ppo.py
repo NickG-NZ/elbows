@@ -11,6 +11,7 @@ from .base import Recipe
 
 SO101_POSE_PPO = Recipe(
     name="so101_pose_ppo",
+    deployment_adapter="so101_pose",
     task="so101_pose",
     description="SO-101 to a random joint pose, from state, with the servos as robotd drives them.",
     num_envs=64,
@@ -34,6 +35,7 @@ SO101_POSE_PPO = Recipe(
 
 SO101_POSE_PPO_SMOKE = Recipe(
     name="so101_pose_ppo_smoke",
+    deployment_adapter="so101_pose",
     task="so101_pose",
     description="Pipeline smoke test: 50k steps, short episodes. Does not solve the task.",
     num_envs=16,

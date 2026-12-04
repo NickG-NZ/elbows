@@ -76,7 +76,7 @@ def cmd_train(args: argparse.Namespace) -> None:
     def checkpoint(policy: MLPPolicy, name: str) -> None:
         # The best checkpoint is policy.pt, which eval and deploy load.
         filename = "policy.pt" if name == "best" else f"policy_{name}.pt"
-        policy.save(out / filename, recipe=recipe.to_dict())
+        policy.save(out / filename, **recipe.checkpoint_metadata())
 
     eval_env = None
     evaluate_policy = None
@@ -96,7 +96,7 @@ def cmd_train(args: argparse.Namespace) -> None:
         result = train(env, recipe.ppo, log, evaluate=evaluate_policy, checkpoint=checkpoint)
         stop_reason = result.stop_reason
         if result.best_eval is None:
-            result.policy.save(out / "policy.pt", recipe=recipe.to_dict())
+            result.policy.save(out / "policy.pt", **recipe.checkpoint_metadata())
         print(f"stopped: {stop_reason} after {result.iterations} iterations; best eval {result.best_eval}")
     finally:
         log_file.close()
