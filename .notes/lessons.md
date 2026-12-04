@@ -2,6 +2,35 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-03: distinguish slow viewing from stalled camera capture
+
+Both camera panels appeared delayed during SO-101 bring-up. There were two
+separate issues:
+
+- **Unoptimized capture/viewing:** debug robotd delivered about 9.2 FPS per camera;
+  release delivered about 30 FPS. Debug robotview used ~90% of one CPU core;
+  release used ~13%. BRIO frames reached an independent topic subscriber with
+  median receipt-to-read age 3.7 ms and p95 6.6 ms while the display was reported
+  delayed, so there was no large queue between driver publication and that reader.
+- **Wrist capture stalled:** Innomaker remained enumerated but stopped publishing.
+  A process sample showed its thread blocked waiting on the AVFoundation/nokhwa
+  frame channel. The viewer kept showing the last image. Restarting capture
+  initially recovered it only briefly; USB reconnect plus a fresh capture session
+  recovered it again, and the user then confirmed both views were responsive.
+  The underlying stall cause is still unknown. A blocked read also prevented
+  graceful shutdown of the camera-only runtime.
+
+Use release builds for live video. Robotview now explicitly follows the newest
+`robot_time` data instead of depending on an unspecified/saved playback state.
+We also reopened a fresh Rerun session. These viewer changes were combined, so
+we did not isolate playback mode versus CPU cost as the cause of the perceived
+lag. Rerun's growing history buffer is not by itself evidence of a delayed render
+queue. Receipt timestamps exclude exposure/USB delay and screen presentation.
+
+Check frame sequence progress and topic age independently of the viewer, then
+verify visible responsiveness and sustained delivery. A detected camera, a
+successful open, or a single displayed image does not prove a live stream.
+
 ## 2026-12-03: UVC format negotiation must account for the host backend
 
 The BRIO 301 and Innomaker U20CAM were discoverable on macOS but neither opened
