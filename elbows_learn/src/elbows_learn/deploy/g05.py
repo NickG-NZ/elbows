@@ -14,12 +14,12 @@ import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TextIO
+from typing import TextIO, cast
 
 import numpy as np
 
 from elbows_learn.vla.g05_protocol import PolicyClient
-from elbows_rt import MAX_WAYPOINTS, ImageFrame, JointState, Node, Plan
+from elbows_rt import MAX_WAYPOINTS, ImageFrame, ImageSubscriber, JointState, Node, Plan
 
 JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
 
@@ -88,7 +88,9 @@ def make_waypoints(
 class Observations:
     def __init__(self, node: Node, cameras: dict[str, str], log: TextIO) -> None:
         self.states = node.subscriber("state")
-        self.cameras = {slot: node.camera(device) for slot, device in cameras.items()}
+        self.cameras = {
+            slot: cast(ImageSubscriber, node.subscriber(f"camera/{device}")) for slot, device in cameras.items()
+        }
         self.frames: dict[str, ImageFrame] = {}
         self.state: JointState | None = None
         self.log = log

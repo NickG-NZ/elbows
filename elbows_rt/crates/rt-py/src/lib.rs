@@ -160,7 +160,7 @@ impl Node {
         }
     }
 
-    /// Subscribe to `topic` ("state" or "plan").
+    /// Subscribe to `topic` ("state", "plan", or local-only "camera/<device>").
     fn subscriber(&self, py: Python<'_>, topic: &str) -> PyResult<Py<PyAny>> {
         match topic {
             "state" => {
@@ -171,25 +171,24 @@ impl Node {
                 let inner = self.inner.subscriber(&PLAN).map_err(runtime_error)?;
                 Ok(Py::new(py, PlanSubscriber { inner })?.into_any())
             }
+            camera if camera.starts_with("camera/") => {
+                let device = &camera["camera/".len()..];
+                if device.is_empty() || device.contains('/') {
+                    return Err(PyValueError::new_err("expected camera/<device>"));
+                }
+                if !matches!(self.inner.link(), Link::Local) {
+                    return Err(PyValueError::new_err("camera topics are local-only"));
+                }
+                let inner = self
+                    .inner
+                    .subscriber(&rt_core::topics::camera(device))
+                    .map_err(runtime_error)?;
+                Ok(Py::new(py, ImageSubscriber { inner })?.into_any())
+            }
             other => Err(PyValueError::new_err(format!(
-                "no Python subscriber for topic {other:?} (have: \"state\", \"plan\")"
+                "no Python subscriber for topic {other:?} (have: \"state\", \"plan\", \"camera/<device>\")"
             ))),
         }
-    }
-
-    /// Subscribe to a local robotd camera. Images are not bridged over Zenoh.
-    fn camera(&self, device: &str) -> PyResult<ImageSubscriber> {
-        if !matches!(self.inner.link(), Link::Local) {
-            return Err(PyValueError::new_err("camera topics are local-only"));
-        }
-        if device.is_empty() || device.contains('/') {
-            return Err(PyValueError::new_err("expected a camera device name"));
-        }
-        let inner = self
-            .inner
-            .subscriber(&rt_core::topics::camera(device))
-            .map_err(runtime_error)?;
-        Ok(ImageSubscriber { inner })
     }
 
     /// Call `callback` with each new message on `topic` ("state" or "plan") while the node spins

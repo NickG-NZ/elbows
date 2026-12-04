@@ -4,7 +4,9 @@
 `camera/wrist_camera` through an `elbows_rt.Node`, sends RGB images and measured
 joint state to an upstream G0.5 WebSocket server, and optionally publishes `Plan`
 messages on `plan`. Only `robotd` accesses hardware. Camera subscriptions are
-local shared-memory topics; the GPU server can be remote.
+local shared-memory topics; the GPU server can be remote. Python consumers use
+`node.subscriber("camera/<device>")`, which returns an `ImageSubscriber` with
+`latest()` returning an owned RGB frame or `None`.
 
 ## Install and configure
 

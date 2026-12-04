@@ -7,7 +7,7 @@ import time
 import numpy as np
 import pytest
 
-from elbows_rt import MAX_WAYPOINTS, Node, Plan
+from elbows_rt import MAX_WAYPOINTS, ImageSubscriber, Node, Plan
 
 
 def test_plan_from_waypoints():
@@ -68,3 +68,19 @@ def test_unknown_topics_and_services_are_refused():
         node.publisher("nope")  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         node.call("nope")  # type: ignore[arg-type]
+
+
+def test_camera_topics_use_subscriber():
+    node = Node(f"pytestcamera{os.getpid()}", "viewer")
+    frames = node.subscriber("camera/wrist")
+    assert isinstance(frames, ImageSubscriber)
+    assert frames.latest() is None
+    for topic in ("camera/", "camera/wrist/extra", "unknown"):
+        with pytest.raises(ValueError):
+            node.subscriber(topic)
+
+
+def test_camera_topics_reject_remote_nodes():
+    node = Node(f"pytestremote{os.getpid()}", "viewer", remote="tcp/127.0.0.1:7447")
+    with pytest.raises(ValueError, match="local-only"):
+        node.subscriber("camera/wrist")

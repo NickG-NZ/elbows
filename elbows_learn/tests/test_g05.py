@@ -132,6 +132,11 @@ offset = [0, 0, 0, 0, 0, 0]
             return {"ok": True, "message": "holding"}
 
         def subscriber(self, topic):
+            if topic.startswith("camera/"):
+                assert topic in ("camera/scene", "camera/wrist")
+                return SimpleNamespace(
+                    latest=lambda: SimpleNamespace(stamp_ns=clock_ns(), rgb=np.zeros((4, 5, 3), dtype=np.uint8))
+                )
             assert topic == "state"
             return SimpleNamespace(
                 latest=lambda: SimpleNamespace(
@@ -142,12 +147,6 @@ offset = [0, 0, 0, 0, 0, 0]
                     plans_rejected=0,
                     mode="hold",
                 )
-            )
-
-        def camera(self, device):
-            assert device in ("scene", "wrist")
-            return SimpleNamespace(
-                latest=lambda: SimpleNamespace(stamp_ns=clock_ns(), rgb=np.zeros((4, 5, 3), dtype=np.uint8))
             )
 
         def publisher(self, topic):
