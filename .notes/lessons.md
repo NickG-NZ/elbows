@@ -31,6 +31,12 @@ Check frame sequence progress and topic age independently of the viewer, then
 verify visible responsiveness and sustained delivery. A detected camera, a
 successful open, or a single displayed image does not prove a live stream.
 
+Required stream failures were previously only logged by their worker threads,
+allowing robotd to run without devices selected in `[robotd].devices`. Startup
+now requires a first published sample from each stream; the supervisor monitors
+errors, thread exits and sample freshness. Bound stream shutdown waits because
+setting a stop flag cannot interrupt a backend blocked inside capture.
+
 ## 2026-12-03: UVC format negotiation must account for the host backend
 
 The BRIO 301 and Innomaker U20CAM were discoverable on macOS but neither opened

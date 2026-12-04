@@ -105,7 +105,14 @@ pub trait StreamDevice: Send {
     /// Run until `stop` is set or the device fails. Called on the device's own thread, which may
     /// block on the device's fd; publishes through `node`, created on that thread. Stamp each sample
     /// with `CLOCK_MONOTONIC` at capture (or the device's hardware time mapped onto it).
-    fn run(&mut self, node: &rt_node::Node, stop: &AtomicBool) -> Result<(), DeviceError>;
+    /// Call `published` after each successfully published sample. The owner uses the first
+    /// call as startup readiness and subsequent calls to detect stalled devices.
+    fn run(
+        &mut self,
+        node: &rt_node::Node,
+        stop: &AtomicBool,
+        published: &dyn Fn(),
+    ) -> Result<(), DeviceError>;
 }
 
 /// A device as its driver runs it.

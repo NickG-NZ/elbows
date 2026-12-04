@@ -261,10 +261,21 @@ fn run() -> Result<(), String> {
         "robotd: {} at {} Hz, disabled; commands on {:?} (robotctl --robot {} enable)",
         args.robot, cfg.rate_hz, cfg.net.listen, args.robot
     );
-    supervisor.run(&term, || rt_thread.is_finished());
+    let stream_error = std::cell::RefCell::new(None);
+    supervisor.run(&term, || {
+        if let Some(error) = streams.failure() {
+            *stream_error.borrow_mut() = Some(error);
+            true
+        } else {
+            rt_thread.is_finished()
+        }
+    });
 
     stop_rt(rt_thread)?;
     streams.stop();
     eprintln!("robotd: stopped");
-    Ok(())
+    match stream_error.into_inner() {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }

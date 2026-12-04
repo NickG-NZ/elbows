@@ -110,8 +110,13 @@ supervisor ── in-process command queue ──▶ RT thread (decides, applies
 - **Health:** heartbeats from each driver thread, device status flags (overtemperature, overload,
   voltage), cycle timing, queue drop counters, USB unplug events, board temperature and throttling.
   It escalates in stages: warn, then degrade, then fault.
-- **Driver lifecycle:** it restarts failed `StreamDevice`s with backoff. A failed `CyclicDevice`
-  means Fault, because it can't be swapped out under the running loop.
+- **Required devices:** `[robotd].devices` selects the configured devices to start; other tables
+  are inactive. Every selected device must start successfully. Stream startup waits up to 35 s
+  for every device to publish a first sample (including camera permission time). A stream error,
+  unexpected thread exit, or 2 s without a sample shuts down robotd and returns a failure status.
+  RT shutdown stops cyclic devices before stream cleanup; stream cleanup waits at most 1 s so a
+  backend blocked in capture cannot prevent process exit. There is no automatic stream restart.
+  Cyclic exchange failures use the RT loop's existing fault handling.
 - **Recording:** a logger thread drains the telemetry and state queues to disk (MCAP, which
   Foxglove can open). This is also the source of episodes for `elbows_learn`.
 - **Bridge:** `state` and `status` out to Zenoh; `plan` in from a remote policy (see Messaging).

@@ -167,7 +167,12 @@ impl StreamDevice for Camera {
         &self.name
     }
 
-    fn run(&mut self, node: &rt_node::Node, stop: &AtomicBool) -> Result<(), DeviceError> {
+    fn run(
+        &mut self,
+        node: &rt_node::Node,
+        stop: &AtomicBool,
+        published: &dyn Fn(),
+    ) -> Result<(), DeviceError> {
         let fail =
             |what: &str, e: &dyn std::fmt::Display| DeviceError::Protocol(format!("{what}: {e}"));
         wait_for_permission()?;
@@ -246,6 +251,7 @@ impl StreamDevice for Camera {
                     img.data[..len].copy_from_slice(&rgb);
                 })
                 .map_err(|e| fail("publishing", &e))?;
+            published();
         }
         camera.stop_stream().map_err(|e| fail("stopping", &e))
     }

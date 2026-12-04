@@ -4,8 +4,12 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use rt_core::time::monotonic_ns;
 
 use rt_devices::setup::Setup;
 use rt_devices::{
@@ -116,46 +120,147 @@ fn check_interfaces(devices: &[(&str, &[JointInterfaces])]) -> Result<Option<Str
     }))
 }
 
-/// Stream devices running on their own threads.
+// Allow the camera permission prompt (30 s) and first-frame capture during startup.
+const STREAM_START_TIMEOUT: Duration = Duration::from_secs(35);
+const STREAM_STALL_TIMEOUT: Duration = Duration::from_secs(2);
+const STREAM_STOP_TIMEOUT: Duration = Duration::from_secs(1);
+
+struct StreamThread {
+    name: String,
+    last_sample_ns: Arc<AtomicU64>,
+    thread: JoinHandle<()>,
+}
+
+/// Required stream devices: startup waits for data; errors and stalls stop robotd.
 pub struct Streams {
     stop: Arc<AtomicBool>,
-    threads: Vec<JoinHandle<()>>,
+    threads: Vec<StreamThread>,
+    failures: Receiver<String>,
 }
 
 impl Streams {
-    /// Run each device on a thread of its own, with a local node named `robotd-<device>`. A device
-    /// that fails logs why and stops; the rest of robotd carries on.
     pub fn spawn(robot: &str, devices: Vec<Box<dyn StreamDevice>>) -> Result<Self, String> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let mut threads = Vec::new();
-        for mut device in devices {
-            let (robot, stop) = (robot.to_string(), stop.clone());
-            let name = device.name().to_string();
-            let thread_name = format!("dev-{name}");
-            let spawn_error = format!("spawn [{name}]");
-            let thread = std::thread::Builder::new()
-                .name(thread_name)
-                .spawn(move || {
-                    let run = Node::new(&robot, &format!("robotd-{name}"), Link::Local)
-                        .map_err(|e| e.to_string())
-                        .and_then(|node| device.run(&node, &stop).map_err(|e| e.to_string()));
-                    match run {
-                        Ok(()) => {}
-                        Err(e) => eprintln!("robotd: [{name}] stopped: {e}"),
-                    }
-                })
-                .map_err(|e| format!("{spawn_error}: {e}"))?;
-            threads.push(thread);
-        }
-        Ok(Self { stop, threads })
+        Self::spawn_with_timeout(robot, devices, STREAM_START_TIMEOUT)
     }
 
-    /// Ask every device to stop and wait for it (until its current read returns).
-    pub fn stop(self) {
-        self.stop.store(true, Ordering::Relaxed);
-        for t in self.threads {
-            let _ = t.join();
+    fn spawn_with_timeout(
+        robot: &str,
+        devices: Vec<Box<dyn StreamDevice>>,
+        timeout: Duration,
+    ) -> Result<Self, String> {
+        let (failure_tx, failures) = mpsc::channel();
+        let mut streams = Self {
+            stop: Arc::new(AtomicBool::new(false)),
+            threads: Vec::new(),
+            failures,
+        };
+        for mut device in devices {
+            let name = device.name().to_string();
+            let (robot, stop, failure_tx) =
+                (robot.to_string(), streams.stop.clone(), failure_tx.clone());
+            let last_sample_ns = Arc::new(AtomicU64::new(0));
+            let last = last_sample_ns.clone();
+            let label = name.clone();
+            let thread = std::thread::Builder::new()
+                .name(format!("dev-{name}"))
+                .spawn(move || {
+                    let run = Node::new(&robot, &format!("robotd-{label}"), Link::Local)
+                        .map_err(|e| e.to_string())
+                        .and_then(|node| {
+                            device
+                                .run(&node, &stop, &|| {
+                                    last.store(monotonic_ns(), Ordering::Release);
+                                })
+                                .map_err(|e| e.to_string())
+                        });
+                    if !stop.load(Ordering::Relaxed) {
+                        let why = run
+                            .err()
+                            .unwrap_or_else(|| "stream exited unexpectedly".into());
+                        let _ = failure_tx.send(format!("[{label}]: {why}"));
+                    }
+                })
+                .map_err(|e| format!("spawn [{name}]: {e}"))?;
+            streams.threads.push(StreamThread {
+                name,
+                last_sample_ns,
+                thread,
+            });
         }
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(error) = streams.failure() {
+                return Err(error);
+            }
+            let waiting: Vec<&str> = streams
+                .threads
+                .iter()
+                .filter(|stream| stream.last_sample_ns.load(Ordering::Acquire) == 0)
+                .map(|stream| stream.name.as_str())
+                .collect();
+            if waiting.is_empty() {
+                return Ok(streams);
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "no first sample from required devices {waiting:?} within {timeout:?}"
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Called by the non-RT supervisor, including during startup.
+    pub fn failure(&self) -> Option<String> {
+        if let Ok(error) = self.failures.try_recv() {
+            return Some(error);
+        }
+        let now = monotonic_ns();
+        for stream in &self.threads {
+            if stream.thread.is_finished() {
+                return Some(format!("[{}]: stream thread exited", stream.name));
+            }
+            let last = stream.last_sample_ns.load(Ordering::Acquire);
+            if last != 0 && now.saturating_sub(last) > STREAM_STALL_TIMEOUT.as_nanos() as u64 {
+                return Some(format!(
+                    "[{}]: no sample for {STREAM_STALL_TIMEOUT:?}",
+                    stream.name
+                ));
+            }
+        }
+        None
+    }
+
+    /// Signal all workers, then join those that return. A broken backend may block forever
+    /// inside capture; don't prevent process shutdown (the RT thread has already stopped).
+    pub fn stop(mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let deadline = Instant::now() + STREAM_STOP_TIMEOUT;
+        while self
+            .threads
+            .iter()
+            .any(|stream| !stream.thread.is_finished())
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for stream in self.threads.drain(..) {
+            if stream.thread.is_finished() {
+                let _ = stream.thread.join();
+            } else {
+                eprintln!(
+                    "robotd: [{}] did not stop; releasing it on process exit",
+                    stream.name
+                );
+            }
+        }
+    }
+}
+
+impl Drop for Streams {
+    fn drop(&mut self) {
+        // Also cancel workers on any startup error, without hanging on blocked capture.
+        self.stop.store(true, Ordering::Relaxed);
     }
 }
 
@@ -194,6 +299,150 @@ fn map_joints(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct FakeStream {
+        name: &'static str,
+        ready: bool,
+        fail: bool,
+        ignore_stop: bool,
+        exit: Arc<AtomicBool>,
+        stopped: Arc<AtomicBool>,
+    }
+
+    impl StreamDevice for FakeStream {
+        fn name(&self) -> &str {
+            self.name
+        }
+        fn run(
+            &mut self,
+            _: &Node,
+            stop: &AtomicBool,
+            published: &dyn Fn(),
+        ) -> Result<(), rt_devices::DeviceError> {
+            if self.fail {
+                return Err(rt_devices::DeviceError::Protocol("device missing".into()));
+            }
+            if self.ready {
+                published();
+            }
+            while (self.ignore_stop || !stop.load(Ordering::Relaxed))
+                && !self.exit.load(Ordering::Relaxed)
+            {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            self.stopped.store(true, Ordering::Release);
+            if self.exit.load(Ordering::Relaxed) {
+                Err(rt_devices::DeviceError::Protocol("disconnected".into()))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    fn fake(name: &'static str, ready: bool, fail: bool) -> FakeStream {
+        FakeStream {
+            name,
+            ready,
+            fail,
+            ignore_stop: false,
+            exit: Arc::new(AtomicBool::new(false)),
+            stopped: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    #[test]
+    fn required_stream_must_publish_before_startup() {
+        let device = fake("ready", true, false);
+        let stopped = device.stopped.clone();
+        let streams = Streams::spawn("stream_ready", vec![Box::new(device)]).unwrap();
+        assert!(streams.failure().is_none());
+        streams.stop();
+        assert!(stopped.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn missing_stream_fails_startup_and_cancels_peers() {
+        let healthy = fake("healthy", true, false);
+        let stopped = healthy.stopped.clone();
+        let result = Streams::spawn(
+            "stream_missing",
+            vec![Box::new(healthy), Box::new(fake("absent", false, true))],
+        );
+        let error = result.err().expect("missing device must fail startup");
+        assert!(error.contains("[absent]"), "{error}");
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !stopped.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            stopped.load(Ordering::Acquire),
+            "startup failure must cancel other streams"
+        );
+    }
+
+    #[test]
+    fn open_without_data_times_out() {
+        let result = Streams::spawn_with_timeout(
+            "stream_silent",
+            vec![Box::new(fake("silent", false, false))],
+            Duration::from_millis(50),
+        );
+        let error = result.err().expect("opening alone is not readiness");
+        assert!(
+            error.contains("no first sample") && error.contains("silent"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn disconnected_stream_is_reported_after_startup() {
+        let device = fake("unplugged", true, false);
+        let exit = device.exit.clone();
+        let streams = Streams::spawn("stream_disconnect", vec![Box::new(device)]).unwrap();
+        exit.store(true, Ordering::Relaxed);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let error = loop {
+            if let Some(error) = streams.failure() {
+                break error;
+            }
+            assert!(Instant::now() < deadline, "failure was not reported");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert!(error.contains("[unplugged]"), "{error}");
+        streams.stop();
+    }
+
+    #[test]
+    fn blocked_capture_cannot_hang_shutdown() {
+        let mut device = fake("blocked", true, false);
+        device.ignore_stop = true;
+        let exit = device.exit.clone();
+        let stopped = device.stopped.clone();
+        let streams = Streams::spawn("stream_blocked", vec![Box::new(device)]).unwrap();
+        let start = Instant::now();
+        streams.stop();
+        assert!(start.elapsed() < Duration::from_secs(2));
+        exit.store(true, Ordering::Relaxed);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !stopped.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(stopped.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn stalled_stream_is_reported_even_if_its_thread_is_alive() {
+        let streams = Streams::spawn(
+            "stream_stalled",
+            vec![Box::new(fake("stalled", true, false))],
+        )
+        .unwrap();
+        streams.threads[0]
+            .last_sample_ns
+            .store(monotonic_ns() - 3_000_000_000, Ordering::Release);
+        assert!(streams.failure().unwrap().contains("[stalled]: no sample"));
+        streams.stop();
+    }
 
     fn names(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
