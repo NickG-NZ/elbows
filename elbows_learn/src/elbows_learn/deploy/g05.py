@@ -11,10 +11,15 @@ import argparse
 import json
 import time
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TextIO
 
 import numpy as np
+
+from elbows_learn.vla.g05_protocol import PolicyClient
+from elbows_rt import MAX_WAYPOINTS, ImageFrame, JointState, Node, Plan
 
 JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
 
@@ -30,7 +35,7 @@ class JointMapping:
     scale: np.ndarray
     offset: np.ndarray
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         self.scale = np.asarray(self.scale, dtype=np.float64)
         self.offset = np.asarray(self.offset, dtype=np.float64)
         if (
@@ -81,14 +86,14 @@ def make_waypoints(
 
 
 class Observations:
-    def __init__(self, node, cameras: dict[str, str], log):
+    def __init__(self, node: Node, cameras: dict[str, str], log: TextIO) -> None:
         self.states = node.subscriber("state")
         self.cameras = {slot: node.camera(device) for slot, device in cameras.items()}
-        self.frames = {}
-        self.state = None
+        self.frames: dict[str, ImageFrame] = {}
+        self.state: JointState | None = None
         self.log = log
 
-    def poll(self):
+    def poll(self) -> None:
         state = self.states.latest()
         if state is not None:
             self.state = state
@@ -111,7 +116,12 @@ class Observations:
             if frame is not None:
                 self.frames[slot] = frame
 
-    def snapshot(self, max_age_ns: int, max_skew_ns: int):
+    def current_state(self) -> JointState:
+        if self.state is None:
+            raise ValueError("waiting for robot state")
+        return self.state
+
+    def snapshot(self, max_age_ns: int, max_skew_ns: int) -> tuple[JointState, dict[str, ImageFrame], int]:
         self.poll()
         if self.state is None or self.frames.keys() != self.cameras.keys():
             raise ValueError("waiting for robot state and both camera topics")
@@ -143,12 +153,7 @@ def load_setup(path: Path) -> tuple[dict, dict]:
     return config, limits
 
 
-def run(args) -> None:
-    from concurrent.futures import ThreadPoolExecutor
-
-    from elbows_learn.vla.g05_protocol import PolicyClient
-    from elbows_rt import MAX_WAYPOINTS, Node, Plan
-
+def run(args: argparse.Namespace) -> None:
     config, limits = load_setup(args.setup)
     mapping = JointMapping(**{key: config["mapping"][key] for key in ("scale", "offset")})
     if args.execute and config["mapping"].get("verified") is not True:
@@ -206,14 +211,14 @@ def run(args) -> None:
                 raise ValueError("server chunk exceeds runtime plan capacity")
             print(f"G0.5: {client.steps} steps at {frequency:g} Hz; cameras {cameras}; log {args.log}")
             if args.execute:
-                if observations.state.mode != "hold":
+                if observations.current_state().mode != "hold":
                     raise ValueError("robotd must already be enabled and holding before execution")
                 input("Press Enter to publish G0.5 plans to the robot (Ctrl-C cancels): ")
                 publisher = node.publisher("plan")
             end = time.monotonic() + args.duration
             seq = time.time_ns()
             next_inference = 0
-            initial_rejections = observations.state.plans_rejected
+            initial_rejections = observations.current_state().plans_rejected
             while time.monotonic() < end:
                 state, frames, obs_stamp = observations.snapshot(int(max_age * 1e9), int(max_skew * 1e9))
                 if publisher and state.plans_rejected != initial_rejections:
@@ -238,7 +243,7 @@ def run(args) -> None:
                 future = worker.submit(client.infer, request)
                 while not future.done():
                     observations.poll()
-                    latest = observations.state
+                    latest = observations.current_state()
                     if publisher and (
                         latest.mode not in ("hold", "running") or clock_ns() - latest.stamp_ns > int(max_age * 1e9)
                     ):
@@ -248,7 +253,7 @@ def run(args) -> None:
                     time.sleep(0.005)
                 actions = mapping.to_robot(future.result())
                 observations.poll()
-                current = observations.state
+                current = observations.current_state()
                 now = clock_ns()
                 age = (now - obs_stamp) / 1e9
                 log.write(

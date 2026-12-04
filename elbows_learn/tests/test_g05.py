@@ -4,10 +4,10 @@ from threading import Thread
 
 import numpy as np
 import pytest
-from elbows_learn.deploy.g05 import JointMapping, make_waypoints, require_fresh
 
 try:
     import msgpack
+    from elbows_learn.deploy.g05 import JointMapping, make_waypoints, require_fresh
     from elbows_learn.vla.g05_protocol import PolicyClient, pack, unpack
     from websockets.sync.server import serve
 except ImportError:
@@ -98,10 +98,8 @@ def test_runner_reads_topics_and_publishes_only_when_requested(tmp_path, monkeyp
     import time
     from types import SimpleNamespace
 
+    from elbows_learn.deploy import g05
     from elbows_learn.deploy.g05 import JOINTS, clock_ns, run
-    from elbows_learn.vla import g05_protocol
-
-    elbows_rt = pytest.importorskip("elbows_rt")
 
     config = tmp_path / "setup.toml"
     config.write_text("""[robotd]
@@ -171,8 +169,8 @@ offset = [0, 0, 0, 0, 0, 0]
         def close(self):
             pass
 
-    monkeypatch.setattr(elbows_rt, "Node", Node)
-    monkeypatch.setattr(g05_protocol, "PolicyClient", Client)
+    monkeypatch.setattr(g05, "Node", Node)
+    monkeypatch.setattr(g05, "PolicyClient", Client)
     monkeypatch.setattr("builtins.input", lambda prompt: "")
     log = tmp_path / "run.jsonl"
     run(
