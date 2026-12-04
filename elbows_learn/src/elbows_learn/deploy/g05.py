@@ -94,7 +94,7 @@ def remaining_actions(actions: np.ndarray, obs_stamp_ns: int, t0_ns: int, dt_ns:
     return actions[elapsed_steps:]
 
 
-def limit_action_chunk(
+def constrain_actions(
     actions: np.ndarray,
     commanded: np.ndarray,
     lower: np.ndarray,
@@ -267,6 +267,7 @@ def run(args: argparse.Namespace) -> None:
                     raise ValueError("robotd rejected a plan; inspect status before retrying")
                 if publisher and state.mode not in ("hold", "running"):
                     raise ValueError(f"robotd is {state.mode}; stopping")
+                
                 # Replan as fast as inference allows, but never resend a camera frame already used.
                 if any(frame.stamp_ns <= used_frame_stamps.get(slot, 0) for slot, frame in frames.items()):
                     time.sleep(0.002)
@@ -298,6 +299,8 @@ def run(args: argparse.Namespace) -> None:
                 observations.poll()
                 current = observations.current_state()
                 actions = mapping.to_robot(future.result(), current.q_cmd)
+
+                # validate that inference wasn't too slow
                 now = clock_ns()
                 age = (now - obs_stamp) / 1e9
                 log.write(
@@ -317,6 +320,7 @@ def run(args: argparse.Namespace) -> None:
                     print(f"dropped stale prediction ({age:.3f}s); warming up or inference too slow")
                     continue
                 require_fresh([current.stamp_ns], now, int(max_age * 1e9), int(max_skew * 1e9))
+
                 if publisher and current.mode not in ("hold", "running"):
                     raise ValueError(f"robotd is {current.mode}; stopping")
                 # The robot kept moving during inference, so start the chunk at its current time.
@@ -324,7 +328,7 @@ def run(args: argparse.Namespace) -> None:
                 if not len(actions):
                     print(f"dropped prediction: whole chunk elapsed during inference ({age:.3f}s)")
                     continue
-                waypoints = limit_action_chunk(actions, current.q_cmd, lower, upper, max_speed / frequency)
+                waypoints = constrain_actions(actions, current.q_cmd, lower, upper, max_speed / frequency)
                 seq += 1
                 # Start from the latest command, but never relabel the inference observation as fresh.
                 plan = Plan(seq, t0_ns=current.stamp_ns, obs_stamp_ns=obs_stamp, dt_ns=dt_ns, waypoints=waypoints)
