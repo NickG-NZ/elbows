@@ -53,7 +53,7 @@ Outstanding live validation:
 - Measure real-camera inference and reduce latency against the 450 ms client and
   500 ms robotd age limits. Do not relabel timestamps to hide slow inference.
 - Evaluate chunk duration / replanning cadence before continuous manipulation.
-  Inference now overlaps execution (`replan_lead`). Elapsed actions are skipped by
+  Inference now replans back to back on fresh frames. Elapsed actions are skipped by
   timestamp. Chunk switches are unblended until robotd implements plan blending.
   Consider real-time chunking (conditioning the new chunk on the committed prefix)
   if switches are jerky.

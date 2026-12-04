@@ -109,7 +109,8 @@ def test_actions_elapsed_during_inference_are_skipped():
 
 @pytest.mark.parametrize("execute", [False, True])
 @pytest.mark.parametrize("stale", [False, True])
-def test_runner_reads_topics_and_publishes_only_when_requested(tmp_path, monkeypatch, execute, stale):
+@pytest.mark.parametrize("frozen_cameras", [False, True])
+def test_runner_reads_topics_and_publishes_only_when_requested(tmp_path, monkeypatch, execute, stale, frozen_cameras):
     import json
     import time
     from types import SimpleNamespace
@@ -150,8 +151,12 @@ offset = [0, 0, 0, 0, 0, 0]
         def subscriber(self, topic):
             if topic.startswith("camera/"):
                 assert topic in ("camera/scene", "camera/wrist")
+                frozen_stamp = clock_ns()
                 return SimpleNamespace(
-                    latest=lambda: SimpleNamespace(stamp_ns=clock_ns(), rgb=np.zeros((4, 5, 3), dtype=np.uint8))
+                    latest=lambda: SimpleNamespace(
+                        stamp_ns=frozen_stamp if frozen_cameras else clock_ns(),
+                        rgb=np.zeros((4, 5, 3), dtype=np.uint8),
+                    )
                 )
             assert topic == "state"
             return SimpleNamespace(
@@ -188,18 +193,25 @@ offset = [0, 0, 0, 0, 0, 0]
     monkeypatch.setattr(g05, "PolicyClient", Client)
     monkeypatch.setattr("builtins.input", lambda prompt: "")
     log = tmp_path / "run.jsonl"
-    run(
-        SimpleNamespace(
-            setup=tmp_path,
-            execute=execute,
-            duration=0.08,
-            robot="test",
-            server="ws://test",
-            task="pick up cube",
-            log=log,
-        )
+    args = SimpleNamespace(
+        setup=tmp_path,
+        execute=execute,
+        duration=0.08,
+        robot="test",
+        server="ws://test",
+        task="pick up cube",
+        log=log,
     )
+    if frozen_cameras and stale:
+        with pytest.raises(ValueError, match="stale"):  # a frozen camera soon exceeds the 8 ms age limit
+            run(args)
+        return
+    run(args)
     assert requests
+    if frozen_cameras:
+        assert len(requests) == 1  # a camera frame is never sent twice
+    else:
+        assert len(requests) > 1  # replans back to back
     assert requests[0]["images"]["exterior"].shape == (3, 4, 5)
     assert requests[0]["state"]["right_arm"].shape == (6,)
     records = [json.loads(line) for line in log.read_text().splitlines()]

@@ -127,9 +127,11 @@ camera frames, even though the plan starts at a newer state. Stale predictions a
 dropped; out-of-range targets and rejected plans stop execution. Robotd applies
 its own independent limits.
 
-Inference overlaps execution. The next request starts `replan_lead` seconds
-before the active plan ends. The default is the observation-age limit plus one
-step, so any accepted prediction arrives before the robot runs out of plan. When
+Inference overlaps execution and replans as fast as the server allows. One
+request is in flight at a time. When a chunk returns, the next request uses the
+newest state and the first camera frames newer than those already sent, so no frame
+is sent twice. The replan rate is therefore 1 / inference latency, and the
+observation-age limit is the only freshness bound. When
 a chunk arrives, the adapter skips actions whose time passed during inference
 (action k is for `obs_stamp + (k + 1) * dt`). The plan starts at the latest
 commanded pose and continues from the action for the current time. The new plan

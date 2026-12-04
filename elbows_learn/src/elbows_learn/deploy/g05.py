@@ -187,14 +187,6 @@ def run(args: argparse.Namespace) -> None:
     dt_ns = round(1e9 / frequency)
     if not 1 <= dt_ns <= 2**32 - 1:
         raise ValueError("frequency exceeds plan timing range")
-    # Start the next inference this long before the active plan ends. Accepted predictions are at most
-    # max_age old, so a lead above max_age means the next plan arrives before the robot runs out.
-    replan_lead = float(config.get("replan_lead", max_age + 1 / frequency))
-    if not np.isfinite(replan_lead) or replan_lead < 0:
-        raise ValueError("replan_lead must be finite and non-negative")
-    if replan_lead <= max_age:
-        print(f"warning: replan_lead {replan_lead:g}s <= observation age limit {max_age:g}s; robot may hold")
-    replan_lead_ns = round(replan_lead * 1e9)
     node = Node(args.robot, "g05-policy")
     description = node.call("describe")
     indices = np.array([description["joints"].index(joint) for joint in JOINTS])
@@ -239,7 +231,7 @@ def run(args: argparse.Namespace) -> None:
                 publisher = node.publisher("plan")
             end = time.monotonic() + args.duration
             seq = time.time_ns()
-            next_inference = 0
+            used_frame_stamps: dict[str, int] = {}
             initial_rejections = observations.current_state().plans_rejected
             while time.monotonic() < end:
                 state, frames, obs_stamp = observations.snapshot(int(max_age * 1e9), int(max_skew * 1e9))
@@ -247,9 +239,11 @@ def run(args: argparse.Namespace) -> None:
                     raise ValueError("robotd rejected a plan; inspect status before retrying")
                 if publisher and state.mode not in ("hold", "running"):
                     raise ValueError(f"robotd is {state.mode}; stopping")
-                if clock_ns() < next_inference:
-                    time.sleep(0.005)
+                # Replan as fast as inference allows, but never resend a camera frame already used.
+                if any(frame.stamp_ns <= used_frame_stamps.get(slot, 0) for slot, frame in frames.items()):
+                    time.sleep(0.002)
                     continue
+                used_frame_stamps = {slot: frame.stamp_ns for slot, frame in frames.items()}
                 images = {slot: np.ascontiguousarray(frame.rgb.transpose(2, 0, 1)) for slot, frame in frames.items()}
                 for slot in config.get("zero_camera_slots", ["wrist_left"]):
                     if slot in images:
@@ -324,9 +318,6 @@ def run(args: argparse.Namespace) -> None:
                 )
                 log.flush()
                 print(f"{'published' if publisher else 'dry-run'} {seq}: observation age {age:.3f}s")
-                # Infer the next chunk while this plan runs, so it is ready before this one ends.
-                plan_end = plan.t0_ns + (len(waypoints) - 1) * dt_ns
-                next_inference = plan_end - replan_lead_ns
         finally:
             try:
                 if publisher is not None:

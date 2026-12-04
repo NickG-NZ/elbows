@@ -107,7 +107,6 @@ tracking_error_s = 0.3        # ...for this long: Fault, hold; still lagging: to
 frequency = 15
 zero_camera_slots = ["wrist_left"]
 max_observation_skew = 0.1  # seconds between the oldest/newest camera and state timestamps
-# replan_lead = 0.6  # seconds before a plan ends to start the next inference (default: age limit + 1 step)
 
 [policies.g05.cameras]
 exterior = "scene_camera"
