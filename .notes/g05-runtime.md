@@ -2,7 +2,9 @@
 
 Implemented the robot-host adapter, `elbows-g05`, with a G0.5 WebSocket client,
 local camera subscriptions in rt-py, plan publication, and JSONL telemetry.
-Usage and contracts: `docs/g05-runtime.md`. Config: `elbows_learn/configs/g05_so101.toml`.
+Usage and contracts: `docs/g05-runtime.md`. Config: `[policies.g05]` in the rig’s `setup.toml`; example in
+`hardware/setups/example/setup.toml`. `elbows-g05 --setup` loads it and derives
+limits from the same robotd configuration.
 
 Hardware-free checks cover wire serialization, server chunk boundaries, joint
 mapping, freshness, bounded plans, dry-run versus execution, and owned camera

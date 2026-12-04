@@ -1,6 +1,6 @@
 """G0.5 camera/state subscriber and plan publisher on the robot's host.
 
-Run with --config and --task; default is observation/inference only. --execute
+Run with --setup and --task; default is observation/inference only. --execute
 requires a verified joint mapping and explicit confirmation. Never enables robotd.
 GPU inference runs separately; this process exclusively uses elbows_rt for I/O.
 """
@@ -120,20 +120,42 @@ class Observations:
         return self.state, dict(self.frames), min(stamps)
 
 
+def load_setup(path: Path) -> tuple[dict, dict]:
+    """Read policy settings and robotd limits from the same physical rig setup."""
+    file = path / "setup.toml" if path.is_dir() else path
+    setup = tomllib.loads(file.read_text())
+    robot = setup["robotd"]
+    config = setup["policies"]["g05"]
+    order = [robot["joints"].index(joint) for joint in JOINTS]
+    plan = robot.get("plan", {})
+    bounds = {}
+    for source, destination, default in (("q_min", "lower", -np.pi), ("q_max", "upper", np.pi)):
+        values = np.asarray(plan.get(source, [default] * len(robot["joints"])), dtype=float)
+        if values.shape != (len(robot["joints"]),):
+            raise ValueError(f"robotd.plan.{source} must match robotd.joints")
+        bounds[destination] = values[order]
+    limits = {
+        **bounds,
+        "max_speed": robot.get("safety", {}).get("max_speed_rad_s", 1.0),
+        "max_observation_age": plan.get("max_obs_age_ms", 500) / 1000 * 0.9,
+        "max_observation_skew": config.get("max_observation_skew", 0.1),
+    }
+    return config, limits
+
+
 def run(args) -> None:
     from concurrent.futures import ThreadPoolExecutor
 
     from elbows_learn.vla.g05_protocol import PolicyClient
     from elbows_rt import MAX_WAYPOINTS, Node, Plan
 
-    config = tomllib.loads(args.config.read_text())
+    config, limits = load_setup(args.setup)
     mapping = JointMapping(**{key: config["mapping"][key] for key in ("scale", "offset")})
     if args.execute and config["mapping"].get("verified") is not True:
         raise ValueError("verify the joint/gripper mapping on this rig before setting mapping.verified = true")
     cameras = config["cameras"]
     if set(cameras) != {"exterior", "wrist_right"} or len(set(cameras.values())) != 2:
         raise ValueError("configure distinct exterior and wrist_right camera devices")
-    limits = config["limits"]
     lower, upper = (np.asarray(limits[key], dtype=float) for key in ("lower", "upper"))
     if lower.shape != (6,) or upper.shape != (6,) or not np.isfinite([lower, upper]).all() or np.any(lower >= upper):
         raise ValueError("configure six finite joint bounds with lower < upper")
@@ -282,7 +304,7 @@ def run(args) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--setup", type=Path, required=True, help="rig directory or its setup.toml")
     parser.add_argument("--server", required=True, help="G0.5 ws:// or wss:// GPU server URL")
     parser.add_argument("--robot", default="so101")
     parser.add_argument("--task", required=True)

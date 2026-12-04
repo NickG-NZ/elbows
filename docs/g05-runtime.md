@@ -10,11 +10,15 @@ local shared-memory topics; the GPU server can be remote.
 
 ```sh
 uv sync --extra g05
-cp elbows_learn/configs/g05_so101.toml hardware/setups/so101/g05.toml
 ```
 
-The configuration maps model camera slots to robotd device names. Configure the
-UVC devices in the rig's `setup.toml` and add both names to `[robotd].devices:
+The adapter loads `setup.toml` from `--setup`. Its `[policies.g05]` tables map
+model camera slots to robotd device names and define the joint-coordinate mapping.
+The template is `hardware/setups/example/setup.toml`; copy its policy tables into
+your local rig setup. Joint bounds, commanded speed and observation-age limits
+are read from `[robotd.plan]` and `[robotd.safety]`, not duplicated.
+
+Configure the UVC devices in the rig's `setup.toml` and add both names to `[robotd].devices:
 
 ```toml
 [scene_camera]
@@ -63,12 +67,11 @@ The mapping is affine, per joint: `model = robot_radians * scale + offset`.
 The example contains upstream LeRobot conversion values, **not a calibrated
 mapping for this rig**. Robot joint zeros are URDF-aligned; the model uses its own
 training coordinates. Verify each sign and offset against paired physical poses,
-and independently verify the gripper's scale and endpoints. Replace the example
-limits with the rig's limits. Set `mapping.verified = true` only after that check.
+and independently verify the gripper's scale and endpoints. Set `policies.g05.mapping.verified = true` only after that check.
 
 ```sh
 uv run --no-sync elbows-g05 \
-  --config hardware/setups/so101/g05.toml \
+  --setup hardware/setups/so101 \
   --server wss://YOUR_POLICY_SERVER \
   --task 'Pick up the cube and place it in the bowl' --duration 30
 ```

@@ -2,6 +2,15 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-03: policy adapters consume the rig setup
+
+The first G0.5 adapter put camera roles, coordinate mapping and copied robot limits
+in `elbows_learn/configs`, requiring a separate `--config`. This split one rig's
+configuration across modules and allowed limits to diverge. Keep rig-specific
+policy settings in `hardware/setups/<rig>/setup.toml`, load with `--setup`, and
+reuse robotd's limits. Distinguish a tested local adapter from an operational GPU
+policy server when reporting readiness.
+
 ## 2026-12-02: iceoryx2 samples die with their publisher
 
 A test published from a short-lived thread and then read on another: the reader was woken but found nothing.

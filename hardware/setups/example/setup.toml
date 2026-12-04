@@ -97,3 +97,25 @@ hold_check_s = 0.4            # after enable, joints must hold still (0: no chec
 hold_check_drift_deg = 3.0    # ...within this, else torque off (power-cycle the servos)
 max_tracking_error_deg = 15.0 # lagging the target by more than this...
 tracking_error_s = 0.3        # ...for this long: Fault, hold; still lagging: torque off
+
+# --- G0.5 policy adapter (elbows-g05 --setup this-directory) ------------------------------------------
+# Consumed by elbows-g05, not robotd. Camera names reference device tables above.
+# Add a scene_camera UVC device and include both cameras in robotd.devices before use.
+[policies.g05]
+frequency = 15
+zero_camera_slots = ["wrist_left"]
+max_observation_skew = 0.1  # seconds between the oldest/newest camera and state timestamps
+
+[policies.g05.cameras]
+exterior = "scene_camera"
+wrist_right = "wrist_camera"
+
+[policies.g05.mapping]
+verified = false
+# Illustrative upstream LeRobot conversion, NOT a calibrated elbows mapping.
+# model[j] = robot_radians[j] * scale[j] + offset[j]
+# Order: shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll, gripper.
+# Verify signs/zeros against paired poses; gripper needs its own scale and offset.
+scale = [57.295779513, -57.295779513, 57.295779513, 57.295779513, 57.295779513, 57.295779513]
+offset = [0, 90, 90, 0, 0, 0]
+# Joint bounds/speed/observation-age limit come from robotd.plan and robotd.safety.

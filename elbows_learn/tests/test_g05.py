@@ -103,21 +103,24 @@ def test_runner_reads_topics_and_publishes_only_when_requested(tmp_path, monkeyp
 
     elbows_rt = pytest.importorskip("elbows_rt")
 
-    config = tmp_path / "config.toml"
-    config.write_text("""frequency = 100
-[cameras]
+    config = tmp_path / "setup.toml"
+    config.write_text("""[robotd]
+joints = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
+[robotd.plan]
+q_min = [-2, -2, -2, -2, -2, -2]
+q_max = [2, 2, 2, 2, 2, 2]
+[policies.g05]
+frequency = 100
+[policies.g05.cameras]
 exterior = "scene"
 wrist_right = "wrist"
-[mapping]
+[policies.g05.mapping]
 verified = true
 scale = [1, 1, 1, 1, 1, 1]
 offset = [0, 0, 0, 0, 0, 0]
-[limits]
-lower = [-2, -2, -2, -2, -2, -2]
-upper = [2, 2, 2, 2, 2, 2]
 """)
     if stale:
-        config.write_text(config.read_text() + "max_observation_age = 0.008\n")
+        config.write_text(config.read_text().replace("[robotd.plan]", "[robotd.plan]\nmax_obs_age_ms = 8"))
     plans, calls, requests = [], [], []
 
     class Node:
@@ -174,7 +177,7 @@ upper = [2, 2, 2, 2, 2, 2]
     log = tmp_path / "run.jsonl"
     run(
         SimpleNamespace(
-            config=config,
+            setup=tmp_path,
             execute=execute,
             duration=0.08,
             robot="test",
@@ -198,3 +201,29 @@ upper = [2, 2, 2, 2, 2, 2]
         assert plans[0].waypoints.shape == (3, 6)
     else:
         assert plans == []
+
+
+def test_setup_uses_robotd_limits_in_policy_joint_order(tmp_path):
+    from elbows_learn.deploy.g05 import JOINTS, load_setup
+
+    path = tmp_path / "setup.toml"
+    path.write_text("""[robotd]
+joints = ['gripper', 'wrist_roll', 'wrist_flex', 'elbow_flex', 'shoulder_lift', 'shoulder_pan']
+[robotd.plan]
+q_min = [-1, -2, -3, -4, -5, -6]
+q_max = [1, 2, 3, 4, 5, 6]
+max_obs_age_ms = 200
+[robotd.safety]
+max_speed_rad_s = 0.3
+[policies.g05]
+frequency = 15
+""")
+    config, limits = load_setup(tmp_path)
+    assert len(JOINTS) == 6
+    assert config["frequency"] == 15
+    np.testing.assert_array_equal(limits["lower"], [-6, -5, -4, -3, -2, -1])
+    np.testing.assert_array_equal(limits["upper"], [6, 5, 4, 3, 2, 1])
+    assert limits["max_speed"] == 0.3
+    assert limits["max_observation_age"] == pytest.approx(0.18)
+    _, from_file = load_setup(path)
+    np.testing.assert_array_equal(from_file["upper"], limits["upper"])
