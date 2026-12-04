@@ -38,7 +38,10 @@ Outstanding live validation:
 - Measure warmed inference plus network latency against the 450 ms client and
   500 ms robotd age limits. Do not relabel timestamps to hide slow inference.
 - Evaluate chunk duration / replanning cadence before continuous manipulation.
-  Current implementation holds between chunks while requesting the next one.
+  Inference now overlaps execution (`replan_lead`). Elapsed actions are skipped by
+  timestamp. Chunk switches are unblended until robotd implements plan blending.
+  Consider real-time chunking (conditioning the new chunk on the committed prefix)
+  if switches are jerky.
 
 Deployment: `elbows-g05` in Modal workspace `nick-3`, environment `main`.
 WebSocket URL: `wss://nick-3--elbows-g05-serve.us-east.modal.run`.

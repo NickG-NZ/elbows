@@ -117,9 +117,17 @@ Each chunk starts at the latest commanded pose with bounded per-joint steps. Its
 `obs_stamp_ns` remains the oldest timestamp among the inference's joint state and
 camera frames, even though the plan starts at a newer state. Stale predictions are
 dropped; out-of-range targets and rejected plans stop execution. Robotd applies
-its own independent limits. Current execution finishes a chunk before requesting
-the next, so inference latency produces a hold between chunks. There is no
-asynchronous chunk blending or latency compensation.
+its own independent limits.
+
+Inference overlaps execution. The next request starts `replan_lead` seconds
+before the active plan ends. The default is the observation-age limit plus one
+step, so any accepted prediction arrives before the robot runs out of plan. When
+a chunk arrives, the adapter skips actions whose time passed during inference
+(action k is for `obs_stamp + (k + 1) * dt`). The plan starts at the latest
+commanded pose and continues from the action for the current time. The new plan
+replaces the old one when robotd accepts it. Robotd does not blend chunks yet, so
+a disagreement between consecutive chunks appears as a step, limited by the
+per-step speed bound.
 
 JSONL logs under `runs/g05/` contain configuration, sampled commanded/measured
 state, predictions, camera timestamps and constructed/published plans. State is

@@ -63,6 +63,18 @@ def require_fresh(stamps: list[int], now: int, max_age_ns: int, max_skew_ns: int
         raise ValueError("camera/state timestamp skew exceeds configured limit")
 
 
+def remaining_actions(actions: np.ndarray, obs_stamp_ns: int, t0_ns: int, dt_ns: int) -> np.ndarray:
+    """Drop the actions whose time passed during inference.
+
+    Action k is meant for obs_stamp + (k + 1) * dt. A plan starting at t0 puts the current command at
+    waypoint 0, then continues with the action meant for about t0 + dt.
+    """
+    if t0_ns < obs_stamp_ns:
+        raise ValueError("plan cannot start before its observation")
+    elapsed_steps = round((t0_ns - obs_stamp_ns) / dt_ns)
+    return actions[elapsed_steps:]
+
+
 def make_waypoints(
     actions: np.ndarray,
     commanded: np.ndarray,
@@ -175,6 +187,14 @@ def run(args: argparse.Namespace) -> None:
     dt_ns = round(1e9 / frequency)
     if not 1 <= dt_ns <= 2**32 - 1:
         raise ValueError("frequency exceeds plan timing range")
+    # Start the next inference this long before the active plan ends. Accepted predictions are at most
+    # max_age old, so a lead above max_age means the next plan arrives before the robot runs out.
+    replan_lead = float(config.get("replan_lead", max_age + 1 / frequency))
+    if not np.isfinite(replan_lead) or replan_lead < 0:
+        raise ValueError("replan_lead must be finite and non-negative")
+    if replan_lead <= max_age:
+        print(f"warning: replan_lead {replan_lead:g}s <= observation age limit {max_age:g}s; robot may hold")
+    replan_lead_ns = round(replan_lead * 1e9)
     node = Node(args.robot, "g05-policy")
     description = node.call("describe")
     indices = np.array([description["joints"].index(joint) for joint in JOINTS])
@@ -277,6 +297,11 @@ def run(args: argparse.Namespace) -> None:
                 require_fresh([current.stamp_ns], now, int(max_age * 1e9), int(max_skew * 1e9))
                 if publisher and current.mode not in ("hold", "running"):
                     raise ValueError(f"robotd is {current.mode}; stopping")
+                # The robot kept moving during inference, so start the chunk at its current time.
+                actions = remaining_actions(actions, obs_stamp, current.stamp_ns, dt_ns)
+                if not len(actions):
+                    print(f"dropped prediction: whole chunk elapsed during inference ({age:.3f}s)")
+                    continue
                 waypoints = make_waypoints(actions, current.q_cmd, indices, lower, upper, max_speed / frequency)
                 seq += 1
                 # Start from the latest command, but never relabel the inference observation as fresh.
@@ -299,7 +324,9 @@ def run(args: argparse.Namespace) -> None:
                 )
                 log.flush()
                 print(f"{'published' if publisher else 'dry-run'} {seq}: observation age {age:.3f}s")
-                next_inference = current.stamp_ns + len(actions) * dt_ns
+                # Infer the next chunk while this plan runs, so it is ready before this one ends.
+                plan_end = plan.t0_ns + (len(waypoints) - 1) * dt_ns
+                next_inference = plan_end - replan_lead_ns
         finally:
             try:
                 if publisher is not None:

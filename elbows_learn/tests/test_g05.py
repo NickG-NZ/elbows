@@ -7,7 +7,7 @@ import pytest
 
 try:
     import msgpack
-    from elbows_learn.deploy.g05 import JointMapping, make_waypoints, require_fresh
+    from elbows_learn.deploy.g05 import JointMapping, make_waypoints, remaining_actions, require_fresh
     from elbows_learn.vla.g05_protocol import PolicyClient, pack, unpack
     from websockets.sync.server import serve
 except ImportError:
@@ -91,6 +91,15 @@ def test_stale_future_and_unsynchronized_observations_rejected(stamps, now):
     require_fresh([90, 95], 100, max_age_ns=30, max_skew_ns=10)
 
 
+def test_actions_elapsed_during_inference_are_skipped():
+    actions = np.arange(8, dtype=np.float32)[:, None].repeat(6, axis=1)
+    assert np.array_equal(remaining_actions(actions, 1_000, 1_000, 10), actions)
+    assert remaining_actions(actions, 1_000, 1_031, 10)[0, 0] == 3  # rounds to the nearest step
+    assert len(remaining_actions(actions, 1_000, 1_200, 10)) == 0
+    with pytest.raises(ValueError):
+        remaining_actions(actions, 1_000, 999, 10)
+
+
 @pytest.mark.parametrize("execute", [False, True])
 @pytest.mark.parametrize("stale", [False, True])
 def test_runner_reads_topics_and_publishes_only_when_requested(tmp_path, monkeypatch, execute, stale):
@@ -155,7 +164,7 @@ offset = [0, 0, 0, 0, 0, 0]
             return SimpleNamespace(publish=plans.append)
 
     class Client:
-        steps = 2
+        steps = 8
 
         def __init__(self, url):
             pass
@@ -163,7 +172,7 @@ offset = [0, 0, 0, 0, 0, 0]
         def infer(self, request):
             requests.append(request)
             time.sleep(0.01)
-            return np.full((2, 6), 0.1, dtype=np.float32)
+            return np.full((8, 6), 0.1, dtype=np.float32)
 
         def close(self):
             pass
@@ -195,7 +204,9 @@ offset = [0, 0, 0, 0, 0, 0]
     if execute and not stale:
         assert plans
         assert plans[0].obs_stamp_ns < plans[0].t0_ns  # original inference stamp retained
-        assert plans[0].waypoints.shape == (3, 6)
+        # 10 ms steps: actions elapsed during inference are skipped, current command is waypoint 0.
+        elapsed_steps = round((plans[0].t0_ns - plans[0].obs_stamp_ns) / 10_000_000)
+        assert plans[0].waypoints.shape == (9 - elapsed_steps, 6)
     else:
         assert plans == []
 
