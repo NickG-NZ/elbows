@@ -6,11 +6,12 @@ import math
 
 import pytest
 import torch
+from elbows_sim.tasks import Reach
 from elbows_sim.tasks.reach import LINK_LENGTHS
 
-import elbows_sim
+from elbows_sim import TaskEnv, available_backends, make_sim
 
-BACKENDS = elbows_sim.available_backends()
+BACKENDS = available_backends()
 N = 4
 
 
@@ -21,7 +22,8 @@ def backend(request) -> str:
 
 @pytest.fixture
 def env(backend):
-    e = elbows_sim.make_task_env("reach", backend=backend, num_envs=N)
+    task = Reach()
+    e = TaskEnv(task, make_sim(backend, task.scene, num_envs=N))
     yield e
     e.close()
 
@@ -37,7 +39,9 @@ def test_spec_and_shapes(env):
 
 
 def test_reset_is_seeded(backend):
-    a, b = (elbows_sim.make_task_env("reach", backend=backend, num_envs=N) for _ in range(2))
+    task_a, task_b = Reach(), Reach()
+    a = TaskEnv(task_a, make_sim(backend, task_a.scene, num_envs=N))
+    b = TaskEnv(task_b, make_sim(backend, task_b.scene, num_envs=N))
     torch.testing.assert_close(a.reset(seed=7)["policy"], b.reset(seed=7)["policy"])
     assert not torch.allclose(a.reset(seed=7)["policy"], a.reset(seed=8)["policy"])
 
@@ -116,7 +120,8 @@ def test_marker_and_target_agree(env):
 
 
 def test_auto_reset_and_episode_info(backend):
-    env = elbows_sim.make_task_env("reach", backend=backend, num_envs=N, max_episode_steps=5)
+    task = Reach(max_episode_steps=5)
+    env = TaskEnv(task, make_sim(backend, task.scene, num_envs=N))
     env.reset(seed=0)
     for i in range(5):
         res = env.step(torch.zeros(N, 2))

@@ -25,11 +25,11 @@ use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::sync_channel;
 
 use rt_core::msgs::MAX_JOINTS;
 use rt_core::rt::{RT_STACK_BYTES, setup_current_thread};
 use rt_core::services::Description;
+use rt_core::spsc::channel;
 use rt_core::trigger::ClockTrigger;
 use rt_node::{Link, Node};
 
@@ -103,11 +103,11 @@ fn run() -> Result<(), String> {
     }
 
     // In-process links between the supervisor and the RT thread, allocated up front.
-    let (commands_tx, commands_rx) = sync_channel(16);
-    let (outcomes_tx, outcomes_rx) = sync_channel(16);
-    let (status_tx, status_rx) = sync_channel(4);
-    let (faults_tx, faults_rx) = sync_channel(4);
-    let (rejections_tx, rejections_rx) = sync_channel(16);
+    let (commands_tx, commands_rx) = channel(16);
+    let (outcomes_tx, outcomes_rx) = channel(16);
+    let (status_tx, status_rx) = channel(4);
+    let (faults_tx, faults_rx) = channel(4);
+    let (rejections_tx, rejections_rx) = channel(16);
     let heartbeat = Arc::new(AtomicU64::new(0));
     let rt_link = SupervisorLink {
         commands: commands_rx,

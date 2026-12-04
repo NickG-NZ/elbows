@@ -101,17 +101,14 @@ impl IpcNode {
         let name = self.topic_name(topic);
         let service_name =
             ServiceName::new(&name).map_err(setup(format!("topic name {name:?}")))?;
-        let (depth, history) = match topic.pattern {
-            Pattern::Latest => (1, 1),
-            Pattern::Queue { depth } => (depth, 0),
-        };
+        let history = usize::from(topic.pattern == Pattern::Latest);
         // Creator and opener pass the same settings (they come from one `Topic` constant), so a
         // mismatch in type or settings means a stale or foreign build and fails here.
         self.node
             .service_builder(&service_name)
             .publish_subscribe::<T>()
             .enable_safe_overflow(true)
-            .subscriber_max_buffer_size(depth)
+            .subscriber_max_buffer_size(topic.max_buffer)
             .history_size(history)
             .max_publishers(1)
             .max_subscribers(MAX_SUBSCRIBERS)
@@ -150,10 +147,24 @@ impl IpcNode {
         Ok(IpcPublisher { port, notifier })
     }
 
-    pub fn subscriber<T: Message>(&self, topic: &Topic<T>) -> Result<IpcSubscriber<T>, IpcError> {
+    /// Use the topic default, or request a private FIFO buffer with an explicit capacity.
+    pub fn subscriber<T: Message>(
+        &self,
+        topic: &Topic<T>,
+        max_buffer: Option<usize>,
+    ) -> Result<IpcSubscriber<T>, IpcError> {
+        let capacity = max_buffer.unwrap_or_else(|| topic.default_buffer());
+        let pattern = max_buffer.map_or(topic.pattern, |depth| Pattern::Queue { depth });
+        if capacity == 0 || capacity > topic.max_buffer {
+            return Err(setup("subscriber capacity")(format!(
+                "expected 1..={}, got {capacity}",
+                topic.max_buffer
+            )));
+        }
         let port = self
             .service(topic)?
             .subscriber_builder()
+            .buffer_size(capacity)
             .create()
             .map_err(setup(format!("subscribe {}", self.topic_name(topic))))?;
         let listener = self
@@ -164,7 +175,7 @@ impl IpcNode {
         Ok(IpcSubscriber {
             port,
             listener,
-            pattern: topic.pattern,
+            pattern,
             _msg: PhantomData,
         })
     }
@@ -213,6 +224,8 @@ pub struct IpcSubscriber<T: Message> {
 }
 
 impl<T: Message> IpcSubscriber<T> {
+    /// Explicitly sized subscriptions return the oldest unread sample. Otherwise, the topic
+    /// selects the policy below.
     /// The next message, sleeping up to `timeout` until one arrives: on a `Latest` topic the newest
     /// unread (older ones are discarded), on a `Queue` topic the oldest unread, so repeated calls see
     /// each in order. `None` if nothing arrived in time or a signal interrupted the sleep. Not for
@@ -269,9 +282,17 @@ impl<T: Message> IpcSubscriber<T> {
     }
 
     /// Every unread sample, oldest first. Returns how many there were.
-    pub fn drain(&self, mut f: impl FnMut(T)) -> Result<usize, IpcError> {
+    pub fn drain(&self, f: impl FnMut(T)) -> Result<usize, IpcError> {
+        self.drain_up_to(usize::MAX, f)
+    }
+
+    /// Bound work even when a publisher produces continuously during the drain.
+    pub fn drain_up_to(&self, limit: usize, mut f: impl FnMut(T)) -> Result<usize, IpcError> {
         let mut n = 0;
-        while let Some(sample) = self.port.receive().map_err(|_| IpcError::Receive)? {
+        while n < limit {
+            let Some(sample) = self.port.receive().map_err(|_| IpcError::Receive)? else {
+                break;
+            };
             f(*sample);
             n += 1;
         }
@@ -304,8 +325,8 @@ mod tests {
         let ns = ns("latest");
         let node = IpcNode::new(&ns, "test").unwrap();
         let publisher = node.publisher(&LATEST).unwrap();
-        let a = node.subscriber(&LATEST).unwrap();
-        let b = node.subscriber(&LATEST).unwrap();
+        let a = node.subscriber(&LATEST, None).unwrap();
+        let b = node.subscriber(&LATEST, None).unwrap();
         assert_eq!(a.latest().unwrap(), None);
         for n in 1..=3 {
             publisher.publish(&Counter { n }).unwrap();
@@ -325,7 +346,7 @@ mod tests {
         let node = IpcNode::new(&ns, "test").unwrap();
         let publisher = node.publisher(&LATEST).unwrap();
         publisher.publish(&Counter { n: 7 }).unwrap();
-        let late = node.subscriber(&LATEST).unwrap();
+        let late = node.subscriber(&LATEST, None).unwrap();
         publisher.publish(&Counter { n: 8 }).unwrap(); // a send also delivers history to new subscribers
         assert_eq!(late.latest().unwrap(), Some(Counter { n: 8 }));
     }
@@ -335,7 +356,7 @@ mod tests {
         let ns = ns("queue");
         let node = IpcNode::new(&ns, "test").unwrap();
         let publisher = node.publisher(&QUEUE).unwrap();
-        let sub = node.subscriber(&QUEUE).unwrap();
+        let sub = node.subscriber(&QUEUE, None).unwrap();
         for n in 1..=6 {
             publisher.publish(&Counter { n }).unwrap();
         }
@@ -349,7 +370,7 @@ mod tests {
         let ns = ns("wait_timeout");
         let node = IpcNode::new(&ns, "test").unwrap();
         let _publisher = node.publisher(&QUEUE).unwrap();
-        let sub = node.subscriber(&QUEUE).unwrap();
+        let sub = node.subscriber(&QUEUE, None).unwrap();
         let started = Instant::now();
         assert_eq!(sub.wait(Duration::from_millis(50)).unwrap(), None);
         assert!(started.elapsed() >= Duration::from_millis(50));
@@ -365,8 +386,8 @@ mod tests {
             node.publisher(&LATEST).unwrap(),
         );
         let (queue_sub, latest_sub) = (
-            node.subscriber(&QUEUE).unwrap(),
-            node.subscriber(&LATEST).unwrap(),
+            node.subscriber(&QUEUE, None).unwrap(),
+            node.subscriber(&LATEST, None).unwrap(),
         );
         for n in 1..=3 {
             queue.publish(&Counter { n }).unwrap();
@@ -395,7 +416,7 @@ mod tests {
                 let (ns, ready) = (ns.clone(), std::sync::Arc::clone(&ready));
                 std::thread::spawn(move || {
                     let node = IpcNode::new(&ns, &format!("waiter{i}")).unwrap();
-                    let sub = node.subscriber(&QUEUE).unwrap();
+                    let sub = node.subscriber(&QUEUE, None).unwrap();
                     ready.wait();
                     let started = Instant::now();
                     let got = sub.wait(Duration::from_secs(5)).unwrap().map(|c| c.n);

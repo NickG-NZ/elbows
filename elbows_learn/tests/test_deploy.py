@@ -5,18 +5,20 @@ import dataclasses
 import numpy as np
 import pytest
 import torch
-from elbows_learn.deploy import JointObservation, limit_step, load_so101_pose
-from elbows_learn.deploy.so101_pose import So101PoseController
+from elbows_learn.deploy.joints import JointObservation, limit_step
+from elbows_learn.deploy.so101_pose import So101PoseController, load_so101_pose
 from elbows_learn.recipes import RECIPES
 from elbows_learn.rl import MLPPolicy
 from elbows_learn.rl.ppo import ActorCritic
+from elbows_sim.tasks import So101Pose
 
-from elbows_sim import make_task_env
+from elbows_sim import TASKS, TaskEnv, make_sim
 
 
 def save_checkpoint(tmp_path, recipe_name="so101_pose_ppo_smoke"):
     recipe = RECIPES[recipe_name]
-    env = make_task_env(recipe.task, num_envs=1, **recipe.task_kwargs)
+    task = TASKS[recipe.task](**recipe.task_kwargs)
+    env = TaskEnv(task, make_sim("mujoco", task.scene, num_envs=1))
     obs_dim = env.spec.observations["policy"].shape[0]
     action_dim = env.spec.action_dim
     env.close()
@@ -34,7 +36,8 @@ def test_loads_legacy_pose_checkpoint(tmp_path):
 
 def test_observation_matches_the_sims(tmp_path):
     controller = load_so101_pose(save_checkpoint(tmp_path))
-    env = make_task_env("so101_pose", num_envs=1, **controller.sim_kwargs)
+    task = So101Pose(**controller.sim_kwargs)
+    env = TaskEnv(task, make_sim("mujoco", task.scene, num_envs=1))
     env.reset(seed=3)
     controller.task.target.copy_(env.task.target)
     positions = env.sim.joint_pos()
@@ -91,7 +94,8 @@ def test_deadband_holds_each_joint_with_hysteresis(tmp_path):
 def test_previous_action_observation_matches_the_sims(tmp_path):
     recipe = RECIPES["so101_pose_ppo_smoke"]
     task_kwargs = {**recipe.task_kwargs, "observe_previous_action": True}
-    env = make_task_env(recipe.task, num_envs=1, **task_kwargs)
+    task = TASKS[recipe.task](**task_kwargs)
+    env = TaskEnv(task, make_sim("mujoco", task.scene, num_envs=1))
     obs_dim = env.spec.observations["policy"].shape[0]
     assert obs_dim == 4 * env.spec.action_dim
     torch.manual_seed(0)
@@ -101,7 +105,8 @@ def test_previous_action_observation_matches_the_sims(tmp_path):
     env.close()
 
     controller = load_so101_pose(path)
-    env = make_task_env("so101_pose", num_envs=1, **controller.sim_kwargs)
+    task = So101Pose(**controller.sim_kwargs)
+    env = TaskEnv(task, make_sim("mujoco", task.scene, num_envs=1))
     env.reset(seed=3)
     controller.task.target.copy_(env.task.target)
     positions = env.sim.joint_pos()
@@ -129,7 +134,8 @@ class NoSimulator(importlib.abc.MetaPathFinder):
             raise AssertionError(f"hardware deployment imported {fullname}")
 sys.meta_path.insert(0, NoSimulator())
 import numpy as np
-from elbows_learn.deploy import load_so101_pose, JointObservation
+from elbows_learn.deploy.joints import JointObservation
+from elbows_learn.deploy.so101_pose import load_so101_pose
 controller = load_so101_pose(sys.argv[1])
 controller.set_goal(None, seed=5)
 positions = controller.goal_pose()
@@ -143,7 +149,8 @@ assert np.isfinite(targets).all()
 @pytest.mark.parametrize("actuators", [None, "actuators_robotd.toml"])
 def test_deployment_action_mapping_matches_sim(tmp_path, actuators):
     recipe = dataclasses.replace(RECIPES["so101_pose_ppo_smoke"], task_kwargs={"actuators": actuators})
-    env = make_task_env(recipe.task, num_envs=1, **recipe.task_kwargs)
+    task = TASKS[recipe.task](**recipe.task_kwargs)
+    env = TaskEnv(task, make_sim("mujoco", task.scene, num_envs=1))
     path = tmp_path / "policy.pt"
     MLPPolicy(ActorCritic(env.spec.observations["policy"].shape[0], env.spec.action_dim, (16,))).save(
         path, recipe=recipe.to_dict()
@@ -157,7 +164,7 @@ def test_deployment_action_mapping_matches_sim(tmp_path, actuators):
 
 
 def test_deployment_sim_validation(tmp_path):
-    from elbows_learn.deploy.sim import validate_in_sim
+    from elbows_learn.deploy.so101_pose.sim import validate_in_sim
 
     controller = load_so101_pose(save_checkpoint(tmp_path))
     result = validate_in_sim(controller, episodes=1, seed=0, max_step=0.02)

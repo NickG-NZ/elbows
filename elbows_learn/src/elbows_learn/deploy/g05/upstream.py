@@ -8,7 +8,7 @@ import importlib.util
 import time
 
 import numpy as np
-from g05_transport import ENCODING, decompress_request
+from transport import ENCODING, decompress_request
 
 
 async def chunk_handler(ws, inferencer, processor, action_steps=32, *, upstream):

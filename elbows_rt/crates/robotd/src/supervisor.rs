@@ -11,11 +11,11 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
 use rt_core::msgs::{Mode, PlanError, Status};
 use rt_core::services::{self, Description, Reply, StatusReport};
+use rt_core::spsc::{PopError, PushError, SpscConsumer, SpscProducer};
 use std::rc::Rc;
 
 use rt_node::Node;
@@ -34,11 +34,11 @@ const COMMAND_DEADLINE: Duration = Duration::from_millis(250);
 
 /// The supervisor's ends of its in-process links to the RT thread.
 pub struct RtLink {
-    pub commands: SyncSender<CommandRequest>,
-    pub outcomes: Receiver<CommandOutcome>,
-    pub status: Receiver<Status>,
-    pub faults: Receiver<FaultEvent>,
-    pub rejections: Receiver<PlanError>,
+    pub commands: SpscProducer<CommandRequest>,
+    pub outcomes: SpscConsumer<CommandOutcome>,
+    pub status: SpscConsumer<Status>,
+    pub faults: SpscConsumer<FaultEvent>,
+    pub rejections: SpscConsumer<PlanError>,
     /// The RT loop's devices, in its order, to name them in faults.
     pub device_names: Vec<String>,
     pub heartbeat: Arc<AtomicU64>,
@@ -46,6 +46,7 @@ pub struct RtLink {
 
 /// What service handlers act on.
 pub struct Core {
+    node: Rc<Node>,
     rt: RtLink,
     /// Why the RT loop latched Fault, if it has.
     fault: Option<String>,
@@ -98,7 +99,9 @@ impl Supervisor {
                 .map_err(claim)?;
         }
         let nodes = node.watch_nodes().map_err(|e| e.to_string())?;
+        node.diagnostics().map_err(|e| e.to_string())?;
         let core = Core {
+            node: Rc::clone(&node),
             rt,
             fault: None,
             last_rejection: None,
@@ -127,15 +130,20 @@ impl Supervisor {
         let (mut last_health, mut last_report) = (Instant::now(), Instant::now());
         while !stop.load(Ordering::Relaxed) && !rt_done() {
             self.server.poll(&mut self.core, POLL); // the wait for requests paces the loop
-            if let Some(status) = self.core.rt.status.try_iter().last() {
+            if let Some(status) = std::iter::from_fn(|| self.core.rt.status.try_pop().ok()).last() {
                 self.core.status = Some(status);
             }
-            while let Ok(event) = self.core.rt.faults.try_recv() {
+            while let Ok(event) = self.core.rt.faults.try_pop() {
                 let why = event.describe(&self.core.rt.device_names, &self.core.description.joints);
                 eprintln!("robotd: FAULT at {why}; restart robotd to clear it");
+                self.core.diagnostic(
+                    rt_node::Severity::Error,
+                    "RT fault",
+                    serde_json::json!({"reason": why, "cycle": event.cycle}),
+                );
                 self.core.fault = Some(why);
             }
-            while let Ok(error) = self.core.rt.rejections.try_recv() {
+            while let Ok(error) = self.core.rt.rejections.try_pop() {
                 self.core.last_rejection = Some(error);
                 self.core.unlogged_rejections += 1;
             }
@@ -148,11 +156,21 @@ impl Supervisor {
                 if hb != last_hb.0 {
                     if self.core.stalled {
                         eprintln!("robotd: RT thread running again at tick {hb}");
+                        self.core.diagnostic(
+                            rt_node::Severity::Info,
+                            "RT thread resumed",
+                            serde_json::json!({"cycle": hb}),
+                        );
                     }
                     last_hb = (hb, Instant::now());
                     self.core.stalled = false;
                 } else if !self.core.stalled && last_hb.1.elapsed() > STALL_AFTER {
                     eprintln!("robotd: RT thread stalled at tick {hb}; refusing commands");
+                    self.core.diagnostic(
+                        rt_node::Severity::Error,
+                        "RT thread stalled",
+                        serde_json::json!({"cycle": hb}),
+                    );
                     self.core.stalled = true;
                 }
             }
@@ -173,12 +191,28 @@ impl Supervisor {
             if changed {
                 let what = if event.alive { "connected" } else { "gone" };
                 eprintln!("robotd: node {} {what}", event.label);
+                self.core.diagnostic(
+                    rt_node::Severity::Info,
+                    "Node presence changed",
+                    serde_json::json!({"node": event.label, "alive": event.alive}),
+                );
             }
         }
     }
 }
 
 impl Core {
+    fn diagnostic(&self, severity: rt_node::Severity, message: &str, fields: serde_json::Value) {
+        if let Err(error) = self.node.log(
+            severity,
+            "robotd.supervisor",
+            message,
+            fields.as_object().expect("diagnostic fields").clone(),
+        ) {
+            eprintln!("robotd: diagnostic publish failed: {error}");
+        }
+    }
+
     /// Hand a mode command to the RT thread and wait for its verdict.
     fn forward(&mut self, name: &str, cmd: ModeCommand) -> Reply {
         if self.stalled {
@@ -186,20 +220,21 @@ impl Core {
         }
         self.next_command_id += 1;
         let id = self.next_command_id;
-        match self.rt.commands.try_send(CommandRequest { id, cmd }) {
+        match self.rt.commands.try_push(CommandRequest { id, cmd }) {
             Ok(()) => {}
-            Err(TrySendError::Full(_)) => {
+            Err(PushError::Full(_)) => {
                 return self.reply(false, "busy: too many pending commands".into());
             }
-            Err(TrySendError::Disconnected(_)) => {
+            Err(PushError::Disconnected(_)) => {
                 return self.reply(false, "RT thread has exited".into());
             }
         }
         let deadline = Instant::now() + COMMAND_DEADLINE;
         while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-            match self.rt.outcomes.recv_timeout(left) {
+            match self.rt.outcomes.try_pop() {
                 Ok(out) if out.id == id => {
                     eprintln!("robotd: {name} → {} ({:?})", out.mode.name(), out.result);
+                    self.diagnostic(rt_node::Severity::Info, "Command completed", serde_json::json!({"command": name, "id": out.id, "mode": out.mode.name(), "ok": out.result.is_ok(), "error": out.result.err()}));
                     if let Some(s) = &mut self.status {
                         s.last.mode = out.mode as u32; // don't wait for the next status to show it
                     }
@@ -209,7 +244,10 @@ impl Core {
                     };
                 }
                 Ok(_) => continue, // outcome of an earlier command that timed out
-                Err(_) => break,
+                Err(PopError::Disconnected) => break,
+                Err(PopError::Empty) => {
+                    std::thread::sleep(left.min(Duration::from_millis(1)));
+                }
             }
         }
         self.reply(false, format!("{name}: no answer from the RT thread"))
@@ -259,6 +297,11 @@ impl Core {
             eprintln!(
                 "robotd: {} plan(s) rejected since the last report; last: {error}",
                 self.unlogged_rejections
+            );
+            self.diagnostic(
+                rt_node::Severity::Warn,
+                "Plans rejected",
+                serde_json::json!({"count": self.unlogged_rejections, "reason": error.to_string()}),
             );
             self.unlogged_rejections = 0;
         }

@@ -55,6 +55,8 @@ pub enum Subscriber<T: Message> {
 }
 
 impl<T: Message> Subscriber<T> {
+    /// Explicitly sized subscriptions return the oldest unread sample. Otherwise, the topic
+    /// selects the policy below.
     /// The next message, sleeping up to `timeout` until one arrives: on a `Latest` topic the newest
     /// unread (older ones are discarded), on a `Queue` topic the oldest unread, so repeated calls see
     /// each in order. `None` if nothing arrived in time, or (on a local node) a signal interrupted
@@ -91,12 +93,17 @@ impl<T: Message> Subscriber<T> {
 
     /// Every unread message, oldest first. Returns how many there were. Over the network, messages
     /// that don't decode as `T` (another type or layout version) are skipped.
-    pub fn drain(&self, mut f: impl FnMut(T)) -> Result<usize, NodeError> {
+    pub fn drain(&self, f: impl FnMut(T)) -> Result<usize, NodeError> {
+        self.drain_up_to(usize::MAX, f)
+    }
+
+    /// Process at most `limit` unread messages, bounding one capture iteration's work.
+    pub fn drain_up_to(&self, limit: usize, mut f: impl FnMut(T)) -> Result<usize, NodeError> {
         match self {
-            Self::Ipc(s) => Ok(s.drain(f)?),
+            Self::Ipc(s) => Ok(s.drain_up_to(limit, f)?),
             Self::Net(s) => {
                 let mut n = 0;
-                for msg in s.drain().flatten() {
+                for msg in s.drain().take(limit).flatten() {
                     f(msg);
                     n += 1;
                 }

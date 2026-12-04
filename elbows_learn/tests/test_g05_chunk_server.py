@@ -9,15 +9,15 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from elbows_learn.deploy import g05_protocol
-from elbows_learn.deploy.g05_protocol import PolicyClient, pack, unpack
-from elbows_learn.deploy.g05_transport import ENCODING, decompress_request
+from elbows_learn.deploy.g05 import protocol as g05_protocol
+from elbows_learn.deploy.g05.protocol import PolicyClient, pack, unpack
+from elbows_learn.deploy.g05.transport import ENCODING, decompress_request
 from websockets.sync.server import serve
 
 
 def test_one_request_per_chunk_uses_one_upstream_inference(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(g05_protocol.__file__).parent))
-    chunk_handler = importlib.import_module("g05_upstream").chunk_handler
+    chunk_handler = importlib.import_module("upstream").chunk_handler
     observations = []
 
     class Policy:

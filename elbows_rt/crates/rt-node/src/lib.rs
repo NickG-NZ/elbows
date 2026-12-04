@@ -46,9 +46,11 @@ use std::cell::{OnceCell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rt_core::Message;
+pub use rt_core::diagnostics::{DiagnosticEvent, Severity};
 use rt_core::services::Service;
 use rt_core::topics::Topic;
 use rt_ipc::{IpcError, IpcNode};
+pub use rt_net::{DiagnosticPublisher, DiagnosticSubscriber};
 use rt_net::{LivelinessToken, NetConfig, Session};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -85,9 +87,11 @@ pub struct Node {
     name: String,
     link: Link,
     listen: Vec<String>,
+    local_endpoint: String,
     ipc: Option<IpcNode>,
     net: OnceCell<Session>,
     presence: OnceCell<LivelinessToken>,
+    diagnostics: OnceCell<DiagnosticPublisher>,
     /// Callback subscriptions. Borrowed mutably while callbacks run, so a callback can't reenter it.
     executor: RefCell<Executor>,
 }
@@ -105,9 +109,11 @@ impl Node {
             name: name.to_string(),
             link,
             listen: Vec::new(),
+            local_endpoint: DEFAULT_ENDPOINT.into(),
             ipc,
             net: OnceCell::new(),
             presence: OnceCell::new(),
+            diagnostics: OnceCell::new(),
             executor: RefCell::default(),
         })
     }
@@ -115,6 +121,17 @@ impl Node {
     /// Accept network connections on `endpoints` instead of connecting out. For robotd.
     pub fn listen(mut self, endpoints: &[String]) -> Self {
         self.listen = endpoints.to_vec();
+        self
+    }
+
+    /// Choose the local control-plane endpoint before first network use. Shared-memory topics
+    /// remain local. Remote nodes use the endpoint in `Link::Remote` instead.
+    pub fn local_endpoint(mut self, endpoint: &str) -> Self {
+        assert!(
+            self.net.get().is_none(),
+            "set the local endpoint before opening the network"
+        );
+        self.local_endpoint = endpoint.to_string();
         self
     }
 
@@ -140,11 +157,56 @@ impl Node {
         })
     }
 
-    pub fn subscriber<T: Message>(&self, topic: &Topic<T>) -> Result<Subscriber<T>, NodeError> {
+    /// Subscribe with the topic's default policy (`None`) or an explicit queue capacity.
+    /// An explicit `max_buffer` must be 1..=topic.max_buffer and makes `wait()` return the
+    /// oldest unread sample. `latest()` still selects the newest; `drain()` reads all unread.
+    /// Each subscriber owns its buffer; overflow drops oldest without blocking publishers.
+    pub fn subscriber<T: Message>(
+        &self,
+        topic: &Topic<T>,
+        max_buffer: Option<usize>,
+    ) -> Result<Subscriber<T>, NodeError> {
         Ok(match &self.ipc {
-            Some(ipc) => Subscriber::Ipc(ipc.subscriber(topic)?),
-            None => self.net_subscriber(topic)?,
+            Some(ipc) => Subscriber::Ipc(ipc.subscriber(topic, max_buffer)?),
+            None => Subscriber::Net(rt_net::NetSubscriber::new(
+                self.present()?,
+                &self.robot,
+                topic,
+                max_buffer,
+            )?),
         })
+    }
+
+    /// This node's diagnostic publisher, initialized on first use. Non-RT only.
+    pub fn diagnostics(&self) -> Result<&DiagnosticPublisher, NodeError> {
+        if self.diagnostics.get().is_none() {
+            let publisher = DiagnosticPublisher::new(self.present()?, &self.robot, &self.name)?;
+            let _ = self.diagnostics.set(publisher);
+        }
+        Ok(self.diagnostics.get().expect("initialized"))
+    }
+
+    /// Publish a structured diagnostic under this node's identity. Non-RT only.
+    pub fn log(
+        &self,
+        severity: Severity,
+        target: &str,
+        message: &str,
+        fields: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), NodeError> {
+        Ok(self.diagnostics()?.log(severity, target, message, fields)?)
+    }
+
+    /// All diagnostic publishers in this robot namespace, including nodes appearing later.
+    pub fn diagnostic_subscriber(
+        &self,
+        capacity: usize,
+    ) -> Result<DiagnosticSubscriber, NodeError> {
+        Ok(DiagnosticSubscriber::new(
+            self.present()?,
+            &self.robot,
+            capacity,
+        )?)
     }
 
     /// Call `callback` with what arrives on `topic` while the node spins ([`spin`](Self::spin),
@@ -157,7 +219,7 @@ impl Node {
         topic: &Topic<T>,
         callback: impl FnMut(T) + 'static,
     ) -> Result<(), NodeError> {
-        let subscriber = self.subscriber(topic)?;
+        let subscriber = self.subscriber(topic, None)?;
         let mut executor = self
             .executor
             .try_borrow_mut()
@@ -193,7 +255,7 @@ impl Node {
 
     /// Subscribe to `topic` over the network whatever the link. For bridges.
     pub fn net_subscriber<T: Message>(&self, topic: &Topic<T>) -> Result<Subscriber<T>, NodeError> {
-        let subscriber = rt_net::NetSubscriber::new(self.present()?, &self.robot, topic)?;
+        let subscriber = rt_net::NetSubscriber::new(self.present()?, &self.robot, topic, None)?;
         Ok(Subscriber::Net(subscriber))
     }
 
@@ -230,7 +292,7 @@ impl Node {
         let connect = match &self.link {
             _ if !self.listen.is_empty() => Vec::new(),
             Link::Remote(endpoint) => vec![endpoint.clone()],
-            Link::Local => vec![DEFAULT_ENDPOINT.to_string()],
+            Link::Local => vec![self.local_endpoint.clone()],
         };
         let session = rt_net::open(&NetConfig {
             listen: self.listen.clone(),
@@ -292,7 +354,7 @@ mod tests {
                 let (robot, ready) = (robot.clone(), std::sync::Arc::clone(&ready));
                 std::thread::spawn(move || {
                     let node = Node::new(&robot, name, Link::Local).unwrap();
-                    let subscriber = node.subscriber(&STATE).unwrap();
+                    let subscriber = node.subscriber(&STATE, None).unwrap();
                     ready.wait();
                     subscriber
                         .wait(Duration::from_secs(5))
@@ -315,7 +377,7 @@ mod tests {
         let a = Node::new(&robot, "a", Link::Local).unwrap();
         let b = Node::new(&robot, "b", Link::Local).unwrap();
         let publisher = a.publisher(&STATE).unwrap();
-        let subscriber = b.subscriber(&STATE).unwrap();
+        let subscriber = b.subscriber(&STATE, None).unwrap();
         assert!(matches!(publisher, Publisher::Ipc(_)));
         publisher.publish(&state(3)).unwrap();
         assert_eq!(subscriber.latest().unwrap().map(|s| s.cycle), Some(3));
@@ -334,7 +396,7 @@ mod tests {
                 let node = Node::new(&robot, "cam", Link::Local).unwrap();
                 let topic = rt_core::topics::camera("wrist");
                 let publisher = node.publisher(&topic).unwrap();
-                let subscriber = node.subscriber(&topic).unwrap();
+                let subscriber = node.subscriber(&topic, None).unwrap();
                 publisher
                     .publish_with(|img| {
                         (img.seq, img.width, img.height) = (4, 1280, 720);
@@ -377,7 +439,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let states = policy.subscriber(&STATE).unwrap();
+        let states = policy.subscriber(&STATE, None).unwrap();
         let publisher = robotd.publisher(&STATE).unwrap();
         assert!(matches!(publisher, Publisher::Net(_)));
         let got = retry(|| {

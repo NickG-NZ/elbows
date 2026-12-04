@@ -21,15 +21,17 @@ from pathlib import Path
 import numpy as np
 import torch
 from elbows_sim.evaluate import save_video
+from elbows_sim.tasks import So101Pose
 
-from elbows_sim import make_task_env
+from elbows_sim import TaskEnv, make_sim
 
-from .controller import JointObservation, limit_step
-from .so101_pose import So101PoseController, load_so101_pose
+from ..joints import JointObservation, limit_step
+from .policy import So101PoseController, load_so101_pose
 
 
 def validate_in_sim(controller: So101PoseController, episodes: int, seed: int, max_step: float) -> dict[str, float]:
-    with closing(make_task_env("so101_pose", num_envs=1, **controller.sim_kwargs)) as env:
+    task = So101Pose(**controller.sim_kwargs)
+    with closing(TaskEnv(task, make_sim("mujoco", task.scene, num_envs=1))) as env:
         successes = []
         for episode in range(episodes):
             env.reset(seed=seed + episode)
@@ -50,7 +52,8 @@ def preview(
 ) -> tuple[list[torch.Tensor], float | None]:
     """Run the controller from `start` (rad) for `seconds` with the sim stepped directly (no episode resets),
     rendering every step. Returns the frames and the final distance to the goal."""
-    with closing(make_task_env("so101_pose", num_envs=1, **controller.sim_kwargs)) as env:
+    task = So101Pose(**controller.sim_kwargs)
+    with closing(TaskEnv(task, make_sim("mujoco", task.scene, num_envs=1))) as env:
         sim = env.sim
         env_ids = torch.tensor([0])
         start_pose = torch.as_tensor(start, dtype=torch.float32)[None]

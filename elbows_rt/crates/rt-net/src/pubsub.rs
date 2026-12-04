@@ -48,11 +48,21 @@ pub struct NetSubscriber<T, C = Raw> {
 }
 
 impl<T, C: Codec<T>> NetSubscriber<T, C> {
-    pub fn new(session: &Session, robot: &str, topic: &Topic<T>) -> Result<Self, NetError> {
-        let capacity = match topic.pattern {
-            Pattern::Latest => 1,
-            Pattern::Queue { depth } => depth,
-        };
+    /// Use the topic default, or request a private FIFO buffer with an explicit capacity.
+    pub fn new(
+        session: &Session,
+        robot: &str,
+        topic: &Topic<T>,
+        max_buffer: Option<usize>,
+    ) -> Result<Self, NetError> {
+        let capacity = max_buffer.unwrap_or_else(|| topic.default_buffer());
+        let pattern = max_buffer.map_or(topic.pattern, |depth| Pattern::Queue { depth });
+        if capacity == 0 || capacity > topic.max_buffer {
+            return Err(NetError::Decode(format!(
+                "subscriber capacity must be 1..={}",
+                topic.max_buffer
+            )));
+        }
         let subscriber = session
             .declare_subscriber(topic_key(robot, topic))
             .with(RingChannel::new(capacity))
@@ -60,11 +70,13 @@ impl<T, C: Codec<T>> NetSubscriber<T, C> {
             .map_err(zerr)?;
         Ok(Self {
             subscriber,
-            pattern: topic.pattern,
+            pattern,
             _types: PhantomData,
         })
     }
 
+    /// Explicitly sized subscriptions return the oldest unread sample. Otherwise, the topic
+    /// selects the policy below.
     /// The next message, sleeping up to `timeout` until one arrives: on a `Latest` topic the newest
     /// unread, on a `Queue` topic the oldest unread, so repeated calls see each in order. Messages
     /// that don't decode as `T` are skipped. `None` if nothing arrived in time.
@@ -126,6 +138,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn recording_buffer_is_independent_of_latest_reader() {
+        let session = open(&NetConfig::default()).unwrap();
+        let publisher = NetPublisher::<JointState>::new(&session, "buffered", &STATE).unwrap();
+        let latest = NetSubscriber::<JointState>::new(&session, "buffered", &STATE, None).unwrap();
+        let recorder =
+            NetSubscriber::<JointState>::new(&session, "buffered", &STATE, Some(4)).unwrap();
+        assert!(NetSubscriber::<JointState>::new(&session, "buffered", &STATE, Some(0)).is_err());
+        assert!(
+            NetSubscriber::<JointState>::new(
+                &session,
+                "buffered",
+                &STATE,
+                Some(STATE.max_buffer + 1)
+            )
+            .is_err()
+        );
+        for cycle in 1..=6 {
+            publisher.publish(&state(cycle)).unwrap();
+        }
+        assert_eq!(latest.latest().unwrap().cycle, 6);
+        assert_eq!(
+            recorder
+                .drain()
+                .map(|s| s.unwrap().cycle)
+                .collect::<Vec<_>>(),
+            [3, 4, 5, 6]
+        );
+    }
+
     /// A subscriber that isn't read fills up and drops its oldest, without stalling the session:
     /// later messages still arrive, on every topic.
     #[test]
@@ -137,8 +179,8 @@ mod tests {
             NetPublisher::<JointState>::new(&a, "t", &STATE).unwrap(),
             NetPublisher::<JointState>::new(&a, "t", &QUEUE).unwrap(),
         );
-        let latest = NetSubscriber::<JointState>::new(&b, "t", &STATE).unwrap();
-        let queue = NetSubscriber::<JointState>::new(&b, "t", &QUEUE).unwrap();
+        let latest = NetSubscriber::<JointState>::new(&b, "t", &STATE, None).unwrap();
+        let queue = NetSubscriber::<JointState>::new(&b, "t", &QUEUE, None).unwrap();
         let until = |cycle: u64| {
             (0..200).any(|_| {
                 latest_out.publish(&state(cycle)).unwrap();
@@ -169,7 +211,7 @@ mod tests {
         let b = open(&NetConfig::client(&endpoint)).unwrap();
         let out = NetPublisher::<JointState>::new(&a, "w", &QUEUE).unwrap();
         let subs: Vec<_> = (0..3)
-            .map(|_| NetSubscriber::<JointState>::new(&b, "w", &QUEUE).unwrap())
+            .map(|_| NetSubscriber::<JointState>::new(&b, "w", &QUEUE, None).unwrap())
             .collect();
         assert!(
             subs[0].wait(Duration::from_millis(20)).is_none(),

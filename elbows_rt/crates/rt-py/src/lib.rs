@@ -34,7 +34,9 @@ use pyo3::prelude::*;
 use rt_core::Message;
 use rt_core::msgs::{self, MAX_JOINTS, MAX_WAYPOINTS, Mode};
 use rt_core::services::{COMMANDS, DESCRIBE};
-use rt_core::topics::{PLAN, STATE};
+use rt_core::topics::{PLAN, POLICY_PREDICTION, STATE};
+mod policy_prediction;
+use policy_prediction::{PolicyPredictionPublisher, PolicyPredictionSubscriber};
 use rt_node::{Link, NodeError, SPIN_PERIOD};
 
 fn runtime_error(error: NodeError) -> PyErr {
@@ -147,9 +149,47 @@ impl Node {
         self.inner.name()
     }
 
+    /// Publish a structured diagnostic through this node. Non-RT; fields must be JSON-compatible.
+    #[pyo3(signature = (severity, message, *, target = "", fields = None))]
+    fn log(
+        &self,
+        py: Python<'_>,
+        severity: &str,
+        message: &str,
+        target: &str,
+        fields: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        let severity = severity
+            .parse::<rt_node::Severity>()
+            .map_err(PyValueError::new_err)?;
+        let fields = if let Some(fields) = fields {
+            let json = py
+                .import("json")?
+                .call_method1("dumps", (fields,))?
+                .extract::<String>()?;
+            serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&json)
+                .map_err(|e| PyValueError::new_err(format!("fields must be a JSON object: {e}")))?
+        } else {
+            serde_json::Map::new()
+        };
+        self.inner
+            .log(severity, target, message, fields)
+            .map_err(runtime_error)
+    }
+
     /// Publish `topic` ("plan"). A topic has one publisher: this fails if another holds it.
     fn publisher(&self, py: Python<'_>, topic: &str) -> PyResult<Py<PyAny>> {
         match topic {
+            "policy_prediction" => Ok(Py::new(
+                py,
+                PolicyPredictionPublisher {
+                    inner: self
+                        .inner
+                        .publisher(&POLICY_PREDICTION)
+                        .map_err(runtime_error)?,
+                },
+            )?
+            .into_any()),
             "plan" => {
                 let inner = self.inner.publisher(&PLAN).map_err(runtime_error)?;
                 Ok(Py::new(py, PlanPublisher { inner })?.into_any())
@@ -161,14 +201,37 @@ impl Node {
     }
 
     /// Subscribe to `topic` ("state", "plan", or local-only "camera/<device>").
-    fn subscriber(&self, py: Python<'_>, topic: &str) -> PyResult<Py<PyAny>> {
+    /// With `max_buffer`, `wait()` returns queued samples in order; `latest()` still skips to newest.
+    #[pyo3(signature = (topic, *, max_buffer = None))]
+    fn subscriber(
+        &self,
+        py: Python<'_>,
+        topic: &str,
+        max_buffer: Option<usize>,
+    ) -> PyResult<Py<PyAny>> {
         match topic {
+            "policy_prediction" => Ok(Py::new(
+                py,
+                PolicyPredictionSubscriber {
+                    inner: self
+                        .inner
+                        .subscriber(&POLICY_PREDICTION, max_buffer)
+                        .map_err(runtime_error)?,
+                },
+            )?
+            .into_any()),
             "state" => {
-                let inner = self.inner.subscriber(&STATE).map_err(runtime_error)?;
+                let inner = self
+                    .inner
+                    .subscriber(&STATE, max_buffer)
+                    .map_err(runtime_error)?;
                 Ok(Py::new(py, StateSubscriber { inner })?.into_any())
             }
             "plan" => {
-                let inner = self.inner.subscriber(&PLAN).map_err(runtime_error)?;
+                let inner = self
+                    .inner
+                    .subscriber(&PLAN, max_buffer)
+                    .map_err(runtime_error)?;
                 Ok(Py::new(py, PlanSubscriber { inner })?.into_any())
             }
             camera if camera.starts_with("camera/") => {
@@ -181,7 +244,7 @@ impl Node {
                 }
                 let inner = self
                     .inner
-                    .subscriber(&rt_core::topics::camera(device))
+                    .subscriber(&rt_core::topics::camera(device), max_buffer)
                     .map_err(runtime_error)?;
                 Ok(Py::new(py, ImageSubscriber { inner })?.into_any())
             }
@@ -452,8 +515,8 @@ impl PlanSubscriber {
         }))
     }
 
-    /// The newest unread plan, sleeping up to `timeout` seconds until one arrives; None if none
-    /// did. Releases the GIL while it sleeps; Ctrl-C interrupts it.
+    /// Wait for the next unread plan: newest by default, oldest with an explicit buffer capacity.
+    /// None on timeout. Releases the GIL while sleeping; Ctrl-C interrupts it.
     fn wait(&self, py: Python<'_>, timeout: f64) -> PyResult<Option<Plan>> {
         let plan = wait_without_gil(py, &self.inner, timeout)?;
         Ok(plan.map(|plan| Plan {
@@ -475,8 +538,8 @@ impl StateSubscriber {
         Ok(state.map(|inner| JointState { inner }))
     }
 
-    /// The newest unread state, sleeping up to `timeout` seconds until one arrives; None if none
-    /// did. Releases the GIL while it sleeps; Ctrl-C interrupts it.
+    /// Wait for the next unread state: newest by default, oldest with an explicit buffer capacity.
+    /// None on timeout. Releases the GIL while sleeping; Ctrl-C interrupts it.
     fn wait(&self, py: Python<'_>, timeout: f64) -> PyResult<Option<JointState>> {
         let state = wait_without_gil(py, &self.inner, timeout)?;
         Ok(state.map(|inner| JointState { inner }))
@@ -542,6 +605,8 @@ impl ImageSubscriber {
 #[pymodule]
 fn _rt(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Node>()?;
+    module.add_class::<PolicyPredictionPublisher>()?;
+    module.add_class::<PolicyPredictionSubscriber>()?;
     module.add_class::<ImageFrame>()?;
     module.add_class::<ImageSubscriber>()?;
     module.add_class::<JointState>()?;
@@ -565,7 +630,7 @@ mod image_tests {
         let node = rt_node::Node::new(&robot, "test", Link::Local).unwrap();
         let topic = rt_core::topics::camera("wrist");
         let publisher = node.publisher(&topic).unwrap();
-        let subscriber = node.subscriber(&topic).unwrap();
+        let subscriber = node.subscriber(&topic, None).unwrap();
         publisher
             .publish_with(|image| {
                 image.stamp_ns = 123;

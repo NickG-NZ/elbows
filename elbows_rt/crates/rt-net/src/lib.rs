@@ -17,6 +17,7 @@
 
 pub mod client;
 pub mod codec;
+pub mod diagnostics;
 pub mod keys;
 pub mod presence;
 pub mod pubsub;
@@ -25,6 +26,7 @@ pub mod session;
 
 pub use client::{CALL_TIMEOUT, call};
 pub use codec::{Codec, Json, Raw};
+pub use diagnostics::{DiagnosticPublisher, DiagnosticSubscriber};
 pub use presence::{NodeEvent, NodeWatch, announce};
 pub use pubsub::{NetPublisher, NetSubscriber};
 pub use server::Server;

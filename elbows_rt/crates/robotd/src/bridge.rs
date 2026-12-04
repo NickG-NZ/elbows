@@ -170,7 +170,10 @@ impl Bridge {
         let route: Box<dyn Route> = match dir {
             Direction::Out => Box::new(Outbound {
                 pattern: topic.pattern,
-                local: self.node.subscriber(topic).map_err(|e| e.to_string())?,
+                local: self
+                    .node
+                    .subscriber(topic, None)
+                    .map_err(|e| e.to_string())?,
                 remote: self.node.net_publisher(topic).map_err(|e| e.to_string())?,
             }),
             Direction::In => Box::new(Inbound {

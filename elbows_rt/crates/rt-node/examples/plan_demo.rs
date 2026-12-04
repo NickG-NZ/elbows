@@ -66,7 +66,7 @@ fn main() -> Result<(), String> {
     let plans = node.publisher(&PLAN).map_err(|e| {
         format!("{e} (another policy, local or remote, already publishes {robot}/plan)")
     })?;
-    let states = node.subscriber(&STATE).map_err(|e| e.to_string())?;
+    let states = node.subscriber(&STATE, None).map_err(|e| e.to_string())?;
     eprintln!(
         "plan-demo: {} policy for {robot}",
         if remote.is_some() { "remote" } else { "local" }

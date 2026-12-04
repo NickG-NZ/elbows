@@ -83,6 +83,10 @@ Deployment organization — 2026-12-04:
 - G0.5 serving, transport and smoke modules moved from `vla/` to `deploy/`,
   alongside the concrete G0.5/SO-101 node. Modal application name and URL remain
   unchanged; deployment from the new entrypoint was verified.
+- Then regrouped into `deploy/g05/` (`robotd.py` node, `server.py`, `upstream.py`,
+  `protocol.py`, `transport.py`, `smoke.py`, `diagnostics.py`). The Modal image now
+  mounts `transport.py`/`upstream.py` under those names in `/opt/elbows/`;
+  not yet redeployed from the new path.
 - Removed the task-dispatched deployment registry and pose-specific generic
   `TaskController`. Pose code now lives in `So101PoseController`, loaded explicitly
   by `load_so101_pose`. New pose recipes save an explicit deployment contract;

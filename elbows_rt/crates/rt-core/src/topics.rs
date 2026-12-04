@@ -19,6 +19,8 @@ pub enum Pattern {
 pub struct Topic<T> {
     pub name: &'static str,
     pub pattern: Pattern,
+    /// Maximum per-subscriber buffer, reserved when the shared-memory service is created.
+    pub max_buffer: usize,
     _msg: PhantomData<fn() -> T>,
 }
 
@@ -27,7 +29,26 @@ impl<T> Topic<T> {
         Self {
             name,
             pattern: Pattern::Latest,
+            max_buffer: 1,
             _msg: PhantomData,
+        }
+    }
+
+    /// Latest by default, with room for recorders to request their own deeper buffers.
+    pub const fn recordable(name: &'static str, max_buffer: usize) -> Self {
+        assert!(max_buffer > 0);
+        Self {
+            name,
+            pattern: Pattern::Latest,
+            max_buffer,
+            _msg: PhantomData,
+        }
+    }
+
+    pub const fn default_buffer(&self) -> usize {
+        match self.pattern {
+            Pattern::Latest => 1,
+            Pattern::Queue { depth } => depth,
         }
     }
 
@@ -36,17 +57,22 @@ impl<T> Topic<T> {
         Self {
             name,
             pattern: Pattern::Queue { depth },
+            max_buffer: depth,
             _msg: PhantomData,
         }
     }
 }
 
 /// Action chunks: policy → robotd's RT thread.
-pub const PLAN: Topic<Plan> = Topic::latest("plan");
+pub const PLAN: Topic<Plan> = Topic::recordable("plan", 64);
 /// Robot state every cycle: RT thread → policies, loggers, viewers.
-pub const STATE: Topic<JointState> = Topic::latest("state");
+pub const STATE: Topic<JointState> = Topic::recordable("state", 256);
 /// Cycle timing and mode, ~10 Hz: RT thread → supervisor, `robotctl`.
-pub const STATUS: Topic<Status> = Topic::latest("status");
+pub const STATUS: Topic<Status> = Topic::recordable("status", 64);
+
+/// Raw policy outputs, including discarded predictions and dry-run plans.
+pub const POLICY_PREDICTION: Topic<crate::policy_prediction::PolicyPrediction> =
+    Topic::recordable("policy_prediction", 64);
 
 /// Frames from the camera whose setup table is `device`: `camera/<device>`, one topic per camera.
 /// Built at run time, so the name is leaked: call once per camera, during setup. Not bridged to the
@@ -66,6 +92,7 @@ pub fn visit_all(v: &mut impl TopicVisitor) {
     v.visit(&PLAN);
     v.visit(&STATE);
     v.visit(&STATUS);
+    v.visit(&POLICY_PREDICTION);
 }
 
 #[cfg(test)]

@@ -16,8 +16,8 @@ from elbows_sim.policies import Policy
 from elbows_sim.robots.so101 import so101_robot
 from elbows_sim.tasks.pose import POSE_PARAMETERS, PoseTask
 
-from ..rl import MLPPolicy
-from .controller import JointObservation
+from ...rl import MLPPolicy
+from ..joints import JointObservation
 
 
 class So101PoseController:

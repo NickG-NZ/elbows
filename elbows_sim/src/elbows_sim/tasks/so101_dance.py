@@ -7,7 +7,7 @@ gripper's axis vertical. So PPO has to learn the posture, not just copy the refe
 
 Safety: any self-collision or floor contact ends the episode with a penalty.
 
-Works with any SO-101 URDF: `make_task_env("so101_dance", urdf=...)`. Joint roles go by name, so a forearm
+Works with any SO-101 URDF: `So101Dance(urdf=...)`. Joint roles go by name, so a forearm
 roll called `elbow_rotate` is danced automatically; other added joints are left free.
 """
 

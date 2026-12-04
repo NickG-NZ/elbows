@@ -1,8 +1,8 @@
 """Pinned upstream G0.5 SO-101 inference on Modal (no robot hardware access).
 
-Build/check: doppler run -- uv run modal run .../g05_server.py --check-only
-Download:    doppler run -- uv run modal run .../g05_server.py --download-only
-Deploy:      doppler run -- uv run modal deploy .../g05_server.py
+Build/check: doppler run -- uv run modal run .../g05/server.py --check-only
+Download:    doppler run -- uv run modal run .../g05/server.py --download-only
+Deploy:      doppler run -- uv run modal deploy .../g05/server.py
 The WebSocket endpoint requires Modal proxy authentication.
 """
 
@@ -36,8 +36,8 @@ image = (
         f"cd {ROOT} && PYTHONPATH={ROOT / 'src'} .venv/bin/python scripts/serve_policy.py --help",
     )
     .env({"PYTHONPATH": str(ROOT / "src"), "PYTHONUNBUFFERED": "1", "HF_HOME": "/models/hf"})
-    .add_local_file(Path(__file__).with_name("g05_transport.py"), "/opt/elbows/g05_transport.py")
-    .add_local_file(Path(__file__).with_name("g05_upstream.py"), "/opt/elbows/g05_upstream.py")
+    .add_local_file(Path(__file__).with_name("transport.py"), "/opt/elbows/transport.py")
+    .add_local_file(Path(__file__).with_name("upstream.py"), "/opt/elbows/upstream.py")
 )
 app = modal.App("elbows-g05", image=image)
 volume = modal.Volume.from_name("elbows-g05-checkpoints", create_if_missing=True)
@@ -74,14 +74,14 @@ def check_environment() -> None:
 def start_server() -> subprocess.Popen:
     weights = CHECKPOINTS / "g05-so101/checkpoints/model_state_dict.pt"
     if not weights.is_file():
-        raise FileNotFoundError("Checkpoint not cached; run g05_server.py --download-only first")
+        raise FileNotFoundError("Checkpoint not cached; run g05/server.py --download-only first")
     link = ROOT / "checkpoints"
     if not link.exists():
         link.symlink_to(CHECKPOINTS, target_is_directory=True)
     return subprocess.Popen(
         [
             PYTHON,
-            "/opt/elbows/g05_upstream.py",
+            "/opt/elbows/upstream.py",
             "--ckpt_path",
             str(weights),
             "--host",
@@ -121,4 +121,4 @@ def main(check_only: bool = False, download_only: bool = False) -> None:
         return
     download.remote()
     if not download_only:
-        print("Checkpoint ready. Deploy with: uv run modal deploy elbows_learn/src/elbows_learn/deploy/g05_server.py")
+        print("Checkpoint ready. Deploy with: uv run modal deploy elbows_learn/src/elbows_learn/deploy/g05/server.py")

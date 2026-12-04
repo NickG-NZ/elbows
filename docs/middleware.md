@@ -104,6 +104,12 @@ supervisor ── in-process command queue ──▶ RT thread (decides, applies
   Fault (repeated overruns, device error) is latched until restart. Commands arrive as Zenoh
   service requests; the supervisor forwards them in-process, the RT thread applies or refuses them at a cycle
   boundary, and its verdict is the reply.
+- **RT–supervisor transport:** five preallocated SPSC rings in `rt-core::spsc` carry commands,
+  outcomes, status, faults and plan rejections. Single-item push/pop operations use atomic
+  acquire/release handoffs without locks, allocation or wakeups; payloads must be `Copy`.
+  A full ring rejects the new message. Commands report busy; outgoing RT messages are currently
+  best-effort. The supervisor polls command outcomes at up to 1 ms intervals with a 250 ms
+  deadline. Endpoint destruction happens outside the RT cycle because it can free storage.
 - **Nodes:** every node that takes part in topics or services over the network announces itself
   (a Zenoh liveliness token). The supervisor lists them in `status` and logs the moment one
   disappears (clean exit, crash or network loss).
@@ -117,8 +123,8 @@ supervisor ── in-process command queue ──▶ RT thread (decides, applies
   RT shutdown stops cyclic devices before stream cleanup; stream cleanup waits at most 1 s so a
   backend blocked in capture cannot prevent process exit. There is no automatic stream restart.
   Cyclic exchange failures use the RT loop's existing fault handling.
-- **Recording:** a logger thread drains the telemetry and state queues to disk (MCAP, which
-  Foxglove can open). This is also the source of episodes for `elbows_learn`.
+- **Recording:** `robotlog` is a separate node on the robot host. It captures state, plans, status
+  node diagnostics and policy predictions, with a bounded background writer producing MCAP. See [logging.md](logging.md).
 - **Bridge:** `state` and `status` out to Zenoh; `plan` in from a remote policy (see Messaging).
 - **Shutdown:** on `SIGINT`/`SIGTERM` it requests a stop, waits for Hold, turns torque off, joins
   threads and releases its topics.
@@ -179,7 +185,7 @@ sub.drain(|sample| est.update(sample))?;      // queues: every unread sample, in
 | Data | Pattern | Why |
 |---|---|---|
 | Plan (policy → RT) | Latest | Only the newest matters; it is time-indexed |
-| Robot state (RT → policy, logger, viewer) | Latest | Each subscriber wants the current state |
+| Robot state (RT → policy, logger, viewer) | Latest by default | Policies/viewers take the newest; recorders request buffered delivery |
 | IMU / INS samples (driver → RT) | Queue (oldest dropped when full) | The estimator needs every sample in order |
 | Camera frames | Latest, zero-copy | Large; stale frames are worthless |
 | Commands/events (enable, mode, stop request) | Queue, never silently dropped | Each one must be handled |
@@ -190,7 +196,10 @@ How `rt-ipc` maps these onto iceoryx2 (0.10), checked against its source and tes
 - Every topic: safe overflow on (a full subscriber buffer drops its oldest sample), publisher
   backpressure `DiscardData`, so **publishing never blocks** on a stalled subscriber. One publisher
   (`max_publishers(1)` enforces single writer), up to 8 subscribers, each with its own buffer.
-- "Latest": subscriber buffer of 1 plus history of 1, so a late subscriber gets the last value.
+- "Latest": default subscriber buffer of 1 plus history of 1, so a late subscriber gets the last value.
+  `Node::subscriber(topic, Some(capacity))` requests a deeper private buffer, up to `Topic::max_buffer`; it does
+  not change other subscribers. State reserves up to 256 samples, plans and status up to 64.
+  Both `latest()` and `drain()` read the same queue; the former discards all but its newest value.
 - "Queue": subscriber buffer of `depth`, no history. Drops are not counted yet.
 - Ports on the `ipc` variant use no locks (single-threaded policy), so they are `!Send`: each thread
   creates its own node and ports during setup. The RT thread creates its own before the loop.
@@ -323,7 +332,7 @@ in our code.
   forces a version bump. Services use `Json` (readable; easy from Python and the shell). A topic
   that must reach clients in other languages can switch to a schema codec (protobuf) on its own.
 - **Nothing blocks Zenoh.** Each subscriber has a ring buffer sized by the topic's pattern (1 for
-  `Latest`, `depth` for `Queue`) that drops its oldest when full, as iceoryx2 does. A subscriber that
+  `Latest`, `depth` for `Queue`, or an explicit recording capacity) that drops its oldest when full, as iceoryx2 does. A subscriber that
   stops reading loses messages; it never stalls the session. Node presence events and pending
   service requests are bounded the same way. Unlike iceoryx2, a late subscriber doesn't yet get the
   last value, and one publisher per topic isn't enforced over Zenoh.

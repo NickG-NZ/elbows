@@ -2,14 +2,14 @@
 //! itself (iceoryx2 ports can't move between threads).
 //!
 //! Talks to the supervisor in-process only, never through the network or topics: mode commands in,
-//! outcomes and status out, over bounded channels allocated up front (`try_recv`/`try_send` never
+//! outcomes and status out, over SPSC rings allocated up front (`try_pop`/`try_push` never
 //! block or allocate).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender};
 
 use rt_core::msgs::{JointState, Joints, MAX_JOINTS, Mode, Plan, PlanError, Status};
+use rt_core::spsc::{SpscConsumer, SpscProducer};
 use rt_core::stats::CycleStats;
 use rt_core::time::monotonic_ns;
 use rt_core::topics::{PLAN, STATE, STATUS};
@@ -25,11 +25,13 @@ const STATUS_PERIOD_NS: u64 = 100_000_000;
 /// Commands applied per cycle at most, so a flood can't stretch a cycle.
 const MAX_COMMANDS_PER_CYCLE: usize = 4;
 
+#[derive(Clone, Copy)]
 pub struct CommandRequest {
     pub id: u64,
     pub cmd: ModeCommand,
 }
 
+#[derive(Clone, Copy)]
 pub struct CommandOutcome {
     pub id: u64,
     pub result: Result<(), &'static str>,
@@ -148,13 +150,13 @@ impl FaultEvent {
 
 /// The RT thread's ends of its in-process links to the supervisor.
 pub struct SupervisorLink {
-    pub commands: Receiver<CommandRequest>,
-    pub outcomes: SyncSender<CommandOutcome>,
-    pub status: SyncSender<Status>,
+    pub commands: SpscConsumer<CommandRequest>,
+    pub outcomes: SpscProducer<CommandOutcome>,
+    pub status: SpscProducer<Status>,
     /// Why the loop faulted, once per fault.
-    pub faults: SyncSender<FaultEvent>,
+    pub faults: SpscProducer<FaultEvent>,
     /// Why each plan was rejected (dropped when the supervisor falls behind).
-    pub rejections: SyncSender<PlanError>,
+    pub rejections: SpscProducer<PlanError>,
     /// Last tick index; the supervisor checks that it advances.
     pub heartbeat: Arc<AtomicU64>,
 }
@@ -197,7 +199,7 @@ impl RtLoop {
         // Local: topics in shared memory. The RT node never opens the network.
         let node = Node::new(robot, "robotd-rt", Link::Local)?;
         Ok(Self {
-            plans: node.subscriber(&PLAN)?,
+            plans: node.subscriber(&PLAN, None)?,
             state: node.publisher(&STATE)?,
             status: node.publisher(&STATUS)?,
             trigger,
@@ -261,17 +263,19 @@ impl RtLoop {
             let q_meas = estimate.positions;
             self.controller.observe(&q_meas);
             if let Some(trip) = self.controller.supervise(&q_meas, now) {
-                let _ = self.link.faults.try_send(FaultEvent {
+                let _ = self.link.faults.try_push(FaultEvent {
                     cycle: tick.index,
                     cause: FaultCause::Safety(trip),
                 });
             }
 
             // Mode commands from the supervisor, applied at the cycle boundary. We decide.
-            for req in self.link.commands.try_iter().take(MAX_COMMANDS_PER_CYCLE) {
+            for req in std::iter::from_fn(|| self.link.commands.try_pop().ok())
+                .take(MAX_COMMANDS_PER_CYCLE)
+            {
                 let result = self.controller.command(req.cmd, &q_meas, now);
                 let mode = self.controller.mode();
-                let _ = self.link.outcomes.try_send(CommandOutcome {
+                let _ = self.link.outcomes.try_push(CommandOutcome {
                     id: req.id,
                     result,
                     mode,
@@ -282,7 +286,7 @@ impl RtLoop {
             match self.plans.latest() {
                 Ok(Some(plan)) => {
                     if let Err(error) = self.controller.offer(&plan, now) {
-                        let _ = self.link.rejections.try_send(error);
+                        let _ = self.link.rejections.try_push(error);
                     }
                 }
                 Ok(None) => {}
@@ -329,7 +333,7 @@ impl RtLoop {
                         cycle: tick.index,
                         cause,
                     };
-                    let _ = self.link.faults.try_send(event);
+                    let _ = self.link.faults.try_push(event);
                 }
                 self.controller.fault();
             }
@@ -353,7 +357,7 @@ impl RtLoop {
             if now - last_status_ns >= STATUS_PERIOD_NS {
                 let status = Status { stats, last: state };
                 let _ = self.status.publish(&status);
-                let _ = self.link.status.try_send(status);
+                let _ = self.link.status.try_push(status);
                 last_status_ns = now;
             }
         }

@@ -17,15 +17,41 @@ representation does not automatically add a new robot control mode.
 
 ## Existing integrations
 
-- `deploy/g05.py` is the G0.5/SO-101 robot-host node. It sends images, joint state
-  and a runtime language instruction to the inference server and translates its
-  action chunks into joint-position plans. `g05_server.py`, `g05_upstream.py`,
-  `g05_protocol.py` and `g05_transport.py` implement serving and transport.
-- `deploy/so101_pose.py` implements the SO-101 pose MLP's observation/action
-  conventions, goals and position deadband. `robotd.py` is its hardware runner;
-  `sim.py` evaluates that same adapter in the SO-101 pose environment. These are
-  specific position-policy implementations, not interfaces future nodes must use.
-- `deploy/controller.py` contains only joint-observation and step-limit helpers.
+Each integration is a package under `deploy/`. Its `robotd.py` runs the policy on a
+robot through robotd; a `sim.py`, where present, runs the same adapter in simulation.
+
+- `deploy/g05/` is the G0.5/SO-101 integration. `robotd.py` is the robot-host node:
+  it sends images, joint state and a runtime language instruction to the inference
+  server and translates its action chunks into joint-position plans. `server.py`,
+  `upstream.py`, `protocol.py` and `transport.py` implement serving and transport;
+  `smoke.py` checks a server with synthetic observations.
+- `deploy/so101_pose/` is the SO-101 pose MLP integration. `policy.py` implements its
+  observation/action conventions, goals and position deadband. `robotd.py` is its
+  hardware runner; `sim.py` evaluates that same adapter in the SO-101 pose
+  environment. These are specific position-policy implementations, not interfaces
+  future nodes must use.
+
+Shared by joint-position nodes, without being an interface they must implement:
+
+- `deploy/joints.py`: `JointOrder` matches a policy's joints to robotd's by name and
+  keeps joints the policy doesn't drive at their commanded position; also
+  `JointObservation` and a per-step limit.
+- `deploy/diagnostics.py`: `policy_diagnostics` logs a run to the terminal and the
+  node's diagnostics.
+
+## Diagnostics, recordings and latency
+
+Policy nodes log through Python logging into their node's diagnostics and publish each
+step's input, output and plan on `policy_prediction` (docs/logging.md). They write no
+files: `robotlog` records diagnostics, predictions, plans and robotd's state into one
+MCAP file. A `policy_configured` diagnostic carries the run's `prediction_run_id`, joint
+orders and settings.
+
+`elbows-learn latency RECORDING.mcap` (with the `robot` extra) times every recorded plan
+from its measurement (`obs_stamp_ns`) to robotd applying it (the first recorded state
+following it), split at the prediction's `received_ns` when the node published one.
+Record on the robot's host, where nodes and robotd share CLOCK_MONOTONIC. It also reads
+a recording robotlog is still writing, up to the last chunk flushed (about once a second).
 
 ## Pose checkpoints
 

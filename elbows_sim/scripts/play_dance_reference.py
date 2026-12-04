@@ -15,9 +15,9 @@ import math
 
 import torch
 from elbows_sim.evaluate import save_video
-from elbows_sim.tasks.so101_dance import EE_AXIS, EE_FRAME
+from elbows_sim.tasks.so101_dance import EE_AXIS, EE_FRAME, So101Dance
 
-import elbows_sim
+from elbows_sim import TaskEnv, make_sim
 
 
 def main() -> None:
@@ -30,8 +30,9 @@ def main() -> None:
     p.add_argument("--size", type=int, nargs=2, default=(640, 480), metavar=("W", "H"))
     a = p.parse_args()
 
-    env = elbows_sim.make_task_env("so101_dance", num_envs=1, **({"urdf": a.urdf} if a.urdf else {}))
-    task, sim = env.task, env.sim
+    task = So101Dance(**({"urdf": a.urdf} if a.urdf else {}))
+    sim = make_sim("mujoco", task.scene, num_envs=1)
+    env = TaskEnv(task, sim)
     ids = torch.zeros(1, dtype=torch.long, device=env.device)
     dt = sim.control_dt
     frames = []

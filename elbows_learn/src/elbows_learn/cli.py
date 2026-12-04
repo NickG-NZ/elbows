@@ -1,4 +1,4 @@
-"""`elbows-learn` command line: list / train <recipe> / eval <checkpoint> / deploy-sim <run> (see `deploy`)."""
+"""`elbows-learn` command line: list / train <recipe> / eval <checkpoint> / deploy-sim <run> / latency <recording>."""
 
 from __future__ import annotations
 
@@ -12,9 +12,10 @@ import torch
 from elbows_sim.backends import BACKENDS
 from elbows_sim.evaluate import evaluate, save_video
 
-from elbows_sim import TaskEnv, make_task_env
+from elbows_sim import TASKS, TaskEnv, make_sim
 
-from .deploy import sim as deploy_sim
+from .deploy import latency
+from .deploy.so101_pose import sim as deploy_sim
 from .plots import plot_training
 from .recipes import RECIPES, Recipe
 from .rl import MLPPolicy, train
@@ -56,14 +57,8 @@ def cmd_train(args: argparse.Namespace) -> None:
     out.mkdir(parents=True, exist_ok=True)
     (out / "recipe.json").write_text(json.dumps(recipe.to_dict(), indent=2))
     torch.manual_seed(args.seed)
-    env = make_task_env(
-        recipe.task,
-        backend=recipe.backend,
-        num_envs=recipe.num_envs,
-        device=args.device,
-        seed=args.seed,
-        **recipe.task_kwargs,
-    )
+    task = TASKS[recipe.task](**recipe.task_kwargs)
+    env = TaskEnv(task, make_sim(recipe.backend, task.scene, recipe.num_envs, args.device), seed=args.seed)
     log_path = out / "train.jsonl"
     log_file = log_path.open("w")
 
@@ -81,14 +76,10 @@ def cmd_train(args: argparse.Namespace) -> None:
     eval_env = None
     evaluate_policy = None
     if recipe.eval_episodes:
-        eval_env = make_task_env(
-            recipe.task,
-            backend=recipe.backend,
-            num_envs=min(recipe.num_envs, recipe.eval_episodes),
-            device=args.device,
-            seed=args.seed + 1,
-            **recipe.task_kwargs,
-        )
+        eval_task = TASKS[recipe.task](**recipe.task_kwargs)
+        eval_num_envs = min(recipe.num_envs, recipe.eval_episodes)
+        eval_sim = make_sim(recipe.backend, eval_task.scene, eval_num_envs, args.device)
+        eval_env = TaskEnv(eval_task, eval_sim, seed=args.seed + 1)
         evaluate_policy = functools.partial(evaluate_stats, eval_env, recipe.eval_episodes, args.seed + 1)
 
     stop_reason = "interrupted"
@@ -134,9 +125,8 @@ def run_eval(
 ) -> None:
     policy, ckpt = MLPPolicy.load(checkpoint)
     r = ckpt["recipe"]
-    env = make_task_env(
-        r["task"], backend=backend or r["backend"], num_envs=num_envs, device=device, seed=seed, **r["task_kwargs"]
-    )
+    task = TASKS[r["task"]](**r["task_kwargs"])
+    env = TaskEnv(task, make_sim(backend or r["backend"], task.scene, num_envs, device), seed=seed)
     policy.to(env.device)
     stats, frames = evaluate(env, policy, episodes, video_env=0 if video else None)
     print("eval", json.dumps({k: round(v, 4) for k, v in stats.items()}))
@@ -187,6 +177,7 @@ def main() -> None:
     e.set_defaults(fn=cmd_eval)
 
     deploy_sim.add_parser(sub)
+    latency.add_parser(sub)
 
     args = parser.parse_args()
     args.fn(args)

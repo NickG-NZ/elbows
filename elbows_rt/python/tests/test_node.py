@@ -84,3 +84,27 @@ def test_camera_topics_reject_remote_nodes():
     node = Node(f"pytestremote{os.getpid()}", "viewer", remote="tcp/127.0.0.1:7447")
     with pytest.raises(ValueError, match="local-only"):
         node.subscriber("camera/wrist")
+
+
+def test_diagnostic_arguments_checked_before_connecting():
+    node = Node(f"pytest_log_{os.getpid()}", "policy")
+    with pytest.raises(ValueError, match="severity"):
+        node.log("invalid", "hello")
+    with pytest.raises(ValueError, match="JSON object"):
+        node.log("info", "hello", fields=[1, 2])
+
+
+def test_subscriber_capacity_is_an_option():
+    node = Node(f"pytestbuffer{os.getpid()}", "tool")
+    publisher = node.publisher("plan")
+    latest = node.subscriber("plan")
+    buffered = node.subscriber("plan", max_buffer=3)
+    for seq in range(1, 6):
+        publisher.publish(Plan(seq, 0, 0, 1, np.zeros((1, 6))))
+    assert latest.latest().seq == 5
+    assert buffered.wait(0).seq == 3  # Older entries overflowed this subscriber's private queue.
+    assert buffered.latest().seq == 5  # Explicit latest still skips the remaining backlog.
+    assert buffered.latest() is None
+    for invalid in (0, 65):
+        with pytest.raises(RuntimeError, match="subscriber capacity"):
+            node.subscriber("plan", max_buffer=invalid)

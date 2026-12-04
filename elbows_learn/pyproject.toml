@@ -10,14 +10,14 @@ dependencies = ["elbows-sim", "torch>=2.4", "matplotlib>=3.8"]
 [project.optional-dependencies]
 g05 = ["msgpack>=1.1", "websockets>=15,<17"]  # lightweight policy server client
 modal = ["modal>=1.0"]  # cloud GPU runs (e.g. vla/pi05_libero.py)
-robot = ["elbows-rt"]  # `elbows-deploy`: run policies on a robot through robotd (builds Rust)
+robot = ["elbows-rt", "mcap>=1.2"]  # policy nodes through robotd (builds Rust); `latency` reads recordings
 # SO-101 drivers, calibration, teleop, datasets and policies. LeRobot needs Python >= 3.12.
 lerobot = ["lerobot[feetech]==0.7.0; python_version >= '3.12'"]
 
 [project.scripts]
 elbows-learn = "elbows_learn.cli:main"
-elbows-g05 = "elbows_learn.deploy.g05:main"
-elbows-deploy = "elbows_learn.deploy.robotd:main"
+elbows-g05 = "elbows_learn.deploy.g05.robotd:main"
+elbows-deploy = "elbows_learn.deploy.so101_pose.robotd:main"
 
 [build-system]
 requires = ["hatchling"]

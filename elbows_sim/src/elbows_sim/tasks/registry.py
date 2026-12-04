@@ -1,4 +1,4 @@
-"""Tasks by name, as `make` takes them. Register a new task here."""
+"""Tasks by name, as recipes and the command line give them. Register a new task here."""
 
 from ..core.task import Task
 from .reach import Reach

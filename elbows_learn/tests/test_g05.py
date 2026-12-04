@@ -7,8 +7,8 @@ import pytest
 
 try:
     import msgpack
-    from elbows_learn.deploy.g05 import JOINTS, JointMapping, limit_action_chunk, remaining_actions, require_fresh
-    from elbows_learn.deploy.g05_protocol import PolicyClient, pack, unpack
+    from elbows_learn.deploy.g05.protocol import PolicyClient, pack, unpack
+    from elbows_learn.deploy.g05.robotd import JOINTS, JointMapping, constrain_actions, remaining_actions, require_fresh
     from websockets.sync.server import serve
 except ImportError:
     pytest.skip("requires the g05 extra", allow_module_level=True)
@@ -29,7 +29,7 @@ def test_upstream_numpy_wire_format():
 
 @pytest.mark.parametrize("compressed", [False, True])
 def test_cached_server_steps_become_chunk(compressed):
-    from elbows_learn.deploy.g05_transport import ENCODING, decompress_request
+    from elbows_learn.deploy.g05.transport import ENCODING, decompress_request
 
     requests = []
 
@@ -81,14 +81,14 @@ def test_plans_preserve_other_joints_and_bound_motion():
     command = np.zeros(7)
     command[-1] = 0.7
     actions = mapping.to_robot(np.ones((4, 6)), command)
-    waypoints = limit_action_chunk(actions, command, np.full(7, -2), np.full(7, 2), 0.05)
+    waypoints = constrain_actions(actions, command, np.full(7, -2), np.full(7, 2), 0.05)
     np.testing.assert_allclose(waypoints[:, -1], 0.7)
     assert np.max(np.abs(np.diff(waypoints, axis=0))) <= 0.050001
     np.testing.assert_allclose(waypoints[0], command)
     with pytest.raises(ValueError, match="outside"):
-        limit_action_chunk(actions * 3, command, np.full(7, -2), np.full(7, 2), 0.05)
+        constrain_actions(actions * 3, command, np.full(7, -2), np.full(7, 2), 0.05)
     with pytest.raises(ValueError, match="invalid"):
-        limit_action_chunk(actions * np.nan, command, np.full(7, -2), np.full(7, 2), 0.05)
+        constrain_actions(actions * np.nan, command, np.full(7, -2), np.full(7, 2), 0.05)
 
 
 @pytest.mark.parametrize("stamps,now", [([0, 90], 100), ([101, 90], 100), ([30, 90], 100), ([80, 99], 100)])
@@ -108,15 +108,17 @@ def test_actions_elapsed_during_inference_are_skipped():
 
 
 @pytest.mark.parametrize("execute", [False, True])
+@pytest.mark.parametrize("stop_start", [False, True])
 @pytest.mark.parametrize("stale", [False, True])
 @pytest.mark.parametrize("frozen_cameras", [False, True])
-def test_runner_reads_topics_and_publishes_only_when_requested(tmp_path, monkeypatch, execute, stale, frozen_cameras):
-    import json
+def test_runner_reads_topics_and_publishes_only_when_requested(
+    tmp_path, monkeypatch, execute, stale, frozen_cameras, stop_start
+):
     import time
     from types import SimpleNamespace
 
-    from elbows_learn.deploy import g05
-    from elbows_learn.deploy.g05 import JOINTS, clock_ns, run
+    from elbows_learn.deploy.g05 import robotd as g05
+    from elbows_learn.deploy.g05.robotd import JOINTS, clock_ns, run
 
     config = tmp_path / "setup.toml"
     config.write_text("""[robotd]
@@ -131,16 +133,27 @@ exterior = "scene"
 wrist_right = "wrist"
 [policies.g05.mapping]
 verified = true
-scale = [1, 1, 1, 1, 1, 1]
+scale = [2, 2, 2, 2, 2, 2]
 offset = [0, 0, 0, 0, 0, 0]
 """)
+    if stop_start:
+        config.write_text(
+            config.read_text().replace("frequency = 100", 'frequency = 100\nexecution_mode = "stop_start"')
+        )
     if stale:
         config.write_text(config.read_text().replace("[robotd.plan]", "[robotd.plan]\nmax_obs_age_ms = 8"))
-    plans, calls, requests = [], [], []
+    plans, calls, requests, diagnostics, predictions = [], [], [], [], []
+    from threading import get_ident
+
+    main_thread = get_ident()
 
     class Node:
         def __init__(self, *args):
             pass
+
+        def log(self, severity, message, *, target, fields):
+            assert get_ident() == main_thread, "node diagnostics must stay off the inference worker"
+            diagnostics.append({"severity": severity, "message": message, "target": target, **fields})
 
         def call(self, service):
             calls.append(service)
@@ -171,6 +184,8 @@ offset = [0, 0, 0, 0, 0, 0]
             )
 
         def publisher(self, topic):
+            if topic == "policy_prediction":
+                return SimpleNamespace(publish=predictions.append)
             calls.append("publisher")
             assert topic == "plan"
             return SimpleNamespace(publish=plans.append)
@@ -178,8 +193,8 @@ offset = [0, 0, 0, 0, 0, 0]
     class Client:
         steps = 8
 
-        def __init__(self, url):
-            pass
+        def __init__(self, url, timeout):
+            assert timeout == 600
 
         def infer(self, request):
             requests.append(request)
@@ -192,31 +207,58 @@ offset = [0, 0, 0, 0, 0, 0]
     monkeypatch.setattr(g05, "Node", Node)
     monkeypatch.setattr(g05, "PolicyClient", Client)
     monkeypatch.setattr("builtins.input", lambda prompt: "")
-    log = tmp_path / "run.jsonl"
     args = SimpleNamespace(
         setup=tmp_path,
         execute=execute,
         duration=0.08,
         robot="test",
         server="ws://test",
+        server_timeout=600,
         task="pick up cube",
-        log=log,
     )
     if frozen_cameras and stale:
         with pytest.raises(ValueError, match="stale"):  # a frozen camera soon exceeds the 8 ms age limit
             run(args)
+        assert any(event["event"] == "observations_invalid" for event in diagnostics)
+        assert diagnostics[-1]["event"] == "policy_stopped"
+        assert diagnostics[-1]["reason"] == "error"
         return
     run(args)
     assert requests
-    if frozen_cameras:
+    if frozen_cameras or (stop_start and not stale):
         assert len(requests) == 1  # a camera frame is never sent twice
     else:
         assert len(requests) > 1  # replans back to back
     assert requests[0]["images"]["exterior"].shape == (3, 4, 5)
     assert requests[0]["state"]["right_arm"].shape == (6,)
-    records = [json.loads(line) for line in log.read_text().splitlines()]
-    assert any(row["kind"] == "state" for row in records)
-    assert any(row["kind"] == "prediction" for row in records)
+    assert predictions
+    np.testing.assert_allclose(predictions[0]["actions"], np.full((8, 6), 0.1))
+    np.testing.assert_allclose(predictions[0]["context"]["robot_targets"], np.full((8, 6), 0.05))
+    configured = next(event for event in diagnostics if event["event"] == "policy_configured")
+    assert configured["model_joints"] == JOINTS
+    assert predictions[0]["run_id"] == configured["prediction_run_id"]
+    assert predictions[0]["context"]["q_meas"] == [0] * 6
+    assert not list(tmp_path.glob("*.jsonl"))
+    assert diagnostics[0]["event"] == "policy_starting"
+    assert diagnostics[-1]["event"] == "policy_stopped"
+    assert diagnostics[-1]["reason"] == "completed"
+    completed = [event for event in diagnostics if event["event"] == "inference_completed"]
+    assert completed and completed[0]["inference_ms"] > 0
+    assert completed[0]["camera_stamps"].keys() == {"exterior", "wrist_right"}
+    assert completed[0]["prediction_seq"] == predictions[0]["prediction_seq"]
+    if stale:
+        assert all(p["context"]["outcome"] == "stale" for p in predictions)
+        assert all("plan" not in p["context"] for p in predictions)
+        assert any(
+            event["event"] == "prediction_dropped" and event["reason"] == "stale" and event["severity"] == "warn"
+            for event in diagnostics
+        )
+    else:
+        plan_events = [event for event in diagnostics if event["event"] in ("plan_published", "plan_dry_run")]
+        assert plan_events
+        assert predictions[0]["context"]["outcome"] == ("published" if execute else "dry_run")
+        assert plan_events[0]["event"] == ("plan_published" if execute else "plan_dry_run")
+        assert plan_events[0]["plan_seq"] == predictions[0]["context"]["plan"]["seq"]
     assert ("publisher" in calls) is execute
     assert ("hold" in calls) is execute
     assert "enable" not in calls
@@ -225,13 +267,13 @@ offset = [0, 0, 0, 0, 0, 0]
         assert plans[0].obs_stamp_ns < plans[0].t0_ns  # original inference stamp retained
         # 10 ms steps: actions elapsed during inference are skipped, current command is waypoint 0.
         elapsed_steps = round((plans[0].t0_ns - plans[0].obs_stamp_ns) / 10_000_000)
-        assert plans[0].waypoints.shape == (9 - elapsed_steps, 6)
+        assert plans[0].waypoints.shape == (9 if stop_start else 9 - elapsed_steps, 6)
     else:
         assert plans == []
 
 
 def test_setup_uses_robotd_limits_in_policy_joint_order(tmp_path):
-    from elbows_learn.deploy.g05 import JOINTS, load_setup
+    from elbows_learn.deploy.g05.robotd import JOINTS, load_setup
 
     path = tmp_path / "setup.toml"
     path.write_text("""[robotd]
@@ -261,7 +303,7 @@ frequency = 15
     [("wss://elbows-g05-serve.modal.run", True), ("wss://example.com", False), ("ws://localhost:8765", False)],
 )
 def test_modal_credentials_only_sent_to_secure_modal_endpoint(monkeypatch, url, authenticated):
-    from elbows_learn.deploy import g05_protocol
+    from elbows_learn.deploy.g05 import protocol as g05_protocol
 
     monkeypatch.setenv("MODAL_KEY", "test-key")
     monkeypatch.setenv("MODAL_SECRET", "test-secret")
@@ -287,7 +329,7 @@ def test_modal_credentials_only_sent_to_secure_modal_endpoint(monkeypatch, url, 
 
 
 def test_modal_compression_preserves_full_camera_observation():
-    from elbows_learn.deploy.g05_transport import MAX_MESSAGE_BYTES, compress_request, decompress_request
+    from elbows_learn.deploy.g05.transport import MAX_MESSAGE_BYTES, compress_request, decompress_request
 
     rng = np.random.default_rng(42)
     observation = {
@@ -308,7 +350,7 @@ def test_modal_compression_preserves_full_camera_observation():
 def test_compressed_observation_rejects_truncation_and_expansion():
     import zlib
 
-    from elbows_learn.deploy.g05_transport import MAX_OBSERVATION_BYTES, PREFIX, compress_request, decompress_request
+    from elbows_learn.deploy.g05.transport import MAX_OBSERVATION_BYTES, PREFIX, compress_request, decompress_request
 
     with pytest.raises(ValueError, match="Invalid"):
         decompress_request(compress_request(b"observation")[:-1])
@@ -329,5 +371,22 @@ def test_mapping_reorders_both_directions_and_preserves_unmapped_commands():
     np.testing.assert_allclose(result[1, 1:], state[1:] + 1, atol=1e-6)
     np.testing.assert_allclose(result[:, 0], 0.9)
     for names in [JOINTS[:-1], [*JOINTS, JOINTS[0]]]:
-        with pytest.raises(ValueError, match="unique"):
+        with pytest.raises(ValueError, match="unique|has no joints"):
             JointMapping(np.ones(6), np.zeros(6), names)
+
+
+def test_stop_start_rejects_motion_or_loss_of_hold():
+    from types import SimpleNamespace
+
+    from elbows_learn.deploy.g05.robotd import require_stationary
+
+    observed = SimpleNamespace(q_meas=np.zeros(6), mode="hold")
+    current = SimpleNamespace(q_meas=np.full(6, np.deg2rad(1)), mode="hold")
+    require_stationary(observed, current, require_hold=True)
+    current.q_meas[0] = np.deg2rad(3)
+    with pytest.raises(ValueError, match="moved"):
+        require_stationary(observed, current, require_hold=True)
+    current.q_meas[:] = 0
+    current.mode = "running"
+    with pytest.raises(ValueError, match="left Hold"):
+        require_stationary(observed, current, require_hold=True)

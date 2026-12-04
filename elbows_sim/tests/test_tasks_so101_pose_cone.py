@@ -1,13 +1,15 @@
 """so101_pose draws its targets with the gripper in the goal cone: forward and up, clear of the table."""
 
 import torch
+from elbows_sim.tasks import So101Pose
 from elbows_sim.tasks.so101_pose import GRIPPER_FRAME
 
-from elbows_sim import make_task_env
+from elbows_sim import TaskEnv, make_sim
 
 
 def test_targets_are_in_the_goal_cone():
-    env = make_task_env("so101_pose", num_envs=16)
+    task = So101Pose()
+    env = TaskEnv(task, make_sim("mujoco", task.scene, num_envs=16))
     env.reset()
     task = env.task
     env_ids = torch.arange(16)
@@ -21,7 +23,8 @@ def test_targets_are_in_the_goal_cone():
 
 
 def test_kinematic_goal_checks_match_mujoco_without_mutating_state():
-    env = make_task_env("so101_pose", num_envs=64)
+    task = So101Pose()
+    env = TaskEnv(task, make_sim("mujoco", task.scene, num_envs=64))
     task = env.task
     poses = task.sample_pose(64, torch.Generator().manual_seed(123))
     env.sim.set_joint_state(torch.arange(64), poses, torch.zeros_like(poses))

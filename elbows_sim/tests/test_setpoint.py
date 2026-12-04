@@ -5,8 +5,9 @@ import pytest
 import torch
 from elbows_sim.core.actuators import PositionServo
 from elbows_sim.core.setpoint import SetpointProfile
+from elbows_sim.tasks import So101Pose
 
-from elbows_sim import make_task_env
+from elbows_sim import TaskEnv, make_sim
 
 DT = 0.005
 
@@ -56,7 +57,8 @@ def test_torque_limit_is_a_fraction():
 
 
 def test_so101_robotd_actuators_slew_the_joints():
-    env = make_task_env("so101_pose", num_envs=1, actuators="actuators_robotd.toml")
+    task = So101Pose(actuators="actuators_robotd.toml")
+    env = TaskEnv(task, make_sim("mujoco", task.scene, num_envs=1))
     env.reset(seed=0)
     start = torch.zeros(1, env.spec.action_dim)  # arm forward and level, clear of the table
     env.sim.set_joint_state(torch.tensor([0]), start, torch.zeros_like(start))

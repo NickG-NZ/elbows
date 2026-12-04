@@ -13,6 +13,7 @@ rt-ipc.workspace = true
 rt-net.workspace = true
 bytemuck.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [lints]

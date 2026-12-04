@@ -6,9 +6,11 @@ use std::fmt::Debug;
 use bytemuck::Pod;
 use iceoryx2_bb_elementary_traits::zero_copy_send::ZeroCopySend;
 
+pub mod diagnostics;
 pub mod msgs;
 pub mod rt;
 pub mod services;
+pub mod spsc;
 pub mod stats;
 pub mod time;
 pub mod topics;
@@ -25,3 +27,5 @@ pub fn type_name<T: Message>() -> &'static str {
     // SAFETY: only reads the type's declared name.
     unsafe { <T as ZeroCopySend>::type_name() }
 }
+
+pub mod policy_prediction;

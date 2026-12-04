@@ -10,9 +10,11 @@ uv run --group dev pytest -q elbows_sim/tests
 ```
 
 ```python
-import elbows_sim
+from elbows_sim import TaskEnv, make_sim
+from elbows_sim.tasks import Reach
 
-env = elbows_sim.make_task_env("reach", backend="mujoco", num_envs=64)
+task = Reach()
+env = TaskEnv(task, make_sim("mujoco", task.scene, num_envs=64))
 obs = env.reset(seed=0)
 res = env.step(policy.act(obs))  # res.obs, res.reward, res.terminated, res.truncated, res.info
 ```
@@ -57,8 +59,8 @@ A task can load its robot from a URDF instead of a hand-written MJCF (`SceneSpec
 modified design is just another URDF:
 
 ```python
-env = elbows_sim.make_task_env("so101_pose", urdf="path/to/modified.urdf")
-env.task.scene.actuated_joints  # read from the URDF in kinematic-tree order
+task = So101Pose(urdf="path/to/modified.urdf")
+task.scene.actuated_joints  # read from the URDF in kinematic-tree order
 ```
 
 - **Joints and limits come from the URDF.** Actuated joints are ordered by walking the tree from the

@@ -51,7 +51,7 @@ in `OpenGalaxea/GalaxeaVLA` revision
 `89f2322b4ad016e192437adc1a2c253b05bab246`, specifically
 `scripts/serve_policy.py` and `src/g05/utils/websocket/msgpack.py`.
 
-The Modal service definition is `elbows_learn/src/elbows_learn/deploy/g05_server.py`.
+The Modal service definition is `elbows_learn/src/elbows_learn/deploy/g05/server.py`.
 It builds the pinned upstream environment, isolates its required Python 3.10 from
 Modal's Python 3.11, and caches the SO-101 weights and shared processor/tokenizer
 in the `elbows-g05-checkpoints` volume. Both source and checkpoint revisions are
@@ -59,7 +59,7 @@ pinned in that file. The GPU entrypoint is upstream `scripts/serve_policy.py`,
 using `--action_steps 32 eval_embodiment=so100`, bf16, torch compilation and SDPA,
 matching the upstream SO-101 launcher.
 
-`g05_upstream.py` adds a negotiated lossless zlib request envelope around the
+`g05/upstream.py` adds a negotiated lossless zlib request envelope around the
 upstream MessagePack protocol. Modal limits WebSocket messages to 2 MiB; three
 raw 640×480 RGB slots exceed that. The wrapper restores the original bytes before
 upstream preprocessing, with an 8 MiB decoded limit. Two physical 640×480 cameras
@@ -71,9 +71,9 @@ Accept access to `OpenGalaxea/G05` on Hugging Face and store a read token as
 `HF_TOKEN` in Doppler project `elbows`, config `dev`. Then:
 
 ```sh
-doppler run -- uv run modal run elbows_learn/src/elbows_learn/deploy/g05_server.py --check-only
-doppler run -- uv run modal run elbows_learn/src/elbows_learn/deploy/g05_server.py --download-only
-doppler run -- uv run modal deploy elbows_learn/src/elbows_learn/deploy/g05_server.py
+doppler run -- uv run modal run elbows_learn/src/elbows_learn/deploy/g05/server.py --check-only
+doppler run -- uv run modal run elbows_learn/src/elbows_learn/deploy/g05/server.py --download-only
+doppler run -- uv run modal deploy elbows_learn/src/elbows_learn/deploy/g05/server.py
 ```
 
 The service uses one A100-80GB container, scales to zero after five idle minutes,
@@ -87,7 +87,7 @@ Check model loading and full action chunks with synthetic observations before
 connecting the robot adapter:
 
 ```sh
-doppler run -- uv run python -m elbows_learn.deploy.g05_smoke --server wss://YOUR_ENDPOINT.modal.run --require-chunks
+doppler run -- uv run python -m elbows_learn.deploy.g05.smoke --server wss://YOUR_ENDPOINT.modal.run --require-chunks
 ```
 
 This check reports chunk shape, finite values and timing; it does not validate
@@ -111,7 +111,7 @@ The mapping is affine, per joint: `model = robot_radians * scale + offset`.
 `JointMapping.to_model` selects measured positions in the policy's expected joint
 order before conversion. `to_robot` converts the predicted chunk and returns it
 in robotd's joint order, copying current commanded positions for joints outside
-this policy. `limit_action_chunk` then validates robot-order bounds and limits
+this policy. `constrain_actions` then validates robot-order bounds and limits
 per-step changes, prepending the current command. It performs no joint mapping.
 The example contains upstream LeRobot conversion values, **not a calibrated
 mapping for this rig**. Robot joint zeros are URDF-aligned; the model uses its own
@@ -124,6 +124,10 @@ uv run --no-sync elbows-g05 \
   --server wss://YOUR_POLICY_SERVER \
   --task 'Pick up the cube and place it in the bowl' --duration 30
 ```
+
+`--server-timeout` defaults to 600 seconds for connection and response waits,
+allowing Modal cold startup and first-inference compilation. This does not relax
+observation freshness or robotd plan-age limits.
 
 Default mode records observations/predictions and constructs plans without
 creating a publisher or issuing commands. `--execute` creates the publisher after
@@ -149,8 +153,29 @@ replaces the old one when robotd accepts it. Robotd does not blend chunks yet, s
 a disagreement between consecutive chunks appears as a step, limited by the
 per-step speed bound.
 
-JSONL logs under `runs/g05/` contain configuration, sampled commanded/measured
-state, predictions, camera timestamps and constructed/published plans. State is
-polled while inference runs, but this latest-value subscriber is not a lossless
-cycle recorder. Images are not saved. `--log` selects a new file; existing logs
-are never overwritten.
+The policy sends structured diagnostics through its `g05-policy` node and mirrors
+messages to stderr using Python logging. Events cover startup/shutdown, inference
+timing, stale or elapsed predictions, plan publication, failures and the exit Hold
+request. Run `robotlog --setup hardware/setups/so101` with diagnostics enabled to
+capture these alongside runtime telemetry in MCAP. Diagnostics stay on the node's
+creating thread; the inference worker owns only the policy connection.
+
+G0.5 publishes a `PolicyPrediction` on `policy_prediction` for
+each completed, decoded inference, including stale/discarded predictions and dry
+runs. Each fixed-capacity record contains the original model-coordinate actions,
+timestep, input joint state and camera timestamps, robot-coordinate targets,
+and the processing outcome. Valid-count fields delimit the populated array entries.
+Joint names, camera slot order, mapping and task context are in the `policy_configured`
+diagnostic, linked by the prediction run ID. When a plan is constructed,
+the record includes its full waypoints and sequence, even in dry-run mode.
+The prediction `seq` matches diagnostic `prediction_seq` within the policy run;
+the constructed plan sequence links to the published `plan` stream.
+
+The setup's `[robotlog].topics` must include `policy_prediction`; it is enabled in
+the default configuration and the example setup. Start the recorder before the
+policy. G0.5 no longer writes JSONL or accepts `--log`: MCAP is the recording
+output. Continuous commanded/measured state comes from the recorder's `state`
+subscription. Camera images are not recorded yet. An inference abandoned during
+shutdown, or a malformed response rejected by the protocol decoder, has diagnostic
+events but no decoded prediction payload. Transport buffers are bounded, so
+recording statistics must be checked for losses.

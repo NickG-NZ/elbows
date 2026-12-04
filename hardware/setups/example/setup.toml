@@ -121,3 +121,24 @@ verified = false
 scale = [57.295779513, -57.295779513, 57.295779513, 57.295779513, 57.295779513, 57.295779513]
 offset = [0, 90, 90, 0, 0, 0]
 # Joint bounds/speed/observation-age limit come from robotd.plan and robotd.safety.
+
+# --- Recorder (robotlog --setup this-directory) -----------------------------------------------------
+[robotlog]
+robot = "example"
+output_dir = "recordings"       # relative to this setup directory; filenames generated per run
+endpoint = "tcp/127.0.0.1:7447" # local robotd control plane; telemetry uses shared memory
+topics = ["state", "plan", "status", "policy_prediction"]
+diagnostics = true
+cameras = []                    # camera recording not implemented yet; nonempty lists are rejected
+writer_queue_capacity = 4096
+diagnostic_queue_capacity = 1024
+poll_interval_ms = 1
+flush_interval_ms = 1000
+chunk_size_bytes = 1048576
+compression = "zstd"            # "zstd" or "none"
+
+[robotlog.buffers]              # per-subscriber depth, limited by the topic's reserved maximum
+state = 256
+plan = 64
+status = 64
+policy_prediction = 64

@@ -2,6 +2,13 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-04: preserve installed extras when rebuilding Python robot bindings
+
+`uv sync --extra robot` rebuilt the bindings but removed `msgpack`, which was installed for G0.5.
+Sync reconciles the environment against the selected extras. Restoring `--extra g05` brought it
+back. In a shared development environment, use `uv sync --extra robot --inexact` when rebuilding
+bindings, or explicitly retain all active extras; use `uv run --no-sync` for subsequent tests.
+
 ## 2026-12-03: account for Modal's message limit and per-action network round trips
 
 G0.5 loaded correctly but sending three raw 640×480 RGB slots closed the socket:
@@ -152,3 +159,25 @@ observation lag in the deploy loop matter as much as the actuator model; measure
   being applied exactly.
 - Record q_cmd and q_meas for every hardware run: "does the command oscillate, or only the measurement?"
   separates policy/loop problems from servo problems in one look.
+
+- For bounded runtime data such as policy predictions, use the existing fixed-layout topic
+  contract with capacity/count fields. Do not add domain-specific methods to Node or a new
+  variable-length transport before checking whether the existing compiled bounds fit.
+
+## 2026-12-04: rebuild runtime processes after topic-capacity changes
+
+Updated Python bindings could not open `state` from an older release robotd:
+`DoesNotSupportRequestedMinBufferSize`, even with `max_buffer=1`. The shared-memory
+service capacity is part of the topic contract. Rebuild robotd and robotview and
+stop old subscribers before restarting so the service can be recreated with the
+new capacity. After restarting matching release builds, six live motor readings
+were available with robotd disabled and plan sequence zero.
+
+## 2026-12-04: allow Modal cold starts in the hardware policy client
+
+The G0.5 smoke client allowed 600 seconds but the robot policy used PolicyClient's
+30-second default, timing out during the WebSocket handshake while Modal loaded
+the model. The policy now exposes `--server-timeout` (600 seconds by default) for
+connection and responses, including first-inference compilation. This is a
+transport timeout, not permission to execute stale predictions; observation-age
+and robotd plan limits remain unchanged.

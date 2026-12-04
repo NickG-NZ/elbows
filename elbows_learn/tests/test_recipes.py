@@ -4,7 +4,7 @@ import torch
 from elbows_learn.recipes import RECIPES
 from elbows_learn.rl import train
 
-from elbows_sim import TASKS, available_backends, make_task_env
+from elbows_sim import TASKS, TaskEnv, available_backends, make_sim
 
 
 def test_recipes_point_at_real_tasks_and_names_match():
@@ -21,7 +21,8 @@ def test_every_recipe_runs_one_iteration():
         num_envs = 4
         ppo = dataclasses.replace(r.ppo, total_steps=num_envs * r.ppo.rollout_steps)
         torch.manual_seed(0)
-        env = make_task_env(r.task, backend=r.backend, num_envs=num_envs, **r.task_kwargs)
+        task = TASKS[r.task](**r.task_kwargs)
+        env = TaskEnv(task, make_sim(r.backend, task.scene, num_envs=num_envs))
         rows = []
         policy = train(env, ppo, rows.append).policy
         assert len(rows) == 1

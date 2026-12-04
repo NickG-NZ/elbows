@@ -28,6 +28,8 @@ from ._rt import (
     Plan,
     PlanPublisher,
     PlanSubscriber,
+    PolicyPredictionPublisher,
+    PolicyPredictionSubscriber,
     StateSubscriber,
 )
 
@@ -42,5 +44,7 @@ __all__ = [
     "Plan",
     "PlanPublisher",
     "PlanSubscriber",
+    "PolicyPredictionPublisher",
+    "PolicyPredictionSubscriber",
     "StateSubscriber",
 ]

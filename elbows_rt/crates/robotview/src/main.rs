@@ -120,7 +120,7 @@ fn run() -> Result<(), String> {
         robot.devices,
         if robot.read_only { " (read-only)" } else { "" }
     );
-    let states = node.subscriber(&STATE).map_err(|e| e.to_string())?;
+    let states = node.subscriber(&STATE, None).map_err(|e| e.to_string())?;
     if !robot.cameras.is_empty() && args.link != Link::Local {
         eprintln!(
             "robotview: cameras {:?} are local only; not shown remotely",
@@ -131,7 +131,7 @@ fn run() -> Result<(), String> {
         robot
             .cameras
             .iter()
-            .map(|c| Ok((c.clone(), node.subscriber(&topics::camera(c))?)))
+            .map(|c| Ok((c.clone(), node.subscriber(&topics::camera(c), None)?)))
             .collect::<Result<_, rt_node::NodeError>>()
             .map_err(|e| e.to_string())?
     } else {
@@ -148,7 +148,7 @@ fn run() -> Result<(), String> {
     .map_err(|e| {
         format!("rerun: {e} (is the viewer installed? uv tool install rerun-sdk==0.43.2)")
     })?;
-    draw_model(&rec, &model)?;
+    log_robot_geometry(&rec, &model)?;
 
     let period = Duration::from_secs_f64(1.0 / args.hz);
     let mut mode = None;
@@ -156,7 +156,7 @@ fn run() -> Result<(), String> {
     loop {
         std::thread::sleep(period);
         for (name, frames) in &cameras {
-            show_frame(&rec, name, frames)?;
+            log_camera_frame(&rec, name, frames)?;
         }
         let Some(s) = states.latest().map_err(|e| e.to_string())? else {
             continue;
@@ -175,12 +175,12 @@ fn run() -> Result<(), String> {
             let name = Mode::from_u32(s.mode).map_or("unknown", Mode::name);
             log(&rec, "events", &TextLog::new(format!("mode: {name}")))?;
         }
-        update(&rec, &model, &robot.joints[..n.min(robot.joints.len())], &s)?;
+        log_joint_states(&rec, &model, &robot.joints[..n.min(robot.joints.len())], &s)?;
     }
 }
 
 /// The newest frame from a camera, if there's a new one. Read in place, then copied once for Rerun.
-fn show_frame(
+fn log_camera_frame(
     rec: &RecordingStream,
     name: &str,
     frames: &Subscriber<rt_core::msgs::Image>,
@@ -205,7 +205,7 @@ fn show_frame(
 }
 
 /// The meshes, once: each under its link's entity, offset by its visual origin.
-fn draw_model(rec: &RecordingStream, model: &Model) -> Result<(), String> {
+fn log_robot_geometry(rec: &RecordingStream, model: &Model) -> Result<(), String> {
     rec.log_static("/", &rerun::ViewCoordinates::RIGHT_HAND_Z_UP())
         .map_err(|e| e.to_string())?;
     let mut count: HashMap<&str, usize> = HashMap::new();
@@ -232,7 +232,7 @@ fn draw_model(rec: &RecordingStream, model: &Model) -> Result<(), String> {
 }
 
 /// Pose the model at the measured joints and plot every joint.
-fn update(
+fn log_joint_states(
     rec: &RecordingStream,
     model: &Model,
     joints: &[String],

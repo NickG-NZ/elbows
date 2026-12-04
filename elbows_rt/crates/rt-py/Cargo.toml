@@ -16,6 +16,7 @@ rt-core.workspace = true
 rt-node.workspace = true
 bytemuck.workspace = true
 serde_json.workspace = true
+serde.workspace = true
 pyo3 = "0.30.1"
 numpy = "0.30.0"
 
