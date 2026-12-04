@@ -7,7 +7,7 @@ import pytest
 
 try:
     import msgpack
-    from elbows_learn.deploy.g05 import JointMapping, make_waypoints, remaining_actions, require_fresh
+    from elbows_learn.deploy.g05 import JointMapping, limit_action_chunk, remaining_actions, require_fresh
     from elbows_learn.deploy.g05_protocol import PolicyClient, pack, unpack
     from websockets.sync.server import serve
 except ImportError:
@@ -81,14 +81,14 @@ def test_plans_preserve_other_joints_and_bound_motion():
     command = np.zeros(7)
     command[-1] = 0.7
     actions = np.ones((4, 6))
-    waypoints = make_waypoints(actions, command, indices, np.full(6, -2), np.full(6, 2), 0.05)
+    waypoints = limit_action_chunk(actions, command, indices, np.full(6, -2), np.full(6, 2), 0.05)
     np.testing.assert_allclose(waypoints[:, -1], 0.7)
     assert np.max(np.abs(np.diff(waypoints, axis=0))) <= 0.050001
     np.testing.assert_allclose(waypoints[0], command)
     with pytest.raises(ValueError, match="outside"):
-        make_waypoints(actions * 3, command, indices, np.full(6, -2), np.full(6, 2), 0.05)
+        limit_action_chunk(actions * 3, command, indices, np.full(6, -2), np.full(6, 2), 0.05)
     with pytest.raises(ValueError, match="invalid"):
-        make_waypoints(actions * np.nan, command, indices, np.full(6, -2), np.full(6, 2), 0.05)
+        limit_action_chunk(actions * np.nan, command, indices, np.full(6, -2), np.full(6, 2), 0.05)
 
 
 @pytest.mark.parametrize("stamps,now", [([0, 90], 100), ([101, 90], 100), ([30, 90], 100), ([80, 99], 100)])

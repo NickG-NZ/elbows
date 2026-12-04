@@ -75,7 +75,7 @@ def remaining_actions(actions: np.ndarray, obs_stamp_ns: int, t0_ns: int, dt_ns:
     return actions[elapsed_steps:]
 
 
-def make_waypoints(
+def limit_action_chunk(
     actions: np.ndarray,
     commanded: np.ndarray,
     indices: np.ndarray,
@@ -83,7 +83,12 @@ def make_waypoints(
     upper: np.ndarray,
     max_step: float,
 ) -> np.ndarray:
-    """Bound each step from q_cmd; keep all other joints at their commanded position."""
+    """Limit per-step joint deltas, starting from the current command.
+
+    Return full-robot targets with the current command prepended. Joints outside
+    `indices` hold their commanded positions. Reject predictions outside joint
+    limits rather than clipping them, so coordinate-mapping errors stay visible.
+    """
     if actions.ndim != 2 or actions.shape[1] != 6 or not len(actions) or not np.isfinite(actions).all():
         raise ValueError("invalid action chunk")
     if np.any(actions < lower) or np.any(actions > upper):
@@ -296,7 +301,7 @@ def run(args: argparse.Namespace) -> None:
                 if not len(actions):
                     print(f"dropped prediction: whole chunk elapsed during inference ({age:.3f}s)")
                     continue
-                waypoints = make_waypoints(actions, current.q_cmd, indices, lower, upper, max_speed / frequency)
+                waypoints = limit_action_chunk(actions, current.q_cmd, indices, lower, upper, max_speed / frequency)
                 seq += 1
                 # Start from the latest command, but never relabel the inference observation as fresh.
                 plan = Plan(seq, t0_ns=current.stamp_ns, obs_stamp_ns=obs_stamp, dt_ns=dt_ns, waypoints=waypoints)
