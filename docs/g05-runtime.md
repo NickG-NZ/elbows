@@ -108,6 +108,11 @@ smoke check reject that older protocol. Smoke checks default to the working
 ## Joint mapping and execution
 
 The mapping is affine, per joint: `model = robot_radians * scale + offset`.
+`JointMapping.to_model` selects measured positions in the policy's expected joint
+order before conversion. `to_robot` converts the predicted chunk and returns it
+in robotd's joint order, copying current commanded positions for joints outside
+this policy. `limit_action_chunk` then validates robot-order bounds and limits
+per-step changes, prepending the current command. It performs no joint mapping.
 The example contains upstream LeRobot conversion values, **not a calibrated
 mapping for this rig**. Robot joint zeros are URDF-aligned; the model uses its own
 training coordinates. Verify each sign and offset against paired physical poses,

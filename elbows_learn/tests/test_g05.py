@@ -7,7 +7,7 @@ import pytest
 
 try:
     import msgpack
-    from elbows_learn.deploy.g05 import JointMapping, limit_action_chunk, remaining_actions, require_fresh
+    from elbows_learn.deploy.g05 import JOINTS, JointMapping, limit_action_chunk, remaining_actions, require_fresh
     from elbows_learn.deploy.g05_protocol import PolicyClient, pack, unpack
     from websockets.sync.server import serve
 except ImportError:
@@ -67,28 +67,28 @@ def test_cached_server_steps_become_chunk(compressed):
 
 
 def test_mapping_includes_independent_gripper_scale():
-    mapping = JointMapping([57, -57, 57, 57, 57, 100], [0, 90, 90, 0, 0, -10])
+    mapping = JointMapping([57, -57, 57, 57, 57, 100], [0, 90, 90, 0, 0, -10], JOINTS)
     robot = np.array([0, -0.5, 0.5, 0, 0, 0.2])
     model = mapping.to_model(robot)
     assert model[-1] == 10
-    np.testing.assert_allclose(mapping.to_robot(model), robot, atol=1e-6)
+    np.testing.assert_allclose(mapping.to_robot(model[None], robot)[0], robot, atol=1e-6)
     with pytest.raises(ValueError):
-        JointMapping([0] * 6, [0] * 6)
+        JointMapping([0] * 6, [0] * 6, JOINTS)
 
 
 def test_plans_preserve_other_joints_and_bound_motion():
-    indices = np.array([5, 4, 3, 2, 1, 0])
+    mapping = JointMapping(np.ones(6), np.zeros(6), [*reversed(JOINTS), "extra"])
     command = np.zeros(7)
     command[-1] = 0.7
-    actions = np.ones((4, 6))
-    waypoints = limit_action_chunk(actions, command, indices, np.full(6, -2), np.full(6, 2), 0.05)
+    actions = mapping.to_robot(np.ones((4, 6)), command)
+    waypoints = limit_action_chunk(actions, command, np.full(7, -2), np.full(7, 2), 0.05)
     np.testing.assert_allclose(waypoints[:, -1], 0.7)
     assert np.max(np.abs(np.diff(waypoints, axis=0))) <= 0.050001
     np.testing.assert_allclose(waypoints[0], command)
     with pytest.raises(ValueError, match="outside"):
-        limit_action_chunk(actions * 3, command, indices, np.full(6, -2), np.full(6, 2), 0.05)
+        limit_action_chunk(actions * 3, command, np.full(7, -2), np.full(7, 2), 0.05)
     with pytest.raises(ValueError, match="invalid"):
-        limit_action_chunk(actions * np.nan, command, indices, np.full(6, -2), np.full(6, 2), 0.05)
+        limit_action_chunk(actions * np.nan, command, np.full(7, -2), np.full(7, 2), 0.05)
 
 
 @pytest.mark.parametrize("stamps,now", [([0, 90], 100), ([101, 90], 100), ([30, 90], 100), ([80, 99], 100)])
@@ -314,3 +314,20 @@ def test_compressed_observation_rejects_truncation_and_expansion():
         decompress_request(compress_request(b"observation")[:-1])
     with pytest.raises(ValueError, match="8 MiB"):
         decompress_request(PREFIX + zlib.compress(bytes(MAX_OBSERVATION_BYTES + 1)))
+
+
+def test_mapping_reorders_both_directions_and_preserves_unmapped_commands():
+    names = ["extra", *reversed(JOINTS)]
+    mapping = JointMapping([2, -3, 4, -5, 6, 100], [1, 2, 3, 4, 5, -10], names)
+    state = np.array([0.7, 0.2, 0.1, 0.3, 0.4, 0.5, 0.6])
+    expected = state[[6, 5, 4, 3, 2, 1]] * mapping.scale + mapping.offset
+    np.testing.assert_allclose(mapping.to_model(state), expected)
+    command = state.copy()
+    command[0] = 0.9
+    result = mapping.to_robot(np.stack([expected, expected + mapping.scale]), command)
+    np.testing.assert_allclose(result[0, 1:], state[1:], atol=1e-6)
+    np.testing.assert_allclose(result[1, 1:], state[1:] + 1, atol=1e-6)
+    np.testing.assert_allclose(result[:, 0], 0.9)
+    for names in [JOINTS[:-1], [*JOINTS, JOINTS[0]]]:
+        with pytest.raises(ValueError, match="unique"):
+            JointMapping(np.ones(6), np.zeros(6), names)
