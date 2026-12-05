@@ -2,9 +2,9 @@
 (`uv sync --extra robot`) and robotd enabled (`robotctl --robot so101 enable`, or `--enable`).
 
     uv sync --extra robot                                              # build first, then run without syncing
-    uv run --no-sync elbows-deploy runs/so101_pose_ppo-mujoco-s0 --goal 0 -45 20 40 0 10 --dry-run
-    uv run --no-sync elbows-deploy runs/so101_pose_ppo-mujoco-s0 --goal 0 -45 20 40 0 10 --duration 10
-    uv run --no-sync elbows-deploy runs/so101_pose_ppo-mujoco-s0 --random --remote tcp/10.0.0.5:7447
+    uv run --no-sync elbows-so101-pose runs/so101_pose_ppo-mujoco-s0 --goal 0 -45 20 40 0 10 --dry-run
+    uv run --no-sync elbows-so101-pose runs/so101_pose_ppo-mujoco-s0 --goal 0 -45 20 40 0 10 --duration 10
+    uv run --no-sync elbows-so101-pose runs/so101_pose_ppo-mujoco-s0 --random --remote tcp/10.0.0.5:7447
 
 Before it enables robotd or sends a plan, it shows robotd's mode, the robot's pose and the goal, and waits for
 Enter (`--yes` skips this), so nothing moves unexpectedly, e.g. after a long build.
@@ -329,7 +329,7 @@ def _run(controller: So101PoseController, options: RunOptions, node: Node, logge
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="elbows-deploy", description="run an SO-101 pose MLP through robotd")
+    parser = argparse.ArgumentParser(prog="elbows-so101-pose", description="run an SO-101 pose MLP through robotd")
     parser.add_argument("run", help="a training run directory (or its policy.pt)")
     parser.add_argument("--robot", default="so101")
     parser.add_argument("--remote", default=None, help="robotd's Zenoh endpoint, from another machine")

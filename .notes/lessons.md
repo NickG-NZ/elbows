@@ -98,7 +98,7 @@ reader finishes.
 `uv sync` (and `uv run` without `--no-sync`) makes the environment match exactly what is asked for, so it
 uninstalls the `robot` extra's bindings, and a later `uv run --extra robot` rebuilds them. Twice the bindings
 vanished between runs, and once a policy launch sat building Rust before starting the robot unexpectedly. On a
-robot: `uv sync --extra robot` once after code changes, then `uv run --no-sync ...`; elbows-deploy also asks for
+robot: `uv sync --extra robot` once after code changes, then `uv run --no-sync ...`; elbows-so101-pose (and elbows-g05 --execute) also ask for
 Enter before moving.
 
 ## 2026-12-01: verify a system-ID model against the failure before training on it
@@ -146,7 +146,7 @@ elbows-deploy's own timer added 0-10 ms of state age (now event-driven: ~1 ms); 
 cycle (~9 ms at 100 Hz); the STS3215 speed register lags 20 ms vs 10 ms for a 40 Hz-filtered position difference.
 Model the remaining latency in training.
 Result: with those two fixes alone (no retraining) the policy stopped oscillating on the arm. Latency and
-observation lag in the deploy loop matter as much as the actuator model; measure them (elbows-deploy prints them).
+observation lag in the deploy loop matter as much as the actuator model; measure them (record with robotlog, then `elbows-learn latency`).
 
 **What to do.**
 - Anything between the policy and the actuators on the robot (rate limits, step limits, servo speed and

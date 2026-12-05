@@ -17,7 +17,7 @@ lerobot = ["lerobot[feetech]==0.7.0; python_version >= '3.12'"]
 [project.scripts]
 elbows-learn = "elbows_learn.cli:main"
 elbows-g05 = "elbows_learn.deploy.g05.robotd:main"
-elbows-deploy = "elbows_learn.deploy.so101_pose.robotd:main"
+elbows-so101-pose = "elbows_learn.deploy.so101_pose.robotd:main"
 
 [build-system]
 requires = ["hatchling"]

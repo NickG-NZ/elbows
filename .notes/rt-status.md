@@ -79,7 +79,7 @@ Policies on the SO-101:
   support setpoint profiles/responses yet.
 - **robotd at 200 Hz:** halves the ~9 ms wait for robotd's next cycle; test the bus timing first.
 - **READMEs/AGENTS.md:** still describe old commands (elbows-learn deploy); waiting on the user's OK to update for
-  elbows-deploy, deploy-sim, `uv sync --extra robot`, `uv run --no-sync`.
+  elbows-so101-pose, deploy-sim, `uv sync --extra robot`, `uv run --no-sync`.
 
 Runtime: plan blending, the systemd watchdog, the device trigger.
 

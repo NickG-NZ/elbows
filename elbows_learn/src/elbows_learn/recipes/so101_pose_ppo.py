@@ -1,7 +1,7 @@
 """PPO on elbows_sim's `so101_pose`: drive every joint of the SO-101 to a random target pose, from state.
 
 The first policy meant for the real arm: its observation (joint positions, velocities and the target)
-is all robotd reports, so `elbows-deploy` can run it on the robot (see `elbows_learn.deploy`).
+is all robotd reports, so `elbows-so101-pose` can run it on the robot (see `elbows_learn.deploy`).
 
     uv run elbows-learn train so101_pose_ppo
 """

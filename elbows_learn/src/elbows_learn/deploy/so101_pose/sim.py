@@ -6,7 +6,7 @@ limited per step and turned back into the sim's actions.
         --goal 0 -45 20 40 0 10 --seconds 10 --video preview.mp4
 
 Without `--goal`: the task's own random episodes, scored by its `success` metric. With `--goal`: one run from
-`--start` (degrees, the task's joint order; e.g. the arm's current pose) to that goal, as `elbows-deploy` would do
+`--start` (degrees, the task's joint order; e.g. the arm's current pose) to that goal, as `elbows-so101-pose` would do
 it on the robot, saved as a video.
 """
 
