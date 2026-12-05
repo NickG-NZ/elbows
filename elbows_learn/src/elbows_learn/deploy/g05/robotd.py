@@ -11,10 +11,10 @@ import argparse
 import logging
 import time
 import tomllib
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import cast
+from typing import TypeVar, cast
 
 import numpy as np
 
@@ -27,6 +27,7 @@ from elbows_rt import MAX_WAYPOINTS, ImageFrame, ImageSubscriber, JointState, No
 # Upstream _MOTOR_NAMES and state/action packing:
 # https://github.com/OpenGalaxea/GalaxeaVLA/blob/89f2322b4ad016e192437adc1a2c253b05bab246/experiments/so100/so100_policy_client.py#L182-L186
 JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
+T = TypeVar("T")
 
 
 def clock_ns() -> int:
@@ -61,7 +62,11 @@ class JointMapping:
         """Select robot state in model joint order and convert its coordinates."""
         if radians.shape != (len(self.robot_joints),) or not np.isfinite(radians).all():
             raise ValueError("expected finite measured positions in robotd joint order")
-        return (self.order.to_policy(radians) * self.scale + self.offset).astype(np.float32)
+        state = (self.order.to_policy(radians) * self.scale + self.offset).astype(np.float32)
+        # A hand-moved gripper can travel beyond its commandable endpoints.
+        gripper = JOINTS.index("gripper")
+        state[gripper] = np.clip(state[gripper], 0, 100)
+        return state
 
     def to_robot(self, actions: np.ndarray, commanded: np.ndarray) -> np.ndarray:
         """Convert a model chunk to robotd order; copy commands for unmapped joints."""
@@ -108,15 +113,14 @@ def constrain_actions(
     upper: np.ndarray,
     max_step: float,
 ) -> np.ndarray:
-    """Validate robot-order targets, limit step deltas, and prepend the current command."""
+    """Start at the bounded current command and limit each subsequent step toward its bounded target."""
     if actions.ndim != 2 or actions.shape[1:] != commanded.shape or not len(actions) or not np.isfinite(actions).all():
         raise ValueError("invalid action chunk")
-    if np.any(actions < lower) or np.any(actions > upper):
-        raise ValueError("predicted action outside configured joint limits; check mapping")
     if not np.isfinite(commanded).all():
         raise ValueError("nonfinite commanded position")
-    waypoints = np.tile(commanded, (len(actions) + 1, 1)).astype(np.float32)
-    for k, target in enumerate(actions, 1):
+    waypoints = np.empty((len(actions) + 1, len(commanded)), dtype=np.float32)
+    waypoints[0] = np.clip(commanded, lower, upper)
+    for k, target in enumerate(np.clip(actions, lower, upper), 1):
         previous = waypoints[k - 1]
         waypoints[k] = np.clip(target, previous - max_step, previous + max_step)
     return waypoints
@@ -156,6 +160,94 @@ class Observations:
         stamps = [self.state.stamp_ns, *(f.stamp_ns for f in self.frames.values())]
         require_fresh(stamps, clock_ns(), max_age_ns, max_skew_ns)
         return self.state, dict(self.frames), min(stamps)
+
+
+def inference_request(
+    state: JointState,
+    frames: dict[str, ImageFrame],
+    mapping: JointMapping,
+    config: dict,
+    task: str,
+    frequency: float,
+) -> dict:
+    """Pack one observation using the same input shapes for warm-up and execution."""
+    images = {slot: np.ascontiguousarray(frame.rgb.transpose(2, 0, 1)) for slot, frame in frames.items()}
+    for slot in config.get("zero_camera_slots", ["wrist_left"]):
+        if slot in images:
+            raise ValueError("cannot zero-pad a physical camera")
+        images[slot] = np.zeros((3, 480, 640), dtype=np.uint8)
+    return {
+        "images": images,
+        "state": {"right_arm": mapping.to_model(state.q_meas)},
+        "task": task,
+        "embodiment_type": "so100",
+        "frequency": frequency,
+    }
+
+
+def wait_without_motion(future: Future[T], observations: Observations, logger: logging.Logger, phase: str) -> T:
+    """Wait for startup work with progress reports and no plan publisher."""
+    started = time.monotonic()
+    next_report = started + 5
+    while not future.done():
+        observations.poll()
+        now = time.monotonic()
+        if now >= next_report:
+            logger.info(
+                "%s: %.0f s elapsed; no motion commands",
+                phase,
+                now - started,
+                extra={"fields": {"event": "startup_progress", "phase": phase, "elapsed_s": now - started}},
+            )
+            next_report = now + 5
+        time.sleep(0.005)
+    return future.result()
+
+
+def warm_up(
+    client: PolicyClient,
+    worker: ThreadPoolExecutor,
+    observations: Observations,
+    mapping: JointMapping,
+    config: dict,
+    task: str,
+    frequency: float,
+    max_age: float,
+    max_skew: float,
+    age_limit: float,
+    logger: logging.Logger,
+) -> None:
+    """Discard a compilation inference, verify a second inference's latency, then reset history."""
+    for attempt in (1, 2):
+        state, frames, stamp = observations.snapshot(int(max_age * 1e9), int(max_skew * 1e9))
+        request = inference_request(state, frames, mapping, config, task, frequency)
+        logger.info(
+            "Warm-up %d/2: %s; output will be discarded, no motion commands",
+            attempt,
+            "loading/compiling" if attempt == 1 else "checking warm latency",
+            extra={"fields": {"event": "warmup_started", "attempt": attempt}},
+        )
+        started = time.monotonic()
+        wait_without_motion(worker.submit(client.infer, request), observations, logger, f"Warm-up {attempt}/2")
+        elapsed = time.monotonic() - started
+        logger.info(
+            "Warm-up %d/2 completed in %.2f s; output discarded",
+            attempt,
+            elapsed,
+            extra={"fields": {"event": "warmup_completed", "attempt": attempt, "elapsed_s": elapsed}},
+        )
+        if attempt == 2 and (clock_ns() - stamp) / 1e9 > age_limit:
+            raise ValueError("warm inference exceeds prediction-age limit; execution is not ready")
+    response = wait_without_motion(
+        worker.submit(client.request, {"__reset__": True}), observations, logger, "Resetting warm-up history"
+    )
+    if response.get("__reset__") is not True:
+        raise ValueError("server did not acknowledge warm-up history reset")
+    logger.info(
+        "WARM-UP COMPLETE: last inference %.2f s. No motion commands have been sent.",
+        elapsed,
+        extra={"fields": {"event": "warmup_ready", "warm_inference_s": elapsed}},
+    )
 
 
 def load_setup(path: Path) -> tuple[dict, dict]:
@@ -235,7 +327,12 @@ def _run(args: argparse.Namespace, node: Node, logger: logging.Logger) -> None:
     stop_start = config.get("execution_mode", "continuous") == "stop_start"
     if config.get("execution_mode", "continuous") not in ("continuous", "stop_start"):
         raise ValueError("execution_mode must be continuous or stop_start")
+    if args.chunks is not None and (args.chunks < 1 or not stop_start):
+        raise ValueError("--chunks requires stop_start mode and a positive count")
     prediction_age_limit = float(limits.get("max_prediction_age", max_age)) if stop_start else max_age
+    settle_seconds = float(config.get("settle_seconds", 0.5))
+    if not np.isfinite(settle_seconds) or settle_seconds < 0:
+        raise ValueError("settle_seconds must be finite and nonnegative")
     if not all(np.isfinite(v) and v > 0 for v in (frequency, max_speed, max_age, max_skew, args.duration)):
         raise ValueError("rates, time limits, and duration must be finite and positive")
     dt_ns = round(1e9 / frequency)
@@ -298,21 +395,46 @@ def _run(args: argparse.Namespace, node: Node, logger: logging.Logger) -> None:
             args.server_timeout,
             extra={"fields": {"event": "server_connecting"}},
         )
-        client = worker.submit(PolicyClient, args.server, timeout=args.server_timeout).result()
+        client = wait_without_motion(
+            worker.submit(PolicyClient, args.server, timeout=args.server_timeout),
+            observations,
+            logger,
+            "Connecting to server",
+        )
         publisher = None
         try:
             if client.steps + 1 > MAX_WAYPOINTS:
                 raise ValueError("server chunk exceeds runtime plan capacity")
             logger.info(
-                "Policy server ready: %d steps",
+                "Policy server connected: %d steps (inference not yet warmed)",
                 client.steps,
                 extra={"fields": {"event": "server_ready", "action_steps": client.steps}},
             )
             if args.execute:
+                warm_up(
+                    client,
+                    worker,
+                    observations,
+                    mapping,
+                    config,
+                    args.task,
+                    frequency,
+                    max_age,
+                    max_skew,
+                    prediction_age_limit,
+                    logger,
+                )
+                observations.poll()
                 if observations.current_state().mode != "hold":
                     raise ValueError("robotd must already be enabled and holding before execution")
                 logger.info("Waiting for execution confirmation", extra={"fields": {"event": "execution_confirmation"}})
-                input("Press Enter to publish G0.5 plans to the robot (Ctrl-C cancels): ")
+                input(
+                    "Warm-up complete. Press Enter to take NEW observations and execute "
+                    "(motion follows inference; Ctrl-C cancels): "
+                )
+                state, _, _ = observations.snapshot(int(max_age * 1e9), int(max_skew * 1e9))
+                if state.mode != "hold":
+                    raise ValueError("robotd must still be in Hold after confirmation")
                 publisher = node.publisher("plan")
             end = time.monotonic() + args.duration
             seq = time.time_ns()
@@ -320,6 +442,8 @@ def _run(args: argparse.Namespace, node: Node, logger: logging.Logger) -> None:
             prediction_seq = 0
             initial_rejections = observations.current_state().plans_rejected
             pending_plan: tuple[int, int] | None = None
+            settling_reported = False
+            completed_chunks = 0
             while time.monotonic() < end:
                 try:
                     state, frames, obs_stamp = observations.snapshot(int(max_age * 1e9), int(max_skew * 1e9))
@@ -349,8 +473,25 @@ def _run(args: argparse.Namespace, node: Node, logger: logging.Logger) -> None:
                             continue
                         if publisher and (state.plan_seq != pending_seq or state.mode != "hold"):
                             raise ValueError("stop-start plan did not finish in Hold")
-                        # Observe the scene after motion, including a new frame from each camera.
-                        if any(frame.stamp_ns <= finished_ns for frame in frames.values()):
+                        if args.chunks is not None and completed_chunks >= args.chunks:
+                            logger.info(
+                                "Completed %d chunk(s); stopping in Hold",
+                                completed_chunks,
+                                extra={"fields": {"event": "chunk_limit_reached", "chunks": completed_chunks}},
+                            )
+                            return
+                        settled_ns = finished_ns + round(settle_seconds * 1e9)
+                        if not settling_reported:
+                            logger.info(
+                                "Chunk finished; allowing %.2f s to settle before the next observation",
+                                settle_seconds,
+                                extra={"fields": {"event": "settling", "settle_seconds": settle_seconds}},
+                            )
+                            settling_reported = True
+                        # Use state and camera samples taken after the settling pause.
+                        if state.stamp_ns < settled_ns or any(
+                            frame.stamp_ns <= settled_ns for frame in frames.values()
+                        ):
                             time.sleep(0.005)
                             continue
                         pending_plan = None
@@ -362,22 +503,25 @@ def _run(args: argparse.Namespace, node: Node, logger: logging.Logger) -> None:
                     time.sleep(0.002)
                     continue
                 used_frame_stamps = {slot: frame.stamp_ns for slot, frame in frames.items()}
-                images = {slot: np.ascontiguousarray(frame.rgb.transpose(2, 0, 1)) for slot, frame in frames.items()}
-                for slot in config.get("zero_camera_slots", ["wrist_left"]):
-                    if slot in images:
-                        raise ValueError("cannot zero-pad a physical camera")
-                    images[slot] = np.zeros((3, 480, 640), dtype=np.uint8)
-                request = {
-                    "images": images,
-                    "state": {"right_arm": mapping.to_model(state.q_meas)},
-                    "task": args.task,
-                    "embodiment_type": "so100",
-                    "frequency": frequency,
-                }
+                request = inference_request(state, frames, mapping, config, args.task, frequency)
                 prediction_seq += 1
+                if publisher:
+                    logger.info(
+                        "Computing chunk %d from fresh observations; motion may follow within %.1f s",
+                        prediction_seq,
+                        prediction_age_limit,
+                        extra={"fields": {"event": "inference_started", "prediction_seq": prediction_seq}},
+                    )
                 inference_started_ns = clock_ns()
                 future = worker.submit(client.infer, request)
                 while not future.done():
+                    if publisher and (clock_ns() - obs_stamp) / 1e9 > prediction_age_limit:
+                        logger.error(
+                            "Motion cancelled: inference exceeded %.1f s; no automatic retry",
+                            prediction_age_limit,
+                            extra={"fields": {"event": "execution_timeout", "prediction_seq": prediction_seq}},
+                        )
+                        raise ValueError("inference exceeded execution deadline; restart and confirm again")
                     observations.poll()
                     latest = observations.current_state()
                     if stop_start:
@@ -470,6 +614,8 @@ def _run(args: argparse.Namespace, node: Node, logger: logging.Logger) -> None:
                     )
                     if age > prediction_age_limit:
                         prediction["context"]["outcome"] = "stale"
+                        if publisher:
+                            raise ValueError("prediction arrived too late; restart and confirm again")
                         logger.warning(
                             "Dropped stale prediction (%.3f s)",
                             age,
@@ -505,9 +651,10 @@ def _run(args: argparse.Namespace, node: Node, logger: logging.Logger) -> None:
                         continue
                     try:
                         waypoints = constrain_actions(actions, current.q_cmd, lower, upper, max_speed / frequency)
-                    except ValueError:
+                    except ValueError as error:
                         logger.error(
-                            "Predicted targets failed joint-limit or motion checks",
+                            "Prediction rejected: %s",
+                            error,
                             extra={"fields": {"event": "prediction_invalid", "prediction_seq": prediction_seq}},
                         )
                         raise
@@ -518,6 +665,8 @@ def _run(args: argparse.Namespace, node: Node, logger: logging.Logger) -> None:
                         publisher.publish(plan)
                     if stop_start:
                         pending_plan = (seq, plan.t0_ns + (len(waypoints) - 1) * dt_ns)
+                        settling_reported = False
+                        completed_chunks += 1
                     prediction["context"].update(
                         outcome="published" if publisher else "dry_run",
                         plan={
@@ -594,9 +743,12 @@ def main() -> None:
     parser.add_argument("--task", required=True)
     parser.add_argument("--execute", action="store_true", help="publish plans; default is dry-run")
     parser.add_argument("--duration", type=float, default=30)
+    parser.add_argument("--chunks", type=int, help="stop after this many played chunks (stop_start mode only)")
     args = parser.parse_args()
     if not np.isfinite(args.server_timeout) or args.server_timeout <= 0:
         parser.error("--server-timeout must be finite and positive")
+    if args.chunks is not None and args.chunks < 1:
+        parser.error("--chunks must be positive")
     try:
         run(args)
     except KeyboardInterrupt:

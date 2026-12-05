@@ -85,8 +85,15 @@ def test_plans_preserve_other_joints_and_bound_motion():
     np.testing.assert_allclose(waypoints[:, -1], 0.7)
     assert np.max(np.abs(np.diff(waypoints, axis=0))) <= 0.050001
     np.testing.assert_allclose(waypoints[0], command)
-    with pytest.raises(ValueError, match="outside"):
-        constrain_actions(actions * 3, command, np.full(7, -2), np.full(7, 2), 0.05)
+    clipped = constrain_actions(
+        np.array([[-1.76858, 1.55, 0.1]]),
+        np.array([-1.8, 1.57, 0.0]),
+        np.array([-1.76, -1.74, -2]),
+        np.array([1.7, 1.54, 2]),
+        0.05,
+    )
+    np.testing.assert_allclose(clipped[0], [-1.76, 1.54, 0.0])
+    np.testing.assert_allclose(clipped[1], [-1.76, 1.54, 0.05])
     with pytest.raises(ValueError, match="invalid"):
         constrain_actions(actions * np.nan, command, np.full(7, -2), np.full(7, 2), 0.05)
 
@@ -109,10 +116,11 @@ def test_actions_elapsed_during_inference_are_skipped():
 
 @pytest.mark.parametrize("execute", [False, True])
 @pytest.mark.parametrize("stop_start", [False, True])
+@pytest.mark.parametrize("single_chunk", [False, True])
 @pytest.mark.parametrize("stale", [False, True])
 @pytest.mark.parametrize("frozen_cameras", [False, True])
 def test_runner_reads_topics_and_publishes_only_when_requested(
-    tmp_path, monkeypatch, execute, stale, frozen_cameras, stop_start
+    tmp_path, monkeypatch, execute, stale, frozen_cameras, stop_start, single_chunk
 ):
     import time
     from types import SimpleNamespace
@@ -140,6 +148,8 @@ offset = [0, 0, 0, 0, 0, 0]
         config.write_text(
             config.read_text().replace("frequency = 100", 'frequency = 100\nexecution_mode = "stop_start"')
         )
+    if single_chunk and stop_start and not stale:
+        config.write_text(config.read_text().replace("frequency = 100", "frequency = 100\nmax_observation_skew = 0.3"))
     if stale:
         config.write_text(config.read_text().replace("[robotd.plan]", "[robotd.plan]\nmax_obs_age_ms = 8"))
     plans, calls, requests, diagnostics, predictions = [], [], [], [], []
@@ -177,7 +187,7 @@ offset = [0, 0, 0, 0, 0, 0]
                     stamp_ns=clock_ns(),
                     q_cmd=np.zeros(6),
                     q_meas=np.zeros(6),
-                    plan_seq=0,
+                    plan_seq=plans[-1].seq if plans else 0,
                     plans_rejected=0,
                     mode="hold",
                 )
@@ -206,16 +216,36 @@ offset = [0, 0, 0, 0, 0, 0]
 
     monkeypatch.setattr(g05, "Node", Node)
     monkeypatch.setattr(g05, "PolicyClient", Client)
-    monkeypatch.setattr("builtins.input", lambda prompt: "")
+
+    def warm_up(*args):
+        assert "publisher" not in calls
+        calls.append("warmup")
+
+    def confirm(prompt):
+        assert "warmup" in calls
+        assert "publisher" not in calls
+        calls.append("confirmed")
+        return ""
+
+    monkeypatch.setattr(g05, "warm_up", warm_up)
+    monkeypatch.setattr("builtins.input", confirm)
     args = SimpleNamespace(
         setup=tmp_path,
         execute=execute,
-        duration=0.08,
+        duration=0.2 if single_chunk and stop_start and not stale else 0.08,
         robot="test",
         server="ws://test",
         server_timeout=600,
+        chunks=1 if single_chunk and stop_start else None,
         task="pick up cube",
     )
+    if execute and stale:
+        with pytest.raises(ValueError, match="deadline|too late|stale"):
+            run(args)
+        assert plans == []
+        assert len(requests) <= 1  # never retry an armed request that missed its deadline
+        assert "hold" in calls
+        return
     if frozen_cameras and stale:
         with pytest.raises(ValueError, match="stale"):  # a frozen camera soon exceeds the 8 ms age limit
             run(args)
@@ -224,6 +254,10 @@ offset = [0, 0, 0, 0, 0, 0]
         assert diagnostics[-1]["reason"] == "error"
         return
     run(args)
+    if single_chunk and stop_start and not stale:
+        assert len(predictions) == 1
+        assert len(plans) == int(execute)
+        assert any(event["event"] == "chunk_limit_reached" for event in diagnostics)
     assert requests
     if frozen_cameras or (stop_start and not stale):
         assert len(requests) == 1  # a camera frame is never sent twice

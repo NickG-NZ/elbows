@@ -29,7 +29,9 @@ def test_handlers_are_scoped_to_one_run():
     assert (logger.handlers, logger.level, logger.propagate) == before
 
 
-@pytest.mark.parametrize("failure", ["inference", "hold", "close", "hold_refused", "interrupt", "joint_limits"])
+@pytest.mark.parametrize(
+    "failure", ["inference", "hold", "close", "hold_refused", "interrupt", "joint_limits", "warmup", "confirmation"]
+)
 def test_run_records_failures_and_attempts_cleanup(tmp_path, monkeypatch, capsys, failure):
     events, calls, predictions = [], [], []
     main_thread = get_ident()
@@ -56,6 +58,9 @@ def test_run_records_failures_and_attempts_cleanup(tmp_path, monkeypatch, capsys
             if topic == "policy_prediction":
                 return SimpleNamespace(publish=predictions.append)
             assert topic == "plan"
+            assert failure not in ("warmup", "confirmation"), (
+                "no plan publisher before successful warm-up and confirmation"
+            )
             return SimpleNamespace(publish=lambda plan: None)
 
     class Observations:
@@ -106,7 +111,18 @@ def test_run_records_failures_and_attempts_cleanup(tmp_path, monkeypatch, capsys
     monkeypatch.setattr(g05, "Node", Node)
     monkeypatch.setattr(g05, "Observations", Observations)
     monkeypatch.setattr(g05, "PolicyClient", Client)
-    monkeypatch.setattr("builtins.input", lambda _: "")
+
+    def warm_up(*args):
+        if failure == "warmup":
+            raise RuntimeError("warm-up failed")
+
+    def confirm(prompt):
+        if failure == "confirmation":
+            raise KeyboardInterrupt
+        return ""
+
+    monkeypatch.setattr(g05, "warm_up", warm_up)
+    monkeypatch.setattr("builtins.input", confirm)
     args = SimpleNamespace(
         robot="test",
         setup=tmp_path,
@@ -114,20 +130,25 @@ def test_run_records_failures_and_attempts_cleanup(tmp_path, monkeypatch, capsys
         duration=0.02,
         server=private_error,
         server_timeout=600,
+        chunks=None,
         task="test",
     )
+    if failure in ("warmup", "confirmation"):
+        with pytest.raises(RuntimeError if failure == "warmup" else KeyboardInterrupt):
+            g05.run(args)
+        assert not predictions
+        assert "hold" not in calls and "enable" not in calls
+        assert calls[-1] == "close"
+        return
     if failure == "hold_refused":
         g05.run(args)
         hold = next(event for event in events if event["event"] == "hold_result")
         assert hold["severity"] == "error" and hold["ok"] is False
     elif failure == "joint_limits":
-        with pytest.raises(ValueError, match="outside configured joint limits"):
-            g05.run(args)
-        assert len(predictions) == 1
-        assert predictions[0]["context"]["outcome"] == "invalid"
-        assert "plan" not in predictions[0]["context"]
+        g05.run(args)
+        assert predictions[0]["context"]["outcome"] == "published"
         np.testing.assert_array_equal(predictions[0]["actions"], np.full((2, 6), 3.0))
-        assert any(event["event"] == "prediction_invalid" for event in events)
+        assert np.max(predictions[0]["context"]["plan"]["waypoints"]) <= 2
     elif failure == "interrupt":
         with pytest.raises(KeyboardInterrupt):
             g05.run(args)

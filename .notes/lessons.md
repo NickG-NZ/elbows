@@ -181,3 +181,37 @@ the model. The policy now exposes `--server-timeout` (600 seconds by default) fo
 connection and responses, including first-inference compilation. This is a
 transport timeout, not permission to execute stale predictions; observation-age
 and robotd plan limits remain unchanged.
+
+## 2026-12-04: G0.5 SO-101 mapping is not uniformly radians-to-degrees
+
+The pinned upstream client applies an affine conversion to LeRobot observations,
+not URDF joint angles. LeRobot 0.5.1 and 0.7.0 use range-midpoint arm zeros and
+360/4095 degrees per tick; our runtime uses calibrated sim_center and 2*pi/4096.
+The gripper stays RANGE_0_100 even with use_degrees=True. Compose both transforms
+with rig calibration; do not copy the client's offsets straight onto robotd radians.
+The upstream environment's 0.5.2 pin was unavailable, so these inspected versions
+support a candidate mapping, not a claim of exact dependency-version verification.
+Physical reference-pose and gripper-endpoint checks still matter. Rig derivation
+and candidate coefficients are in hardware/setups/so101/notes.md.
+
+## 2026-12-04: finish inference warm-up before asking to execute
+
+A connected WebSocket is not a warmed policy. The previous execution prompt came
+before first-inference compilation; confirming could lead to a long silent wait,
+stale retries, and then unexpected delayed movement. Execution now performs two
+no-motion inferences before confirmation, discards both outputs, checks the second
+against the prediction-age budget, and resets server history. Progress is printed
+during connection/warm-up. After confirmation, observations and Hold are checked
+again. A late execution request aborts instead of retrying automatically. Tests
+cover warm-up failure/cancellation, no publisher before confirmation, and no retry
+following a missed execution deadline. No further hardware attempt was made for
+this change.
+
+## 2026-12-04: Hold at plan end does not mean the mechanism has settled
+
+After G0.5 chunk 4, MCAP showed the gripper 4.08 degrees behind its target at
+plan end, then moving another 3.6 degrees over roughly 0.3 seconds. The next
+inference started immediately and tripped the two-degree stationary guard.
+Stop-start now waits settle_seconds (default 0.5) after plan end and requires
+state and camera samples from after the pause. The existing movement guard is
+unchanged. A hardware-free two-chunk test checks post-settle observation stamps.

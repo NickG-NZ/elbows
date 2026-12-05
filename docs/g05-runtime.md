@@ -111,8 +111,8 @@ The mapping is affine, per joint: `model = robot_radians * scale + offset`.
 `JointMapping.to_model` selects measured positions in the policy's expected joint
 order before conversion. `to_robot` converts the predicted chunk and returns it
 in robotd's joint order, copying current commanded positions for joints outside
-this policy. `constrain_actions` then validates robot-order bounds and limits
-per-step changes, prepending the current command. It performs no joint mapping.
+this policy. `constrain_actions` then clips each mapped target to its robot-order joint bounds and limits
+per-step changes, prepending the current command clipped to those bounds. It performs no joint mapping.
 The example contains upstream LeRobot conversion values, **not a calibrated
 mapping for this rig**. Robot joint zeros are URDF-aligned; the model uses its own
 training coordinates. Verify each sign and offset against paired physical poses,
@@ -130,25 +130,57 @@ allowing Modal cold startup and first-inference compilation. This does not relax
 observation freshness or robotd plan-age limits.
 
 Default mode records observations/predictions and constructs plans without
-creating a publisher or issuing commands. `--execute` creates the publisher after
-an Enter confirmation, requires verified mapping and robotd already in Hold, and
+creating a plan publisher or issuing commands. Before offering its Enter prompt,
+`--execute` runs two no-motion inferences on live observations: one to compile/warm
+the model and another to check warm latency against the prediction-age budget.
+Both outputs are discarded, and the server's observation/action history is reset.
+Connection and warm-up progress is printed every five seconds. Warm-up failure
+never creates a plan publisher or offers execution confirmation.
+
+After confirmation, the client reads fresh observations and checks that robotd is
+still in Hold before creating its plan publisher. If an execution inference
+exceeds the prediction-age budget, the run aborts and requests Hold; it does not
+automatically retry and move later. A new run requires warm-up and confirmation
+again. Warm-up is excluded from `--duration`.
+
+Execution requires verified mapping and robotd already in Hold, and
 requests Hold on exit. The adapter never enables robotd. Hardware execution needs
 the user present and requesting motion.
 
-Each chunk starts at the latest commanded pose with bounded per-joint steps. Its
+Each chunk starts at the latest commanded pose clipped to the joint bounds, then advances in bounded per-joint steps. Its
 `obs_stamp_ns` remains the oldest timestamp among the inference's joint state and
 camera frames, even though the plan starts at a newer state. Stale predictions are
-dropped; out-of-range targets and rejected plans stop execution. Robotd applies
+dropped in dry-run mode and abort execution. Rejected plans stop execution. Robotd applies
 its own independent limits.
 
-Inference overlaps execution and replans as fast as the server allows. One
+Set `[policies.g05].execution_mode = "stop_start"` for sequential observation,
+inference, and chunk playback. The arm must remain in Hold during inference;
+measured drift over two degrees aborts the run. Each returned chunk plays from
+its beginning at the configured frequency. The next observation waits for the
+plan to finish in Hold, waits `settle_seconds` (default 0.5), then requires state
+and both camera samples from after that pause. The movement guard during inference
+still applies. The final chunk of a `--chunks` run exits in Hold without waiting
+for another observation.
+Dry-run mode waits the same chunk duration without publishing a plan.
+Use `--chunks 1` to play exactly one accepted chunk and exit after completion in
+Hold, without requesting a second chunk. This option requires stop-start mode.
+`--duration` remains an overall time limit and can interrupt playback earlier.
+
+In stop-start mode the prediction-age budget is 90% of
+`robotd.plan.max_obs_age_ms`; a 5000 ms runtime limit allows predictions up to
+4.5 seconds old. Camera/state freshness checks remain capped at 450 ms. Original
+observation timestamps are retained. Changing robotd's limit requires restarting
+robotd and applies to all plans on that runtime. This mode assumes a static scene
+during inference; it does not validate that objects stayed still.
+
+In the default `continuous` mode, inference overlaps execution and replans as fast as the server allows. One
 request is in flight at a time. When a chunk returns, the next request uses the
 newest state and the first camera frames newer than those already sent, so no frame
 is sent twice. The replan rate is therefore 1 / inference latency, and the
 observation-age limit is the only freshness bound. When
 a chunk arrives, the adapter skips actions whose time passed during inference
 (action k is for `obs_stamp + (k + 1) * dt`). The plan starts at the latest
-commanded pose and continues from the action for the current time. The new plan
+commanded pose clipped to the joint bounds and continues from the action for the current time. The new plan
 replaces the old one when robotd accepts it. Robotd does not blend chunks yet, so
 a disagreement between consecutive chunks appears as a step, limited by the
 per-step speed bound.
