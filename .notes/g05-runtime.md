@@ -127,3 +127,9 @@ Inference time breakdown — 2026-12-06:
   needs fixed shapes: a static KV cache for the full-attention layers (the linear-attention state is
   already fixed-size) and no data-dependent `nonzero` in the step. Expected: GPU-bound at roughly
   433 ms/46 steps ≈ 5–10 ms per step, so a chunk of ~0.4–0.6 s instead of ~1.6 s. Not started.
+- Tried (2026-12-06): compiling `model.vlm.forward` and `model.action_expert.forward` (default mode,
+  dynamic shapes) in place of upstream's ineffective policy compile. Tokens stayed identical, but it
+  was slower: CoT ~1190 → ~1500 ms, flow matching ~330 → ~555 ms, plus ~57 s more at cold start. Likely
+  graph breaks at the fla linear-attention ops in every layer, leaving small compiled pieces whose
+  guard overhead outweighs fusion. Reverted. Next: capture the decode and flow-matching steps
+  directly with torch.cuda.CUDAGraph (no dynamo), which needs a static KV cache and no `nonzero`.
