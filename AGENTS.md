@@ -31,9 +31,10 @@ symlink to this file; edit `AGENTS.md`.
   Rust). Every process talks through an `rt-node` Node. The RT thread never allocates, locks, logs or blocks;
   every `unsafe` block gets a `// SAFETY:` comment. Run fmt, clippy and tests before committing. Design:
   `docs/middleware.md`, `docs/realtime-control.md`.
-- **`hardware/`: real robots.** Setups (`hardware/setups/<setup>/`) and calibration data are local, not
-  committed; rig notes go in the setup's `notes.md`. Nothing moves a robot without the user present and asking
-  for it; never write servo settings (EEPROM) unprompted. Record commanded and measured state on hardware runs.
+- **`hardware/`: real robots.** Each setup's `setup.toml` (`hardware/setups/<setup>/`) is committed; its
+  calibration data and recordings are local, and rig notes go in its local `notes.md`. Nothing moves a robot
+  without the user present and asking for it; never write servo settings (EEPROM) unprompted. Record commanded
+  and measured state on hardware runs.
 - **`autoresearch/`: autonomous research loops.** If you were launched as a lane, follow
   `autoresearch/program.md` exactly; it overrides this file.
 - **`infra/`:** cloud session setup and network allowlist (`infra/cloud/`); one-time secrets bootstrap for

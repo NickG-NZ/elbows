@@ -1,5 +1,5 @@
 # One directory per robot setup (a physical rig): copy this directory to hardware/setups/<setup>/,
-# which is not committed, and pass that directory to tools with --setup. A different robot is a
+# and pass that directory to tools with --setup. Its setup.toml is committed; the rest is local. A different robot is a
 # different directory. Its calibration/ subdirectory holds this rig's in-situ calibration.
 #
 # Every key is shown. Values are the defaults unless marked otherwise; optional keys can be left

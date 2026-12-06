@@ -14,9 +14,9 @@ autoresearch/tasks/*/artifacts/
 autoresearch/tasks/*/run.log
 # training runs
 runs/
-# robot setups and calibration: local (serials, addresses, calibration data); only the template is committed
-hardware/setups/*
-!hardware/setups/example/
+# robot setups: each rig's setup.toml is committed; its calibration data, notes and recordings stay local
+hardware/setups/*/*
+!hardware/setups/*/setup.toml
 hardware/devices/
 # Rust (elbows_rt)
 elbows_rt/target/

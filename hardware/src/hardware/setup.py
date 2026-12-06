@@ -1,5 +1,5 @@
-"""Robot setups: one directory per physical rig, e.g. `hardware/setups/so101/` (local, not committed;
-template `hardware/setups/example/`). Mirrors `rt-devices`' `setup` module.
+"""Robot setups: one directory per physical rig, e.g. `hardware/setups/so101/` (its `setup.toml` is
+committed; calibration stays local; template `hardware/setups/example/`). Mirrors `rt-devices`' `setup` module.
 
     hardware/setups/<setup>/
       setup.toml                         devices on this rig, one [devices.<name>] table each; tools' settings

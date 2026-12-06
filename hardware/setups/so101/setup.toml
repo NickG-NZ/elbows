@@ -1,0 +1,107 @@
+# SO-101 follower on the desk Mac. Committed (calibration and notes stay local); template: hardware/setups/example/.
+
+# robotd's description of this robot: its joints, in the order every message and plan uses.
+[robotd]
+name = "so101"                # the robot's name: its topics are <name>/…; tools given --setup use it
+joints = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
+devices = ["motor_bus", "scene_camera", "wrist_camera"]
+
+# Plans with a waypoint outside these (rad, robotd's joint order) are refused. From
+# calibration/motor_bus_calib.toml: the measured range less ~5° (the driver also clamps goals 30
+# steps inside it). Recompute after recalibrating.
+[robotd.plan]
+# Gripper minimum admits near-closed policy targets; measured closed is -0.2454 rad.
+q_min = [-2.0, -1.76, -1.74, -1.71, -2.81, -0.24]
+# Elbow plans allow 1.540 rad; the driver's 30-tick margin caps servo goals at 1.53245 rad.
+q_max = [2.0, 1.7, 1.54, 1.71, 2.94, 1.95]
+max_jump_rad = 0.3        # a plan's target now vs the commanded one
+max_obs_age_ms = 5000     # stop-start G0.5: permit bounded inference delay; original timestamps retained
+
+# Joint velocity: the STS3215 speed register lags ~20 ms; a 40 Hz-filtered difference of positions lags ~10 ms and
+# is more accurate (measured 2026-12-01 on hand-moved joints).
+[robotd.estimator]
+device_velocity = false
+velocity_cutoff_hz = 40.0
+
+# Safety checks on every joint (robotd's controller). Shown: the defaults.
+[robotd.safety]
+max_speed_rad_s = 1.0         # commanded joint speed limit
+hold_check_s = 0.4            # after enable, joints must hold still...
+hold_check_drift_deg = 3.0    # ...within this, else torque off (power-cycle the servos)
+max_tracking_error_deg = 15.0 # lagging the target by more than this...
+tracking_error_s = 0.3        # ...for this long: Fault, hold; still lagging: torque off
+
+# --- Devices: one [devices.<name>] table each, named however you like (tools take the name, e.g.
+# --device). `driver` says what kind of device it is; the other keys are whatever that driver needs.
+# USB serials: `robotctl devices list` shows those of connected boards; cameras: `robotctl devices cameras`.
+
+[devices.motor_bus]  # the SO-101's Feetech servos, on one USB serial bus
+driver = "feetech"
+usb_serial = "5C93150591"
+# Reset at power-up, so robotd writes them at every start. Gains, mode and return delay (kept by the
+# servos) are the driver's defaults: robotd checks them; `robotctl devices configure` writes them.
+torque_limit = 600  # 60 % of rated torque, as so101-move
+max_speed = 1000    # servo-side speed cap, steps/s (~1.5 rad/s; robotd limits commands to 1 rad/s)
+acceleration = 50   # what these servos hold: writing 254 reads back 50 (capped by the servo, likely Maximum_Acceleration)
+
+# USB cameras: select by name. Neither model has a USB serial number, so macOS derives its unique ID from
+# the USB port and bus, which change on replugging or reboot. Names are unique on this rig; the driver errors
+# if a name ever matches two cameras.
+[devices.scene_camera]
+driver = "uvc"
+name = "BRIO 301"  # Logitech
+width = 640
+height = 480
+fps = 30
+
+[devices.wrist_camera]
+driver = "uvc"
+name = "Innomaker-U20CAM-1080p-S1"
+width = 640
+height = 480
+fps = 30
+
+# G0.5 adapter settings. The command defaults to dry-run; execution is explicit.
+[policies.g05]
+frequency = 15
+execution_mode = "stop_start"
+settle_seconds = 0.5
+actions_per_chunk = 16  # play the first 16 of 32 predicted actions, then observe again (upstream: 32 / 16)
+zero_camera_slots = ["wrist_left"]
+max_observation_skew = 0.1
+
+[policies.g05.cameras]
+exterior = "scene_camera"
+wrist_right = "wrist_camera"
+
+[policies.g05.mapping]
+verified = true
+# model[j] = robot_radians[j] * scale[j] + offset[j]
+# Policy order: shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll, gripper.
+# Derived from calibration/motor_bus_calib.toml and upstream LeRobot/G0.5 conventions.
+# Existing URDF calibration supplies joint zeros/directions; gripper endpoints checked by hand.
+# shoulder_pan offset 3.96: arm pointed straight forward by hand read q=-0.0690 rad (2026-12-04, notes.md).
+# Arm units are degrees; gripper is 0-100. Derivation and dependency-version caveat: notes.md.
+# Gripper 0..100 spans encoder ticks 1333..2740, inside plan bounds and the driver margin.
+scale = [57.309771156, -57.309771156, 57.309771156, 57.309771156, 57.309771156, 46.332526432438]
+offset = [3.96, 88.285714286, 97.076923077, -0.175824176, -3.516483516, 9.665955934613]
+
+# --- Recorder (robotlog --setup this-directory) -----------------------------------------------------
+[robotlog]
+output_dir = "recordings"       # relative to this setup directory; filenames generated per run
+endpoint = "tcp/127.0.0.1:7447" # local robotd control plane; telemetry uses shared memory
+topics = ["state", "plan", "status", "policy_prediction"]
+diagnostics = true
+cameras = []                    # camera recording not implemented yet; nonempty lists are rejected
+writer_queue_capacity = 4096
+diagnostic_queue_capacity = 1024
+poll_interval_ms = 1
+flush_interval_ms = 1000
+chunk_size_bytes = 1048576
+compression = "zstd"            # "zstd" or "none"
+
+[robotlog.buffers]              # per-subscriber depth, limited by the topic's reserved maximum
+state = 256
+plan = 64
+status = 64
+policy_prediction = 64

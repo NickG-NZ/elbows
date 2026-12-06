@@ -1,5 +1,5 @@
-//! Robot setups: one directory per physical rig, e.g. `hardware/setups/so101/` (local, not committed;
-//! template `hardware/setups/example/`). Nothing assumes a default setup, so the same code runs any
+//! Robot setups: one directory per physical rig, e.g. `hardware/setups/so101/` (its `setup.toml`
+//! is committed; calibration stays local; template `hardware/setups/example/`). Nothing assumes a default setup, so the same code runs any
 //! robot given its directory.
 //!
 //! ```text
