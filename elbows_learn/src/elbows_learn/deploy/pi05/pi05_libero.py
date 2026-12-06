@@ -4,8 +4,8 @@ LIBERO is a Franka Panda manipulation benchmark in MuJoCo (robosuite). This repr
 official evaluation: openpi's policy server and LIBERO client, unmodified and pinned to one commit, in
 one container per task suite. openpi reports 96.85% average success (see `PUBLISHED`).
 
-    doppler run -- uv run modal run elbows_learn/src/elbows_learn/vla/pi05_libero.py              # quick: 5 trials/task
-    doppler run -- uv run modal run elbows_learn/src/elbows_learn/vla/pi05_libero.py \
+    doppler run -- uv run modal run elbows_learn/src/elbows_learn/deploy/pi05/pi05_libero.py              # quick: 5 trials/task
+    doppler run -- uv run modal run elbows_learn/src/elbows_learn/deploy/pi05/pi05_libero.py \
         --suites libero_spatial,libero_object,libero_goal,libero_10 --trials 50                   # full benchmark
     ... --trials 1 --wrist --out runs/pi05_libero_wrist      # videos show both cameras
 
