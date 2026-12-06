@@ -112,3 +112,7 @@ Inference time breakdown — 2026-12-06:
   A100, so decoding is dominated by per-step overhead, not GPU bandwidth or compute. A cheaper GPU
   (L40S, A10G) may be nearly as fast; reducing per-step overhead (CUDA graphs, static KV cache) is
   the larger latency lever. Neither tried yet.
+- Tried (2026-12-06): computing upstream's no-repeat-ngram ban on the GPU instead of rebuilding it in
+  Python each token. Results matched upstream exactly, but the CoT stage got slower (~1190 → ~1450–1600
+  ms), so the ban is not the bottleneck. Reverted. Next: profile one chunk (torch profiler) before
+  patching anything else in the decode loop.
