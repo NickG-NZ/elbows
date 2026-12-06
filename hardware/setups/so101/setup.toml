@@ -15,7 +15,7 @@ q_min = [-2.0, -1.76, -1.74, -1.71, -2.81, -0.24]
 # Elbow plans allow 1.540 rad; the driver's 30-tick margin caps servo goals at 1.53245 rad.
 q_max = [2.0, 1.7, 1.54, 1.71, 2.94, 1.95]
 max_jump_rad = 0.3        # a plan's target now vs the commanded one
-max_obs_age_ms = 5000     # stop-start G0.5: permit bounded inference delay; original timestamps retained
+max_obs_age_ms = 2000     # G0.5 inference is ~0.75 s; covers its 1.6 s continuous horizon. Original timestamps retained
 
 # Joint velocity: the STS3215 speed register lags ~20 ms; a 40 Hz-filtered difference of positions lags ~10 ms and
 # is more accurate (measured 2026-12-01 on hand-moved joints).
@@ -64,9 +64,9 @@ fps = 30
 # G0.5 adapter settings. The command defaults to dry-run; execution is explicit.
 [policies.g05]
 frequency = 15
-execution_mode = "stop_start"
-settle_seconds = 0.5
-actions_per_chunk = 16  # play the first 16 of 32 predicted actions, then observe again (upstream: 32 / 16)
+execution_mode = "continuous"  # replan back to back while the arm moves; "stop_start" to pause for each chunk
+settle_seconds = 0.5           # stop-start only
+actions_per_chunk = 24  # play at most the first 24 of 32 actions (1.6 s at 15 Hz), counted from the chunk start
 zero_camera_slots = ["wrist_left"]
 max_observation_skew = 0.1
 

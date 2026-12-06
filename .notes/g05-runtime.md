@@ -164,3 +164,10 @@ Inference time breakdown — 2026-12-06:
   server ~0.49 s per warm chunk (A100 ~0.43 s), client ~0.73 s either way; peak GPU memory 11.3 GB
   (mostly weights); actions within 0.05° of the A100's over the played steps. Kept A100 for now.
   Responses now include `peak_gpu_memory_mb`.
+- Continuous execution (2026-12-06): continuous mode used to require predictions within the 0.45 s
+  observation-age limit, which ~0.73 s inference always exceeded. Both modes now use the prediction
+  budget from robotd's plan-age limit (requests still need ≤0.45 s observations), and
+  `actions_per_chunk` also caps continuous chunks, counted from the chunk start. Rig switched to
+  continuous, actions_per_chunk 24 (1.6 s at 15 Hz), robotd max_obs_age_ms 5000 → 2000 (needs a
+  robotd restart). Expect ~11 elapsed actions skipped per chunk and a replan every ~0.75 s. Chunk
+  switches are still unblended. Tested hardware-free only; not yet run on the arm.

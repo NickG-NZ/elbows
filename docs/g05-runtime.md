@@ -180,30 +180,31 @@ and both camera samples from after that pause. The movement guard during inferen
 still applies. The final chunk of a `--chunks` run exits in Hold without waiting
 for another observation.
 Dry-run mode waits the same chunk duration without publishing a plan.
-`actions_per_chunk` (stop-start only) plays just the chunk's first N actions before observing
-again; the full predicted chunk is still recorded. Unset plays the whole chunk.
+`actions_per_chunk` plays at most the chunk's first N actions, counted from the chunk's start
+(in continuous mode the actions that elapsed during inference count too); the full predicted
+chunk is still recorded. Unset plays the whole chunk.
 Use `--chunks 1` to play exactly one accepted chunk and exit after completion in
 Hold, without requesting a second chunk. This option requires stop-start mode.
 `--duration` remains an overall time limit and can interrupt playback earlier.
 
-In stop-start mode the prediction-age budget is 90% of
-`robotd.plan.max_obs_age_ms`; a 5000 ms runtime limit allows predictions up to
-4.5 seconds old. Camera/state freshness checks remain capped at 450 ms. Original
+In both modes the prediction-age budget is 90% of `robotd.plan.max_obs_age_ms`; a
+5000 ms runtime limit allows predictions up to 4.5 seconds old. Camera/state
+freshness checks when a request is sent remain capped at 450 ms. Original
 observation timestamps are retained. Changing robotd's limit requires restarting
-robotd and applies to all plans on that runtime. This mode assumes a static scene
+robotd and applies to all plans on that runtime. Stop-start mode assumes a static scene
 during inference; it does not validate that objects stayed still.
 
 In the default `continuous` mode, inference overlaps execution and replans as fast as the server allows. One
 request is in flight at a time. When a chunk returns, the next request uses the
 newest state and the first camera frames newer than those already sent, so no frame
-is sent twice. The replan rate is therefore 1 / inference latency, and the
-observation-age limit is the only freshness bound. When
+is sent twice. The replan rate is therefore 1 / inference latency. When
 a chunk arrives, the adapter skips actions whose time passed during inference
 (action k is for `obs_stamp + (k + 1) * dt`). The plan starts at the latest
 commanded pose clipped to the joint bounds and continues from the action for the current time. The new plan
 replaces the old one when robotd accepts it. Robotd does not blend chunks yet, so
 a disagreement between consecutive chunks appears as a step, limited by the
-per-step speed bound.
+per-step speed bound. With `actions_per_chunk`, a late next chunk leaves the arm in Hold
+at the end of the cap rather than continuing open-loop to the end of the chunk.
 
 The policy sends structured diagnostics through its `g05-policy` node and mirrors
 messages to stderr using Python logging. Events cover startup/shutdown, inference

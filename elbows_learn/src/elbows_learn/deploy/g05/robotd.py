@@ -335,16 +335,17 @@ def _run(args: argparse.Namespace, node: Node, logger: logging.Logger) -> None:
         raise ValueError("execution_mode must be continuous or stop_start")
     if args.chunks is not None and (args.chunks < 1 or not stop_start):
         raise ValueError("--chunks requires stop_start mode and a positive count")
-    prediction_age_limit = float(limits.get("max_prediction_age", max_age)) if stop_start else max_age
+    # A prediction may be as old as robotd's plan-age limit allows. In continuous mode the actions
+    # whose time passed during inference are skipped, so an old prediction plays only its remainder.
+    prediction_age_limit = float(limits.get("max_prediction_age", max_age))
     settle_seconds = float(config.get("settle_seconds", 0.5))
     if not np.isfinite(settle_seconds) or settle_seconds < 0:
         raise ValueError("settle_seconds must be finite and nonnegative")
-    # Stop-start plays only the chunk's leading actions, then observes again; None plays the whole chunk.
+    # Play at most the chunk's first N actions (counted from its start, so in continuous mode the
+    # actions that elapsed during inference count too); None plays the whole chunk.
     actions_per_chunk = config.get("actions_per_chunk")
-    if actions_per_chunk is not None and (
-        not stop_start or not isinstance(actions_per_chunk, int) or actions_per_chunk < 1
-    ):
-        raise ValueError("actions_per_chunk requires stop_start mode and a positive integer")
+    if actions_per_chunk is not None and (not isinstance(actions_per_chunk, int) or actions_per_chunk < 1):
+        raise ValueError("actions_per_chunk must be a positive integer")
     if not all(np.isfinite(v) and v > 0 for v in (frequency, max_speed, max_age, max_skew, args.duration)):
         raise ValueError("rates, time limits, and duration must be finite and positive")
     dt_ns = round(1e9 / frequency)
@@ -651,10 +652,10 @@ def _run(args: argparse.Namespace, node: Node, logger: logging.Logger) -> None:
                         )
                         raise ValueError(f"robotd is {current.mode}; stopping")
                     # The robot kept moving during inference, so start the chunk at its current time.
+                    if actions_per_chunk is not None:
+                        actions = actions[:actions_per_chunk]
                     if not stop_start:
                         actions = remaining_actions(actions, obs_stamp, current.stamp_ns, dt_ns)
-                    elif actions_per_chunk is not None:
-                        actions = actions[:actions_per_chunk]
                     if not len(actions):
                         prediction["context"]["outcome"] = "chunk_elapsed"
                         logger.warning(

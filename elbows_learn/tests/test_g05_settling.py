@@ -1,13 +1,28 @@
-"""Stop-start inference uses observations from after mechanical settling."""
+"""Execution modes against a fake robotd and server: stop-start settling, chunk length, continuous."""
 
+import time
 from types import SimpleNamespace
 
 import numpy as np
 from elbows_learn.deploy.g05 import robotd as g05
 
 
-def run_stop_start(monkeypatch, chunk_length: int = 2, **config_overrides):
-    """Run two stop-start chunks against fake robotd and server; return plans, predictions, request times."""
+def run_policy(
+    monkeypatch,
+    chunk_length: int = 2,
+    *,
+    actions: np.ndarray | None = None,
+    infer_seconds: float = 0.0,
+    limits: dict | None = None,
+    chunks: int | None = 2,
+    duration: float = 2,
+    **config_overrides,
+):
+    """Run the policy against fake robotd and server (stop-start by default).
+
+    Returns plans, predictions and request times. `actions` replaces the server's all-zero chunk;
+    `infer_seconds` delays each response.
+    """
     plans, predictions, request_times = [], [], []
 
     class Node:
@@ -49,7 +64,8 @@ def run_stop_start(monkeypatch, chunk_length: int = 2, **config_overrides):
 
         def infer(self, request):
             request_times.append(g05.clock_ns())
-            return np.zeros((chunk_length, 6))
+            time.sleep(infer_seconds)
+            return np.zeros((chunk_length, 6)) if actions is None else actions
 
         def close(self):
             pass
@@ -63,7 +79,8 @@ def run_stop_start(monkeypatch, chunk_length: int = 2, **config_overrides):
         "mapping": {"verified": True, "scale": [1] * 6, "offset": [0] * 6},
         **config_overrides,
     }
-    monkeypatch.setattr(g05, "load_setup", lambda _: (config, {"lower": [-2] * 6, "upper": [2] * 6}))
+    setup_limits = {"lower": [-2] * 6, "upper": [2] * 6, **(limits or {})}
+    monkeypatch.setattr(g05, "load_setup", lambda _: (config, setup_limits))
     monkeypatch.setattr(g05, "Node", Node)
     monkeypatch.setattr(g05, "PolicyClient", Client)
     monkeypatch.setattr(g05, "warm_up", lambda *args: None)
@@ -75,15 +92,15 @@ def run_stop_start(monkeypatch, chunk_length: int = 2, **config_overrides):
         server="ws://test",
         server_timeout=600,
         task="test",
-        duration=2,
-        chunks=2,
+        duration=duration,
+        chunks=chunks,
     )
     g05.run(args)
     return plans, predictions, request_times
 
 
 def test_next_inference_waits_for_post_settle_observations(monkeypatch):
-    plans, predictions, request_times = run_stop_start(monkeypatch)
+    plans, predictions, request_times = run_policy(monkeypatch)
     assert len(plans) == len(request_times) == len(predictions) == 2
     settled_ns = plans[0].t0_ns + 2 * plans[0].dt_ns + 500_000_000
     assert request_times[1] >= settled_ns
@@ -92,7 +109,29 @@ def test_next_inference_waits_for_post_settle_observations(monkeypatch):
 
 
 def test_actions_per_chunk_plays_leading_actions(monkeypatch):
-    plans = run_stop_start(monkeypatch, chunk_length=4, actions_per_chunk=2)[0]
+    plans = run_policy(monkeypatch, chunk_length=4, actions_per_chunk=2)[0]
     assert len(plans) == 2
     # The current command plus the first two of four predicted actions.
     assert all(len(plan.waypoints) == 3 for plan in plans)
+
+
+def test_continuous_plays_late_predictions_from_their_unelapsed_actions(monkeypatch):
+    # Inference (50 ms) outlasts the observation-age limit (30 ms) but not the prediction budget.
+    actions = np.repeat(np.arange(32)[:, None] * 0.01, 6, axis=1)
+    plans = run_policy(
+        monkeypatch,
+        actions=actions,
+        infer_seconds=0.05,
+        limits={"max_observation_age": 0.03, "max_prediction_age": 1.0, "max_speed": 100.0},
+        execution_mode="continuous",
+        actions_per_chunk=12,
+        chunks=None,
+        duration=0.3,
+    )[0]
+    assert plans, "late predictions must still be published"
+    for plan in plans:
+        played = np.asarray(plan.waypoints)[1:, 0]  # waypoint 0 is the current command
+        first = round(played[0] / 0.01)
+        assert first >= 4  # ~5 actions at 100 Hz elapsed during inference and are skipped
+        # Then the chunk continues in order, up to the cap counted from the chunk's start.
+        np.testing.assert_allclose(played, np.arange(first, 12) * 0.01, atol=1e-6)
