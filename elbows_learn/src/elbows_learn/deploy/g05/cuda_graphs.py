@@ -24,6 +24,9 @@ from __future__ import annotations
 import logging
 
 import torch
+
+# g05 is Galaxea's upstream package (GalaxeaVLA, src/g05). It exists only in the server image, which
+# clones the revision pinned in server.py into /opt/GalaxeaVLA; it isn't installed locally.
 from g05.models.g05.helpers.ar_helper import ARHelper
 from g05.models.kv_cache import SparseKVCache
 
