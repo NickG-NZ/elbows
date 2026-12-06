@@ -86,7 +86,8 @@ doppler run -- uv run modal run elbows_learn/src/elbows_learn/deploy/g05/server.
 doppler run -- uv run modal deploy elbows_learn/src/elbows_learn/deploy/g05/server.py
 ```
 
-The service uses one A100-80GB container, scales to zero after five idle minutes,
+The service uses one A100-80GB container, scales to zero after `G05_IDLE_MINUTES` idle
+minutes (read at deploy time, default 20; idle time is billed, a cold start costs about a minute),
 and requires Modal proxy authentication. Store the proxy token pair as
 `MODAL_KEY` and `MODAL_SECRET` in Doppler; these differ from Modal SDK credentials
 (`MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET`). The client sends them only to secure

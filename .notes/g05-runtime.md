@@ -156,3 +156,7 @@ Inference time breakdown — 2026-12-06:
   between client and server is now the largest remaining non-model cost (compression, Modal proxy
   round trip). Remaining token time is ~7 ms/step, partly the Python sampling, stop check and mask
   building around each replay. Not yet run on the arm.
+- Idle window (2026-12-06): `G05_IDLE_MINUTES` (deploy-time env, default 20, was 5) so a testing
+  session doesn't hit cold starts between runs. Cold start is ~1 min: container boot + model load
+  before the handshake, then ~44 s first prefill (CUDA library init, fla Triton JIT/autotune). Not
+  yet tried: persisting the Triton cache in a Modal volume to shorten the cold start itself.

@@ -21,6 +21,10 @@ CACHE = Path("/models")
 CHECKPOINTS = CACHE / MODEL_REVISION
 PYTHON = str(ROOT / ".venv/bin/python")
 PORT = 8765
+# Minutes the GPU container stays up after its last request. A cold start costs about a minute (boot,
+# model load, first-inference warm-up), so keep it warm through a testing session; idle minutes are
+# billed. Set at deploy time: G05_IDLE_MINUTES=5 ... modal deploy ...
+IDLE_MINUTES = int(os.environ.get("G05_IDLE_MINUTES", "20"))
 ACTION_STEPS = 32
 
 image = (
@@ -106,7 +110,7 @@ def start_server() -> subprocess.Popen:
     gpu="A100-80GB",
     volumes={str(CACHE): volume},
     timeout=3600,
-    scaledown_window=300,
+    scaledown_window=IDLE_MINUTES * 60,
     max_containers=1,
 )
 @modal.concurrent(max_inputs=1)
