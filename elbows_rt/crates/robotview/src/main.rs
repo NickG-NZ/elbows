@@ -1,11 +1,12 @@
 //! `robotview`: a viewer node. Subscribes to robotd's joint state and cameras and shows them in
 //! Rerun: the robot model posed at the measured joints, per joint an angle plot (measured, and commanded
-//! while robotd commands the joints; degrees) above a velocity plot (deg/s), and each camera's frames.
+//! while robotd commands the joints; degrees), and each camera's frames. Pass `--show-velocities`
+//! to display the recorded joint velocities (deg/s) below the angles.
 //! Use it to check the robot is read correctly (move it by hand with robotd observing) before
 //! controlling it.
 //!
 //! ```text
-//! robotview --robot NAME --urdf PATH [--remote [ENDPOINT]] [--save FILE.rrd] [--hz HZ]
+//! robotview --robot NAME --urdf PATH [--remote [ENDPOINT]] [--save FILE.rrd] [--hz HZ] [--show-velocities]
 //! ```
 //!
 //! - On the robot's host by default (topics over shared memory); `--remote` from another machine.
@@ -28,8 +29,7 @@ use rt_node::{Link, Node, Subscriber};
 
 use crate::model::Model;
 
-const USAGE: &str =
-    "usage: robotview --robot NAME --urdf PATH [--remote [ENDPOINT]] [--save FILE.rrd] [--hz HZ]";
+const USAGE: &str = "usage: robotview --robot NAME --urdf PATH [--remote [ENDPOINT]] [--save FILE.rrd] [--hz HZ] [--show-velocities]";
 
 struct Args {
     robot: String,
@@ -37,12 +37,14 @@ struct Args {
     link: Link,
     save: Option<PathBuf>,
     hz: f64,
+    show_velocities: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (mut robot, mut urdf, mut link, mut save, mut hz) =
         (None, None, Link::Local, None, 30.0_f64);
+    let mut show_velocities = false;
     let mut i = 0;
     while i < args.len() {
         let val = |i: usize| {
@@ -54,6 +56,7 @@ fn parse_args() -> Result<Args, String> {
             "--robot" => (robot, i) = (Some(val(i)?), i + 1),
             "--urdf" => (urdf, i) = (Some(PathBuf::from(val(i)?)), i + 1),
             "--save" => (save, i) = (Some(PathBuf::from(val(i)?)), i + 1),
+            "--show-velocities" => show_velocities = true,
             "--hz" => {
                 hz = val(i)?.parse().map_err(|e| format!("--hz: {e}"))?;
                 i += 1;
@@ -75,6 +78,7 @@ fn parse_args() -> Result<Args, String> {
         link,
         save,
         hz,
+        show_velocities,
     })
 }
 
@@ -139,8 +143,11 @@ fn run() -> Result<(), String> {
     };
 
     let camera_names: Vec<&str> = cameras.iter().map(|(name, _)| name.as_str()).collect();
-    let builder = RecordingStreamBuilder::new("robotview")
-        .with_blueprint(layout(&robot.joints, &camera_names));
+    let builder = RecordingStreamBuilder::new("robotview").with_blueprint(layout(
+        &robot.joints,
+        &camera_names,
+        args.show_velocities,
+    ));
     let rec = match &args.save {
         Some(path) => builder.save(path),
         None => builder.spawn(),
@@ -273,17 +280,23 @@ fn log_joint_states(
 
 /// The viewer's layout: the model on the left, a plot per joint (in robot order) on the right, and
 /// the cameras below. Explicit, so every joint gets its plot.
-fn layout(joints: &[String], cameras: &[&str]) -> rerun::blueprint::Blueprint {
+fn layout(
+    joints: &[String],
+    cameras: &[&str],
+    show_velocities: bool,
+) -> rerun::blueprint::Blueprint {
     use rerun::blueprint::{
         Blueprint, ContainerLike, Grid, Horizontal, Spatial2DView, Spatial3DView, TimePanel,
         TimeSeriesView, Vertical,
     };
-    // Per joint: its angle (measured, commanded) above its velocity.
     let plots: Vec<ContainerLike> = joints
         .iter()
         .map(|j| {
             let angle = TimeSeriesView::new(format!("{j} (deg)"))
                 .with_contents([format!("/joints/{j}/**")]);
+            if !show_velocities {
+                return angle.into();
+            }
             let velocity = TimeSeriesView::new(format!("{j} (deg/s)"))
                 .with_contents([format!("/velocities/{j}")]);
             Vertical::new([angle.into(), velocity.into()]).into()
