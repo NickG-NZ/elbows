@@ -59,6 +59,16 @@ pinned in that file. The GPU entrypoint is upstream `scripts/serve_policy.py`,
 using `--action_steps 32 eval_embodiment=so100`, bf16, torch compilation and SDPA,
 matching the upstream SO-101 launcher.
 
+Upstream's `torch.compile` wraps the policy's `forward`, but inference enters through
+`predict_action`, so the model runs eagerly and is bound by kernel-launch overhead.
+`g05/cuda_graphs.py` replays each one-token decode step and each flow-matching
+action-expert step from a captured CUDA graph instead. Decode runs over a fixed-size
+cache (keys and values written at a position index, unused slots masked, linear-attention
+states in static buffers), and the cache upstream would have produced is rebuilt for flow
+matching. A first chunk at a new prefix length runs one eager step per stage and captures;
+a failed capture falls back to eager execution and is logged. Only single-observation
+requests are graphed.
+
 `g05/upstream.py` adds a negotiated lossless zlib request envelope around the
 upstream MessagePack protocol. Modal limits WebSocket messages to 2 MiB; three
 raw 640×480 RGB slots exceed that. The wrapper restores the original bytes before
@@ -104,6 +114,13 @@ rejects incomplete or nonfinite chunks. It retains per-step compatibility when
 connected directly to the original upstream server; `--require-chunks` makes the
 smoke check reject that older protocol. Smoke checks default to the working
 15 Hz execution assumption, adjustable with `--frequency`.
+
+Each response also carries upstream's per-stage timing (`timing_ms`, including CUDA-graph
+replay counts) and the generated token text. The smoke check can send saved frames
+(`--exterior`, `--wrist`) and a model-space `--state`, seed the server's sampling
+(`--seed`), print actions (`--print-actions`), alternate CUDA graphs with eager inference
+per chunk (`--alternate-cuda-graphs`) and profile one more chunk (`--profile FILE`).
+Compare versions within one container: timings vary between containers.
 
 ## Joint mapping and execution
 

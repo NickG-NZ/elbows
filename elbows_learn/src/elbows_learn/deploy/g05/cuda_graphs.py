@@ -1,4 +1,4 @@
-"""CUDA-graph replay of G0.5's token decode steps (runs inside the upstream environment).
+"""CUDA-graph replay of G0.5's decode and flow-matching steps (runs inside the upstream environment).
 
 Upstream decodes one token per step through the full model in eager mode: ~1,800 kernel launches per
 token, so decoding is bound by launch overhead, not the GPU. Here each decode step is captured once
@@ -13,6 +13,10 @@ Linear-attention (GatedDeltaNet) states are fixed-size already; they live in sta
 
 Only single-observation decoding (upstream's batched loop with one row) is graphed; anything else
 runs upstream's code unchanged.
+
+Flow matching runs the action expert ten times per chunk with identical shapes: the action positions
+attend to the decoded prefix's keys and values. Its forward is captured once per prefix length, over
+static copies of the prefix keys and values (copied in once per chunk), and replayed for each step.
 """
 
 from __future__ import annotations
@@ -25,15 +29,18 @@ from g05.models.kv_cache import SparseKVCache
 
 logger = logging.getLogger(__name__)
 
-# Decode steps since the last reset, by how they ran; the server reports them with each chunk.
+# Steps since the last reset, by how they ran; the server reports them with each chunk.
 step_counts = {
     "graph_replays": 0,
     "eager_steps": 0,
     "capture_failures": 0,
     "graphed_decodes": 0,
     "upstream_decodes": 0,
+    "action_graph_replays": 0,
+    "action_eager_steps": 0,
+    "action_capture_failures": 0,
 }
-enabled = True  # the server can switch graphed decoding per request, to compare in one container
+enabled = True  # the server can switch CUDA graphs per request, to compare in one container
 LENGTH_STEP = 64  # buffer lengths are rounded up to this, so a prefix of similar length reuses a graph
 
 
@@ -223,8 +230,83 @@ class GraphedDecoder:
         return buffers.hidden.clone(), cache
 
 
+class ActionExpertGraph:
+    """The action expert's forward for one prefix length, captured as a CUDA graph."""
+
+    def __init__(self, prefix: SparseKVCache, inputs: dict[str, torch.Tensor]):
+        self.keys = {layer: k.clone() for layer, k in prefix.key_cache.items()}
+        self.values = {layer: v.clone() for layer, v in prefix.value_cache.items()}
+        self.cache = SparseKVCache(dict(self.keys), dict(self.values), prefix.last_linear_layer)
+        self.inputs = {name: tensor.clone() for name, tensor in inputs.items()}
+        self.source: SparseKVCache | None = prefix  # the prefix whose keys and values are loaded
+        self.output: torch.Tensor | None = None
+        self.graph: torch.cuda.CUDAGraph | None = None
+        self.eager = False
+
+    def matches(self, prefix: SparseKVCache, inputs: dict[str, torch.Tensor]) -> bool:
+        return (
+            set(self.keys) == set(prefix.key_cache)
+            and all(
+                self.keys[layer].shape == k.shape and self.keys[layer].dtype == k.dtype
+                for layer, k in prefix.key_cache.items()
+            )
+            and not prefix.recurrent_states  # recurrent conditioning isn't captured
+            and set(self.inputs) == set(inputs)
+            and all(self.inputs[n].shape == t.shape and self.inputs[n].dtype == t.dtype for n, t in inputs.items())
+        )
+
+    def load(self, prefix: SparseKVCache, inputs: dict[str, torch.Tensor]) -> None:
+        if prefix is not self.source:  # a new chunk: its prefix keys and values
+            for layer, k in prefix.key_cache.items():
+                self.keys[layer].copy_(k)
+                self.values[layer].copy_(prefix.value_cache[layer])
+            self.source = prefix
+        for name, tensor in inputs.items():
+            self.inputs[name].copy_(tensor)
+
+
+class GraphedActionExpert:
+    """Routes flow-matching action-expert calls through captured graphs, one per prefix length."""
+
+    def __init__(self, forward):
+        self.forward = forward
+        self.graphs: dict[int, ActionExpertGraph] = {}
+
+    def __call__(self, kv_cache: SparseKVCache, settings: dict, **inputs):
+        length = kv_cache.num_items()
+        graph = self.graphs.get(length)
+        if graph is None or not graph.matches(kv_cache, inputs):
+            graph = ActionExpertGraph(kv_cache, inputs)
+            self.graphs = {length: graph}  # keep one: a new prefix length replaces the old
+        graph.load(kv_cache, inputs)
+
+        def body():
+            return self.forward(kv_cache=graph.cache, **graph.inputs, **settings)
+
+        if graph.graph is None:
+            output = body()  # eager: warms kernels and Triton autotuning before capture
+            if not graph.eager:
+                graph.output = torch.empty_like(output)
+                captured = torch.cuda.CUDAGraph()
+                try:
+                    torch.cuda.synchronize()
+                    with torch.cuda.graph(captured):
+                        graph.output.copy_(body())
+                    graph.graph = captured
+                    logger.info("Captured the action-expert step as a CUDA graph (prefix %d)", length)
+                except Exception:
+                    logger.exception("CUDA-graph capture failed; running the action expert eagerly")
+                    graph.eager = True
+                    step_counts["action_capture_failures"] += 1
+            step_counts["action_eager_steps"] += 1
+            return output
+        graph.graph.replay()
+        step_counts["action_graph_replays"] += 1
+        return graph.output.clone()
+
+
 def install(model_holder) -> GraphedDecoder:
-    """Route G0.5 decode through CUDA graphs. `model_holder` is the policy (has `.model`)."""
+    """Route G0.5 decode and flow-matching steps through CUDA graphs. `model_holder` is the policy."""
     model = model_holder.model
     decoder = GraphedDecoder(model)
     original_forward = model.vlm.forward
@@ -238,6 +320,28 @@ def install(model_holder) -> GraphedDecoder:
         return original_forward(*args, kv_cache=kv_cache, **kwargs)
 
     model.vlm.forward = vlm_forward
+
+    graphed_action_expert = GraphedActionExpert(model.action_expert.forward)
+    original_action_forward = model.action_expert.forward
+
+    def action_expert_forward(*args, kv_cache=None, return_kv_cache=False, **kwargs):
+        tensors = {name: value for name, value in kwargs.items() if isinstance(value, torch.Tensor)}
+        settings = {name: value for name, value in kwargs.items() if not isinstance(value, torch.Tensor)}
+        graphable = (
+            enabled
+            and not args
+            and not return_kv_cache
+            and isinstance(kv_cache, SparseKVCache)
+            and not isinstance(kv_cache, StaticDecodeCache)
+            and kv_cache.key_cache
+            and tensors.get("inputs_embeds") is not None
+            and tensors["inputs_embeds"].size(0) == 1
+        )
+        if not graphable:
+            return original_action_forward(*args, kv_cache=kv_cache, return_kv_cache=return_kv_cache, **kwargs)
+        return graphed_action_expert(kv_cache, settings, **tensors)
+
+    model.action_expert.forward = action_expert_forward
 
     def infer_batched(self, model, last_hidden, attention_mask, pixel_values, max_new_tokens, **kwargs):
         prefix = kwargs.get("past_key_values")

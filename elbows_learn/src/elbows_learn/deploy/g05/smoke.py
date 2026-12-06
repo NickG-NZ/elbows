@@ -35,9 +35,9 @@ def main() -> None:
     parser.add_argument("--seed", type=int, help="seed the server's sampling before every chunk")
     parser.add_argument("--print-actions", action="store_true", help="include each chunk's actions in the output")
     parser.add_argument(
-        "--alternate-decode-graphs",
+        "--alternate-cuda-graphs",
         action="store_true",
-        help="alternate graphed and upstream decoding between chunks, to compare them in one container",
+        help="alternate CUDA-graph replay and upstream eager inference between chunks, to compare in one container",
     )
     args = parser.parse_args()
     images = {key: np.zeros((3, 480, 640), dtype=np.uint8) for key in ("exterior", "wrist_right", "wrist_left")}
@@ -62,8 +62,8 @@ def main() -> None:
             started = time.monotonic()
             if args.seed is not None:
                 observation["__seed__"] = args.seed
-            if args.alternate_decode_graphs:
-                observation["__decode_graphs__"] = chunk % 2 == 1
+            if args.alternate_cuda_graphs:
+                observation["__cuda_graphs__"] = chunk % 2 == 1
             actions = client.infer(observation)
             print(
                 json.dumps(

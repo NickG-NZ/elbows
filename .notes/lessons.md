@@ -2,6 +2,21 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-06: profile G0.5 before optimizing; upstream's torch.compile did nothing
+
+G0.5 inference was ~2 s per chunk on an A100. Two guesses (a token decoder we thought was redundant,
+a Python n-gram ban) were wrong; one profile showed ~85,000 kernel launches per chunk with only
+~430 ms of GPU work. Upstream compiles the policy object, but inference calls `predict_action`,
+which bypasses the compiled `forward`. Compiling the per-step modules made it slower (graph breaks
+around fla's Triton kernels). Capturing each decode and flow-matching step as a CUDA graph over a
+fixed-size cache cut a chunk to ~0.43 s with identical tokens.
+
+- Profile (`smoke.py --profile`) before patching. Check that a compile wrapper is actually on the
+  call path. Launch-bound models want CUDA graphs; graphs need fixed shapes, not traceable code.
+- Timings vary up to ~60% between Modal containers: A/B within one container.
+- Upstream's runtime overrides config (BAR was off despite `block_wise_autoregressive: true`):
+  verify which code path runs (counters in the response) before optimizing it.
+
 ## 2026-12-04: an incomplete calibration sweep put shoulder_pan's zero ~4° off
 
 G0.5 runs on the SO-101 consistently put the gripper slightly right of the target. Pointed straight forward

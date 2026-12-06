@@ -147,3 +147,12 @@ Inference time breakdown — 2026-12-06:
   different deployments), so compare versions within one container: `smoke.py
   --alternate-decode-graphs` switches per request; `--seed` and `--print-actions` compare actions.
 - Next: the same capture for the 10 flow-matching steps (~330–470 ms now).
+- Flow-matching CUDA graphs (2026-12-06): the action-expert forward is captured once per prefix
+  length over static copies of the prefix K/V and replayed for the 10 Euler steps. Same container:
+  ~460 → ~68 ms. Seeded actions are unchanged relative to decode-only graphs. Module renamed to
+  `cuda_graphs.py`; request switch `__cuda_graphs__`, smoke `--alternate-cuda-graphs`.
+- Result: warm chunk ~0.43 s on the server (prefill ~100 ms, tokens ~250 ms, flow matching ~68 ms),
+  ~0.73 s at the client, down from ~1.6–2.1 s / ~1.9–2.4 s. Cold first chunk ~44 s. The ~0.3 s
+  between client and server is now the largest remaining non-model cost (compression, Modal proxy
+  round trip). Remaining token time is ~7 ms/step, partly the Python sampling, stop check and mask
+  building around each replay. Not yet run on the arm.

@@ -32,11 +32,11 @@ class TimedInferencer:
             self.profile_next = False
             results, timing, self.profile = profiled(self.inferencer.infer_with_timing, obs_dicts)
         self.timing_ms = {key: float(value) for key, value in timing.items()}
-        decode_graphs = sys.modules.get("decode_graphs")
-        if decode_graphs is not None:
-            self.timing_ms.update({f"decode_{key}": float(n) for key, n in decode_graphs.step_counts.items()})
-            for key in decode_graphs.step_counts:
-                decode_graphs.step_counts[key] = 0
+        cuda_graphs = sys.modules.get("cuda_graphs")
+        if cuda_graphs is not None:
+            self.timing_ms.update({f"cuda_graphs_{key}": float(n) for key, n in cuda_graphs.step_counts.items()})
+            for key in cuda_graphs.step_counts:
+                cuda_graphs.step_counts[key] = 0
         return results
 
 
@@ -90,9 +90,9 @@ async def chunk_handler(ws, inferencer, processor, action_steps=32, *, upstream)
                 import torch
 
                 torch.manual_seed(int(seed))
-            graphs = observation.pop("__decode_graphs__", None)
-            if graphs is not None and "decode_graphs" in sys.modules:
-                sys.modules["decode_graphs"].enabled = bool(graphs)
+            graphs = observation.pop("__cuda_graphs__", None)
+            if graphs is not None and "cuda_graphs" in sys.modules:
+                sys.modules["cuda_graphs"].enabled = bool(graphs)
             if observation.get("__reset__"):
                 policy.reset()
                 await ws.send(upstream.packb({"__reset__": True}))
@@ -130,22 +130,22 @@ async def chunk_handler(ws, inferencer, processor, action_steps=32, *, upstream)
             )
 
 
-def graph_decoding_on_inferencer_creation() -> None:
-    """Install CUDA-graph decoding (decode_graphs.py) on the policy the server builds."""
-    import decode_graphs
+def cuda_graphs_on_inferencer_creation() -> None:
+    """Install CUDA-graph replay (cuda_graphs.py) on the policy the server builds."""
+    import cuda_graphs
     from g05.models.g05.inferencer import PolicyInferencer
 
     original_init = PolicyInferencer.__init__
 
     def init(self, policy, *args, **kwargs):
         original_init(self, policy, *args, **kwargs)
-        decode_graphs.install(policy)
+        cuda_graphs.install(policy)
 
     PolicyInferencer.__init__ = init
 
 
 def main() -> None:
-    graph_decoding_on_inferencer_creation()
+    cuda_graphs_on_inferencer_creation()
     spec = importlib.util.spec_from_file_location("g05_upstream_server", "/opt/GalaxeaVLA/scripts/serve_policy.py")
     upstream = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(upstream)

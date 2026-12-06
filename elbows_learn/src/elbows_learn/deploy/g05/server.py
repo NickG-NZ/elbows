@@ -38,7 +38,7 @@ image = (
     .env({"PYTHONPATH": str(ROOT / "src"), "PYTHONUNBUFFERED": "1", "HF_HOME": "/models/hf"})
     .add_local_file(Path(__file__).with_name("transport.py"), "/opt/elbows/transport.py")
     .add_local_file(Path(__file__).with_name("upstream.py"), "/opt/elbows/upstream.py")
-    .add_local_file(Path(__file__).with_name("decode_graphs.py"), "/opt/elbows/decode_graphs.py")
+    .add_local_file(Path(__file__).with_name("cuda_graphs.py"), "/opt/elbows/cuda_graphs.py")
 )
 app = modal.App("elbows-g05", image=image)
 volume = modal.Volume.from_name("elbows-g05-checkpoints", create_if_missing=True)
