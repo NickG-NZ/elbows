@@ -101,7 +101,7 @@ def test_summarize_flags_unmoved_joints():
 
 
 def test_refuses_a_device_that_is_not_a_feetech_bus(tmp_path):
-    (tmp_path / "setup.toml").write_text('[motor_bus]\ndriver = "can"\ninterface = "can0"\n')
+    (tmp_path / "setup.toml").write_text('[devices.motor_bus]\ndriver = "can"\ninterface = "can0"\n')
     with pytest.raises(SystemExit, match="feetech"):
         calibrate.main(["--setup", str(tmp_path)])
 

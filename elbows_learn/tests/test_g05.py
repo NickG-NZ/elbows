@@ -8,7 +8,14 @@ import pytest
 try:
     import msgpack
     from elbows_learn.deploy.g05.protocol import PolicyClient, pack, unpack
-    from elbows_learn.deploy.g05.robotd import JOINTS, JointMapping, constrain_actions, remaining_actions, require_fresh
+    from elbows_learn.deploy.g05.robotd import (
+        JOINTS,
+        JointMapping,
+        constrain_actions,
+        remaining_actions,
+        require_fresh,
+        setup_robot_name,
+    )
     from websockets.sync.server import serve
 except ImportError:
     pytest.skip("requires the g05 extra", allow_module_level=True)
@@ -424,3 +431,10 @@ def test_stop_start_rejects_motion_or_loss_of_hold():
     current.mode = "running"
     with pytest.raises(ValueError, match="left Hold"):
         require_stationary(observed, current, require_hold=True)
+
+
+def test_robot_name_comes_from_the_setup(tmp_path):
+    (tmp_path / "setup.toml").write_text('[robotd]\nname = "arm"\njoints = []\n')
+    assert setup_robot_name(tmp_path) == "arm"
+    (tmp_path / "setup.toml").write_text("[robotd]\njoints = []\n")
+    assert setup_robot_name(tmp_path / "setup.toml") is None

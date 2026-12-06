@@ -20,19 +20,19 @@ The template is `hardware/setups/example/setup.toml`; copy its policy tables int
 your local rig setup. Joint bounds, commanded speed and observation-age limits
 are read from `[robotd.plan]` and `[robotd.safety]`, not duplicated.
 
-Configure the UVC devices in the rig's `setup.toml` and add both names to `[robotd].devices:
+Configure the UVC devices in the rig's `setup.toml` and add both names to `[robotd].devices`:
 
 ```toml
-[scene_camera]
+[devices.scene_camera]
 driver = "uvc"
-camera = "<Logitech unique ID from robotctl devices cameras>"
+name = "<camera name from robotctl devices cameras>"
 width = 640
 height = 480
 fps = 30
 
-[wrist_camera]
+[devices.wrist_camera]
 driver = "uvc"
-camera = "<Innomaker unique ID from robotctl devices cameras>"
+name = "<camera name from robotctl devices cameras>"
 width = 640
 height = 480
 fps = 30

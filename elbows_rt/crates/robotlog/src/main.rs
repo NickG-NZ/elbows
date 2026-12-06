@@ -74,7 +74,7 @@ impl Args {
             config
                 .robot
                 .as_deref()
-                .ok_or("set robotlog.robot in the setup or pass --robot")?,
+                .ok_or("set [robotd] name in the setup, or pass --robot")?,
         )?;
         Ok(config)
     }

@@ -1,7 +1,7 @@
 //! Devices: setup files, discovery, the device and transport traits, and drivers, one module per
 //! protocol.
 //!
-//! - [`setup`]: robot setups (`hardware/setups/<setup>/setup.toml`), one table per device.
+//! - [`setup`]: robot setups (`hardware/setups/<setup>/setup.toml`), one `[devices.<name>]` table per device.
 //! - [`serial_ports`]: find a serial device's current port from its USB serial number.
 //! - [`calibration`]: calibration files (in-situ per rig, characterization per unit).
 //! - [`serial`]: a [`Transport`] over a serial port.

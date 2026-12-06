@@ -2,57 +2,14 @@
 # which is not committed, and pass that directory to tools with --setup. A different robot is a
 # different directory. Its calibration/ subdirectory holds this rig's in-situ calibration.
 #
-# One table per device on this rig, named however you like (tools take the name, e.g. --device).
-# `driver` says what kind of device it is; the other keys are whatever that driver needs. A robot
-# with BLDC drives on CAN, say, has a table per bus with its own driver and keys.
-# USB serials: `robotctl devices list` shows those of connected boards (see hardware/README.md).
-#
 # Every key is shown. Values are the defaults unless marked otherwise; optional keys can be left
 # out. This example is an SO-101 follower arm with a wrist camera.
-
-# --- Devices ---------------------------------------------------------------------------------------
-
-# Feetech STS servos (e.g. STS3215) on one USB serial bus. Needs a `joint_ranges` calibration,
-# calibration/motor_bus_calib.toml (so101-calibrate for an SO-101), which gives the joints on the
-# bus, their servo IDs, zero, direction and range.
-[motor_bus]
-driver = "feetech"
-usb_serial = "0123456789"     # required (placeholder): this board's serial; or port = "/dev/ttyACM0"
-baud = 1000000
-timeout_ms = 10               # per-cycle read timeout
-limit_margin = 30             # goals stay this many steps (360°/4096 each) inside the calibrated range
-# motors = { shoulder_pan = 1, shoulder_lift = 2, elbow_flex = 3, wrist_flex = 4, wrist_roll = 5, gripper = 6 }
-#                             # servo IDs, for so101-calibrate; default: the stock SO-101's 1–6
-
-# Servo settings: raw STS3215 register values. Each is read first and written only if it differs.
-# Kept by the servo (EEPROM), with position mode: robotd only checks these and refuses to start if
-# one differs. Write them once with `robotctl devices configure --setup DIR motor_bus` (robotd
-# stopped, arm supported), then power-cycle the servos.
-p_gain = 16                   # P_Coefficient (factory 32 is shakier)
-i_gain = 0                    # I_Coefficient
-d_gain = 32                   # D_Coefficient
-return_delay = 0              # in 2 µs: how long a servo waits to reply
-# Reset at power-up (RAM): robotd writes these at every start.
-acceleration = 254            # in 100 steps/s²; 0 = no ramp
-max_speed = 0                 # Goal_Speed cap, in steps/s; 0 = the servo's top speed
-torque_limit = 1000           # Torque_Limit, in 0.1 % of rated torque (so101-move uses 600)
-
-[motor_bus.joint.gripper]     # optional per-joint overrides of the settings above
-p_gain = 8
-
-# A USB webcam (any UVC camera). `robotctl devices cameras` lists connected ones. Two cameras are
-# two tables, e.g. [wrist_camera] and [top_camera]; each publishes camera/<table name>.
-[wrist_camera]
-driver = "uvc"
-camera = "USB Camera"         # required (placeholder): its name, unique ID or index
-width = 640                   # requested; the closest mode the camera has is used
-height = 480
-fps = 30
 
 # --- robotd ----------------------------------------------------------------------------------------
 
 # robotd's description of this robot: its joints, in the order every message and plan uses.
 [robotd]
+name = "so101"                # the robot's name: its topics are <name>/…; tools given --setup use it
 joints = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
 # Devices robotd requires: motor buses in the RT loop, cameras on threads of their own.
 # All selected devices must start; streams must publish a first sample within 35 s.
@@ -100,8 +57,56 @@ hold_check_drift_deg = 3.0    # ...within this, else torque off (power-cycle the
 max_tracking_error_deg = 15.0 # lagging the target by more than this...
 tracking_error_s = 0.3        # ...for this long: Fault, hold; still lagging: torque off
 
+# --- Devices ---------------------------------------------------------------------------------------
+
+# One [devices.<name>] table per device on this rig, named however you like (tools take the name,
+# e.g. --device). `driver` says what kind of device it is; the other keys are whatever that driver
+# needs. A robot with BLDC drives on CAN, say, has a [devices.<name>] table per bus with its own
+# driver and keys. USB serials: `robotctl devices list` shows those of connected boards (see
+# hardware/README.md).
+
+# Feetech STS servos (e.g. STS3215) on one USB serial bus. Needs a `joint_ranges` calibration,
+# calibration/motor_bus_calib.toml (so101-calibrate for an SO-101), which gives the joints on the
+# bus, their servo IDs, zero, direction and range.
+[devices.motor_bus]
+driver = "feetech"
+usb_serial = "0123456789"     # required (placeholder): this board's serial; or port = "/dev/ttyACM0"
+baud = 1000000
+timeout_ms = 10               # per-cycle read timeout
+limit_margin = 30             # goals stay this many steps (360°/4096 each) inside the calibrated range
+# motors = { shoulder_pan = 1, shoulder_lift = 2, elbow_flex = 3, wrist_flex = 4, wrist_roll = 5, gripper = 6 }
+#                             # servo IDs, for so101-calibrate; default: the stock SO-101's 1–6
+
+# Servo settings: raw STS3215 register values. Each is read first and written only if it differs.
+# Kept by the servo (EEPROM), with position mode: robotd only checks these and refuses to start if
+# one differs. Write them once with `robotctl devices configure --setup DIR motor_bus` (robotd
+# stopped, arm supported), then power-cycle the servos.
+p_gain = 16                   # P_Coefficient (factory 32 is shakier)
+i_gain = 0                    # I_Coefficient
+d_gain = 32                   # D_Coefficient
+return_delay = 0              # in 2 µs: how long a servo waits to reply
+# Reset at power-up (RAM): robotd writes these at every start.
+acceleration = 254            # in 100 steps/s²; 0 = no ramp
+max_speed = 0                 # Goal_Speed cap, in steps/s; 0 = the servo's top speed
+torque_limit = 1000           # Torque_Limit, in 0.1 % of rated torque (so101-move uses 600)
+
+[devices.motor_bus.joint.gripper]     # optional per-joint overrides of the settings above
+p_gain = 8
+
+# A USB webcam (any UVC camera). `robotctl devices cameras` lists connected ones. Two cameras are
+# two tables, e.g. [devices.wrist_camera] and [devices.top_camera]; each publishes
+# camera/<device name>.
+[devices.wrist_camera]
+driver = "uvc"
+name = "USB Camera"           # required (placeholder): exactly one of name, unique_id or index.
+                              # Prefer name; on macOS a camera without a USB serial number gets a
+                              # unique_id from its USB port, which changes when replugged.
+width = 640                   # requested; the closest mode the camera has is used
+height = 480
+fps = 30
+
 # --- G0.5 policy adapter (elbows-g05 --setup this-directory) ------------------------------------------
-# Consumed by elbows-g05, not robotd. Camera names reference device tables above.
+# Consumed by elbows-g05, not robotd. Camera names reference [devices.<name>] tables.
 # Add a scene_camera UVC device and include both cameras in robotd.devices before use.
 [policies.g05]
 frequency = 15
@@ -124,7 +129,6 @@ offset = [0, 90, 90, 0, 0, 0]
 
 # --- Recorder (robotlog --setup this-directory) -----------------------------------------------------
 [robotlog]
-robot = "example"
 output_dir = "recordings"       # relative to this setup directory; filenames generated per run
 endpoint = "tcp/127.0.0.1:7447" # local robotd control plane; telemetry uses shared memory
 topics = ["state", "plan", "status", "policy_prediction"]

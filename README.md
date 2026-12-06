@@ -104,20 +104,20 @@ Describe the robot in a setup file, e.g. `hardware/setups/so101/setup.toml` for 
 the USB serial and camera reported above:
 
 ```toml
-[motor_bus]
-driver = "feetech"
-usb_serial = "YOUR_USB_SERIAL"
-
-[wrist_camera]
-driver = "uvc"
-camera = "YOUR_CAMERA_NAME_OR_ID"
-width = 640
-height = 480
-fps = 30
-
 [robotd]
 joints = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
 devices = ["motor_bus", "wrist_camera"]
+
+[devices.motor_bus]
+driver = "feetech"
+usb_serial = "YOUR_USB_SERIAL"
+
+[devices.wrist_camera]
+driver = "uvc"
+name = "YOUR_CAMERA_NAME"
+width = 640
+height = 480
+fps = 30
 ```
 
 The motor bus needs a calibration file in the setup directory; see

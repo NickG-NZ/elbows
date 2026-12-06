@@ -49,7 +49,9 @@ def test_refuses_wrong_kind_version_or_bad_header(tmp_path):
 def test_setup_paths(tmp_path):
     setup_dir = tmp_path / "hardware" / "setups" / "desk"
     setup_dir.mkdir(parents=True)
-    (setup_dir / "setup.toml").write_text('[motor_bus]\nusb_serial = "A"\n[imu]\nbus = 1\n')
+    (setup_dir / "setup.toml").write_text(
+        '[devices.motor_bus]\nusb_serial = "A"\n[devices.imu]\nbus = 1\n[robotd]\njoints = []\n'
+    )
     setup = Setup.load(setup_dir)
     assert Setup.load(setup_dir / "setup.toml") == setup
     assert setup.device("motor_bus")["usb_serial"] == "A"
@@ -57,5 +59,13 @@ def test_setup_paths(tmp_path):
     assert setup.characterization_path("A") == tmp_path / "hardware/devices/A_calib.toml"
     with pytest.raises(KeyError):
         setup.device("camera")
+    with pytest.raises(KeyError):
+        setup.device("robotd")  # tool settings are not devices
     with pytest.raises(FileNotFoundError):
         Setup.load(tmp_path / "nope")
+
+
+def test_setup_rejects_the_layout_before_devices_tables(tmp_path):
+    (tmp_path / "setup.toml").write_text('[motor_bus]\ndriver = "feetech"\n')
+    with pytest.raises(TypeError, match=r"device tables are now \[devices.motor_bus\]"):
+        Setup.load(tmp_path)

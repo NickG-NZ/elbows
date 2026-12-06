@@ -4,7 +4,7 @@
 //! Setup table (`driver = "feetech"`); every key but `driver` and `usb_serial`/`port` is optional:
 //!
 //! ```toml
-//! [motor_bus]
+//! [devices.motor_bus]
 //! driver = "feetech"
 //! usb_serial = "5C93150591"   # or port = "/dev/ttyACM0"
 //! baud = 1000000
@@ -21,7 +21,7 @@
 //! max_speed = 0               # Goal_Speed, in steps/s; 0 = the servo's top speed
 //! torque_limit = 1000         # Torque_Limit, in 0.1 % of rated torque (1000 = full)
 //!
-//! [motor_bus.joint.gripper]   # per-joint overrides of the settings
+//! [devices.motor_bus.joint.gripper]   # per-joint overrides of the settings
 //! p_gain = 8
 //! ```
 //!

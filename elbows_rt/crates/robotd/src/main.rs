@@ -9,8 +9,9 @@
 //! Local topics: `<robot>/plan` (policy → RT), `<robot>/state` (RT → anyone, every cycle),
 //! `<robot>/status` (RT → anyone, ~10 Hz). Zenoh keys: see `rt_net::keys`.
 //!
-//! Usage: `robotd --robot so101 --setup hardware/setups/so101 [--rate-hz 200]`, then
-//! `robotctl --robot so101 enable`.
+//! Usage: `robotd --setup hardware/setups/so101 [--robot NAME] [--rate-hz 200]`, then
+//! `robotctl --robot so101 enable`. The robot's name is `[robotd] name` in the setup; `--robot`
+//! overrides it.
 
 mod bridge;
 mod config;
@@ -41,7 +42,7 @@ use crate::rt_loop::{FaultLimits, RtLoop, SupervisorLink};
 use crate::supervisor::{RtLink, Supervisor};
 
 struct Args {
-    robot: String,
+    robot: Option<String>,
     setup: PathBuf,
     rate_hz: Option<f64>,
 }
@@ -59,17 +60,7 @@ fn parse_args() -> Result<Args, String> {
             _ => return Err(format!("unknown argument {a}")),
         }
     }
-    let robot = robot.ok_or("--robot is required")?;
     let setup = setup.ok_or("--setup is required (the robot's joints are described there)")?;
-    if robot.is_empty()
-        || !robot
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-    {
-        return Err(format!(
-            "bad robot name {robot:?} (letters, digits, _ and - only)"
-        ));
-    }
     Ok(Args {
         robot,
         setup,
@@ -77,7 +68,7 @@ fn parse_args() -> Result<Args, String> {
     })
 }
 
-const USAGE: &str = "usage: robotd --robot NAME --setup DIR [--rate-hz HZ]";
+const USAGE: &str = "usage: robotd --setup DIR [--robot NAME] [--rate-hz HZ]";
 
 fn main() -> ExitCode {
     match run() {
@@ -92,6 +83,12 @@ fn main() -> ExitCode {
 fn run() -> Result<(), String> {
     let args = parse_args().map_err(|e| format!("{e}\n{USAGE}"))?;
     let mut cfg = Config::load(&args.setup)?;
+    let robot = args
+        .robot
+        .clone()
+        .or(cfg.name.clone())
+        .ok_or("set [robotd] name in the setup, or pass --robot")?;
+    config::check_robot_name(&robot)?;
     if let Some(hz) = args.rate_hz {
         cfg.rate_hz = hz;
     }
@@ -129,7 +126,7 @@ fn run() -> Result<(), String> {
         .iter()
         .map(|d| d.device.name().to_string())
         .collect();
-    let streams = devices::Streams::spawn(&args.robot, streams)?;
+    let streams = devices::Streams::spawn(&robot, streams)?;
     let mut controller = Controller::new(cfg.plan_limits(), cfg.safety(), [0.0; MAX_JOINTS]);
     if let Some(why) = &observe_only {
         eprintln!("robotd: {why}: observing; enable is refused");
@@ -169,12 +166,8 @@ fn run() -> Result<(), String> {
     let rt_cfg = cfg.rt_config();
     let (setup_tx, setup_rx) = std::sync::mpsc::channel::<(Vec<String>, Result<(), String>)>();
     let rt_thread = {
-        let (robot, cfg, rt_cfg, stop) = (
-            args.robot.clone(),
-            cfg.clone(),
-            rt_cfg.clone(),
-            rt_stop.clone(),
-        );
+        let (robot, cfg, rt_cfg, stop) =
+            (robot.clone(), cfg.clone(), rt_cfg.clone(), rt_stop.clone());
         std::thread::Builder::new()
             .name("rt".into())
             .stack_size(RT_STACK_BYTES)
@@ -234,7 +227,7 @@ fn run() -> Result<(), String> {
     }
 
     // The supervisor, on this thread.
-    let supervisor = Node::new(&args.robot, "robotd", Link::Local)
+    let supervisor = Node::new(&robot, "robotd", Link::Local)
         .map(|node| Rc::new(node.listen(&cfg.net.listen)))
         .map_err(|e| e.to_string())
         .and_then(|node| {
@@ -259,7 +252,7 @@ fn run() -> Result<(), String> {
     };
     eprintln!(
         "robotd: {} at {} Hz, disabled; commands on {:?} (robotctl --robot {} enable)",
-        args.robot, cfg.rate_hz, cfg.net.listen, args.robot
+        robot, cfg.rate_hz, cfg.net.listen, robot
     );
     let stream_error = std::cell::RefCell::new(None);
     supervisor.run(&term, || {

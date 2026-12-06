@@ -11,8 +11,8 @@ cargo run --release --manifest-path elbows_rt/Cargo.toml -p robotlog -- \
   --setup hardware/setups/so101
 ```
 
-`--setup` accepts a directory or its `setup.toml` and reads `[robotlog]`. `robotlog.robot` supplies
-the namespace; `--robot` overrides it. The recorder generates a unique filename in
+`--setup` accepts a directory or its `setup.toml` and reads `[robotlog]`. The robot's name, which
+namespaces its topics, comes from `[robotd] name`; `--robot` overrides it. The recorder generates a unique filename in
 `robotlog.output_dir`, resolved relative to the setup directory, and creates the directory if needed.
 `--save FILE.mcap` overrides the generated path (relative to the working directory). Without
 `--setup`, defaults apply and `--robot` is required. `--check-config` validates settings and exits
@@ -22,7 +22,6 @@ The setup section controls the settings below; the example rig shows every field
 
 ```toml
 [robotlog]
-robot = "so101"
 output_dir = "recordings"
 endpoint = "tcp/127.0.0.1:7447"
 topics = ["state", "plan", "status", "policy_prediction"]

@@ -5,13 +5,17 @@
 //! Setup table (`driver = "uvc"`):
 //!
 //! ```toml
-//! [wrist_camera]
+//! [devices.wrist_camera]
 //! driver = "uvc"
-//! camera = "USB Camera"   # which one: its name, unique ID or index (`robotctl devices cameras`)
+//! name = "USB Camera"     # which one: exactly one of name, unique_id or index (`robotctl devices cameras`)
 //! width = 640             # requested; the closest mode the camera has is used
 //! height = 480
 //! fps = 30
 //! ```
+//!
+//! Prefer `name` when no other connected camera shares it. On macOS a camera without a USB serial
+//! number gets a unique ID derived from its USB port and bus, which changes when it is replugged
+//! elsewhere or the buses are renumbered. An index changes with what else is connected.
 //!
 //! Two cameras are two tables, each with its own topic and calibration file
 //! (`<setup>/calibration/<device>_calib.toml`; none is read yet).
@@ -34,13 +38,38 @@ use crate::{DeviceError, OpenError, StreamDevice};
 
 /// The `driver` of a webcam's setup table.
 pub const DRIVER: &str = "uvc";
-const KEYS: [&str; 5] = ["driver", "camera", "width", "height", "fps"];
+const KEYS: [&str; 7] = [
+    "driver",
+    "name",
+    "unique_id",
+    "index",
+    "width",
+    "height",
+    "fps",
+];
 const PERMISSION_WAIT: Duration = Duration::from_secs(30);
+
+/// Which camera a setup table means, as `list` shows them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Selector {
+    Name(String),
+    UniqueId(String),
+    Index(u32),
+}
+
+impl std::fmt::Display for Selector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Name(name) => write!(f, "name {name:?}"),
+            Self::UniqueId(id) => write!(f, "unique_id {id:?}"),
+            Self::Index(index) => write!(f, "index {index}"),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
-    /// Name, unique ID or index of the camera, as `list` shows them.
-    pub camera: String,
+    pub camera: Selector,
     pub width: u32,
     pub height: u32,
     pub fps: u32,
@@ -51,13 +80,30 @@ impl Config {
         if let Some(k) = table.keys().find(|k| !KEYS.contains(&k.as_str())) {
             return Err(format!("unknown key {k:?}"));
         }
-        let camera = match table.get("camera") {
-            Some(toml::Value::String(s)) => s.clone(),
-            Some(toml::Value::Integer(i)) => i.to_string(),
-            Some(_) => return Err("camera must be a name, unique ID or index".into()),
-            None => {
+        let string = |key: &str| -> Result<Option<String>, String> {
+            match table.get(key) {
+                None => Ok(None),
+                Some(toml::Value::String(s)) if !s.is_empty() => Ok(Some(s.clone())),
+                Some(_) => Err(format!("{key} must be a nonempty string")),
+            }
+        };
+        let index = match table.get("index") {
+            None => None,
+            Some(v) => Some(
+                v.as_integer()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or("index must be a nonnegative integer")?,
+            ),
+        };
+        let camera = match (string("name")?, string("unique_id")?, index) {
+            (Some(name), None, None) => Selector::Name(name),
+            (None, Some(id), None) => Selector::UniqueId(id),
+            (None, None, Some(index)) => Selector::Index(index),
+            _ => {
                 return Err(
-                    "set camera = \"<name or unique ID>\" (see `robotctl devices cameras`)".into(),
+                    "set exactly one of name, unique_id or index (see `robotctl devices \
+                            cameras`)"
+                        .into(),
                 );
             }
         };
@@ -110,32 +156,30 @@ fn listed(info: &CameraInfo) -> Listed {
     }
 }
 
-/// The one camera `wanted` names: by unique ID, exact name or index, in that order.
-fn select<'a>(cameras: &'a [Listed], wanted: &str) -> Result<&'a Listed, String> {
-    let by = |f: &dyn Fn(&Listed) -> bool| -> Vec<&'a Listed> {
-        cameras.iter().filter(|c| f(c)).collect()
-    };
-    for matches in [
-        by(&|c| c.unique_id == wanted),
-        by(&|c| c.name == wanted),
-        by(&|c| c.index == wanted),
-    ] {
-        match matches[..] {
-            [] => {}
-            [one] => return Ok(one),
-            _ => {
-                return Err(format!(
-                    "{wanted:?} matches {} cameras; use its unique ID",
-                    matches.len()
-                ));
-            }
-        }
-    }
-    let names: Vec<String> = cameras
+/// The one connected camera `wanted` selects.
+fn select<'a>(cameras: &'a [Listed], wanted: &Selector) -> Result<&'a Listed, String> {
+    let matches: Vec<&Listed> = cameras
         .iter()
-        .map(|c| format!("{} ({}: {})", c.name, c.index, c.unique_id))
+        .filter(|c| match wanted {
+            Selector::Name(name) => &c.name == name,
+            Selector::UniqueId(id) => &c.unique_id == id,
+            Selector::Index(index) => c.index == index.to_string(),
+        })
         .collect();
-    Err(format!("no camera {wanted:?}; connected: {names:?}"))
+    match matches[..] {
+        [one] => Ok(one),
+        [] => {
+            let connected: Vec<String> = cameras
+                .iter()
+                .map(|c| format!("{} ({}: {})", c.name, c.index, c.unique_id))
+                .collect();
+            Err(format!("no camera with {wanted}; connected: {connected:?}"))
+        }
+        _ => Err(format!(
+            "{wanted} matches {} cameras; select by unique_id",
+            matches.len()
+        )),
+    }
 }
 
 fn rgb_bytes(width: u32, height: u32) -> usize {
@@ -287,31 +331,39 @@ mod tests {
 
     #[test]
     fn reads_its_setup_table() {
-        let cfg = Config::from_table(&table(
-            "driver = \"uvc\"\ncamera = \"USB Camera\"\nfps = 15",
-        ));
+        let cfg = Config::from_table(&table("driver = \"uvc\"\nname = \"USB Camera\"\nfps = 15"));
         assert_eq!(
             cfg.unwrap(),
             Config {
-                camera: "USB Camera".into(),
+                camera: Selector::Name("USB Camera".into()),
                 width: 640,
                 height: 480,
                 fps: 15
             }
         );
         assert_eq!(
-            Config::from_table(&table("camera = 1")).unwrap().camera,
-            "1"
+            Config::from_table(&table("index = 1")).unwrap().camera,
+            Selector::Index(1)
+        );
+        assert_eq!(
+            Config::from_table(&table("unique_id = \"B\""))
+                .unwrap()
+                .camera,
+            Selector::UniqueId("B".into())
         );
         for (setup, error) in [
-            ("", "set camera"),
-            ("camera = \"x\"\nfsp = 30", "unknown key \"fsp\""),
+            ("", "set exactly one of name"),
+            ("name = \"x\"\nindex = 1", "set exactly one of name"),
+            ("camera = \"x\"", "unknown key \"camera\""),
+            ("name = 1", "name must be a nonempty string"),
+            ("index = -1", "index must be a nonnegative integer"),
+            ("name = \"x\"\nfsp = 30", "unknown key \"fsp\""),
             (
-                "camera = \"x\"\nwidth = 0",
+                "name = \"x\"\nwidth = 0",
                 "width must be a positive integer",
             ),
             (
-                "camera = \"x\"\nwidth = 1920\nheight = 1080",
+                "name = \"x\"\nwidth = 1920\nheight = 1080",
                 "larger than an image message",
             ),
         ] {
@@ -321,7 +373,16 @@ mod tests {
     }
 
     #[test]
-    fn selects_by_unique_id_name_or_index() {
+    fn reads_the_example_setup() {
+        let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../hardware/setups/example");
+        let setup = Setup::load(example).unwrap();
+        let cfg = Config::from_table(setup.device("wrist_camera").unwrap()).unwrap();
+        assert_eq!(cfg.camera, Selector::Name("USB Camera".into()));
+    }
+
+    #[test]
+    fn selects_by_name_unique_id_or_index() {
         let cam = |index: &str, name: &str, id: &str| Listed {
             index: index.into(),
             name: name.into(),
@@ -332,13 +393,21 @@ mod tests {
             cam("1", "USB Camera", "B"),
             cam("2", "USB Camera", "C"),
         ];
-        assert_eq!(select(&cams, "A").unwrap().index, "0");
-        assert_eq!(select(&cams, "MacBook Air Camera").unwrap().index, "0");
-        assert_eq!(select(&cams, "C").unwrap().index, "2");
-        assert_eq!(select(&cams, "1").unwrap().unique_id, "B");
-        let e = select(&cams, "USB Camera").unwrap_err();
+        let name = |n: &str| Selector::Name(n.into());
+        let id = |i: &str| Selector::UniqueId(i.into());
+        assert_eq!(select(&cams, &id("A")).unwrap().index, "0");
+        assert_eq!(
+            select(&cams, &name("MacBook Air Camera")).unwrap().index,
+            "0"
+        );
+        assert_eq!(select(&cams, &id("C")).unwrap().index, "2");
+        assert_eq!(select(&cams, &Selector::Index(1)).unwrap().unique_id, "B");
+        // A name never matches an ID or index, or the reverse.
+        assert!(select(&cams, &name("A")).is_err());
+        assert!(select(&cams, &name("1")).is_err());
+        let e = select(&cams, &name("USB Camera")).unwrap_err();
         assert!(e.contains("matches 2 cameras"), "{e}");
-        let e = select(&cams, "Logitech").unwrap_err();
+        let e = select(&cams, &name("Logitech")).unwrap_err();
         assert!(e.contains("no camera"), "{e}");
     }
 }

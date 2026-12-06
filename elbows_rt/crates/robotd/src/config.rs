@@ -1,11 +1,12 @@
 //! `robotd` settings: the `[robotd]` table of the robot's `setup.toml`
-//! (`hardware/setups/<setup>/setup.toml`). Other tables in that file belong to device drivers.
+//! (`hardware/setups/<setup>/setup.toml`). Its `[devices.<name>]` tables belong to device drivers.
 //!
 //! The robot is described here, not in code: `joints` names its joints, in the order every message
 //! and plan uses (at most `rt_core::msgs::MAX_JOINTS`).
 //!
 //! ```toml
 //! [robotd]
+//! name = "arm"              # the robot's name: its topics are <name>/…; `--robot` overrides it
 //! joints = ["shoulder", "elbow", "wrist"]
 //! devices = ["motor_bus"]   # device tables robotd drives; none: no hardware, measured = commanded
 //! rate_hz = 200
@@ -54,6 +55,9 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// The robot's name, which namespaces its topics and services. Tools given this setup use it;
+    /// their `--robot` overrides it.
+    pub name: Option<String>,
     /// The robot's joints, in message order. Required.
     pub joints: Vec<String>,
     /// Device tables (in the same setup file) whose drivers robotd runs in the RT loop. Together
@@ -135,6 +139,7 @@ impl Default for NetSection {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            name: None,
             joints: Vec::new(),
             devices: Vec::new(),
             rate_hz: 200.0,
@@ -197,6 +202,9 @@ impl Config {
     }
 
     fn check(&self) -> Result<(), String> {
+        if let Some(name) = &self.name {
+            check_robot_name(name).map_err(|e| format!("name: {e}"))?;
+        }
         let n = self.joints.len();
         if n == 0 || n > MAX_JOINTS {
             return Err(format!(
@@ -292,6 +300,20 @@ impl Config {
     }
 }
 
+/// A robot name namespaces topics and Zenoh keys: letters, digits, `_` and `-` only.
+pub fn check_robot_name(name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(format!(
+            "bad robot name {name:?} (letters, digits, _ and - only)"
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,13 +328,22 @@ mod tests {
     }
 
     #[test]
+    fn reads_and_checks_the_robot_name() {
+        let cfg = load("named", "[robotd]\nname = \"so101\"\njoints = [\"a\"]\n").unwrap();
+        assert_eq!(cfg.name.as_deref(), Some("so101"));
+        let e = load("badname", "[robotd]\nname = \"so 101\"\njoints = [\"a\"]\n").unwrap_err();
+        assert!(e.contains("robotd.name: bad robot name"), "{e}");
+    }
+
+    #[test]
     fn reads_robotd_table_and_ignores_device_tables() {
         let cfg = load(
             "ok",
-            "[motor_bus]\nusb_serial = \"X\"\n[robotd]\njoints = [\"a\", \"b\"]\nrate_hz = 500\n\
+            "[devices.motor_bus]\nusb_serial = \"X\"\n[robotd]\njoints = [\"a\", \"b\"]\nrate_hz = 500\n\
              [robotd.rt]\ncpu = 2\n[robotd.plan]\nq_min = [-1.0, -2.0]\n",
         )
         .unwrap();
+        assert_eq!(cfg.name, None);
         assert_eq!(cfg.rate_hz, 500.0);
         assert_eq!(cfg.rt.cpu, Some(2));
         let lim = cfg.plan_limits();
@@ -324,7 +355,7 @@ mod tests {
     #[test]
     fn describes_the_robot_or_refuses() {
         assert!(
-            load("none", "[motor_bus]\n")
+            load("none", "[devices.motor_bus]\n")
                 .unwrap_err()
                 .contains("joints")
         );

@@ -1,4 +1,5 @@
-//! Recorder settings from the rig's `[robotlog]` table. Other setup tables are ignored.
+//! Recorder settings from the rig's `[robotlog]` table, and the robot's name from `[robotd] name`.
+//! Other setup tables are ignored.
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -37,6 +38,8 @@ impl Default for Buffers {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// The robot to record: `[robotd] name` in the setup, or `--robot`. Not a `[robotlog]` key.
+    #[serde(skip)]
     pub robot: Option<String>,
     /// Relative to the directory containing setup.toml when loaded from a setup.
     pub output_dir: PathBuf,
@@ -102,12 +105,20 @@ impl Config {
 
     fn parse(text: &str) -> Result<Self, String> {
         #[derive(Deserialize)]
-        struct Setup {
-            robotlog: Config,
+        struct Robotd {
+            name: Option<String>,
         }
-        let config = toml::from_str::<Setup>(text)
-            .map_err(|e| e.to_string())?
-            .robotlog;
+        #[derive(Deserialize)]
+        struct Setup {
+            robotlog: toml::Table,
+            robotd: Option<Robotd>,
+        }
+        let setup = toml::from_str::<Setup>(text).map_err(|e| e.to_string())?;
+        if setup.robotlog.contains_key("robot") {
+            return Err("robotlog.robot moved: name the robot with [robotd] name".into());
+        }
+        let mut config = Config::deserialize(setup.robotlog).map_err(|e| e.to_string())?;
+        config.robot = setup.robotd.and_then(|robotd| robotd.name);
         config.validate()?;
         Ok(config)
     }
@@ -205,7 +216,7 @@ mod tests {
 
     #[test]
     fn reads_recorder_table_and_defaults_without_reading_device_settings() {
-        let config = Config::parse("[motor_bus]\nport = 'unused'\n[robotlog]\nrobot = 'so101'\ncompression = 'none'\n[robotlog.buffers]\nstate = 8\n").unwrap();
+        let config = Config::parse("[devices.motor_bus]\nport = 'unused'\n[robotd]\nname = 'so101'\n[robotlog]\ncompression = 'none'\n[robotlog.buffers]\nstate = 8\n").unwrap();
         assert_eq!(config.robot.as_deref(), Some("so101"));
         assert!(matches!(config.compression, Compression::None));
         assert_eq!(config.buffers.state, 8);
@@ -231,7 +242,7 @@ mod tests {
             "unkown = 1",
             "output_dir = ''",
             "endpoint = ''",
-            "robot = '../bad'",
+            "robot = 'so101'",
             "[robotlog.buffers]\nstate = 257",
             "[robotlog.buffers]\nplan = 0",
         ] {
@@ -241,6 +252,9 @@ mod tests {
             );
         }
         assert!(Config::parse("[robotd]\ndevices = []").is_err());
+        assert!(Config::parse("[robotd]\nname = '../bad'\n[robotlog]\n").is_err());
+        let e = Config::parse("[robotlog]\nrobot = 'so101'\n").unwrap_err();
+        assert!(e.contains("[robotd] name"), "{e}");
     }
 
     #[test]

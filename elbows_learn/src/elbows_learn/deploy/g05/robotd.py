@@ -279,6 +279,12 @@ def load_setup(path: Path) -> tuple[dict, dict]:
     return config, limits
 
 
+def setup_robot_name(path: Path) -> str | None:
+    """The robot's name from the setup's [robotd] table, if it gives one."""
+    file = path / "setup.toml" if path.is_dir() else path
+    return tomllib.loads(file.read_text()).get("robotd", {}).get("name")
+
+
 def run(args: argparse.Namespace) -> None:
     """Run the G0.5/SO-101 node, recording predictions and optionally publishing plans."""
     node = Node(args.robot, "g05-policy")
@@ -747,7 +753,7 @@ def main() -> None:
         default=600,
         help="connection and response timeout in seconds, including cold model load and compilation",
     )
-    parser.add_argument("--robot", default="so101")
+    parser.add_argument("--robot", help="robot name; default: [robotd] name in the setup")
     parser.add_argument("--task", required=True)
     parser.add_argument("--execute", action="store_true", help="publish plans; default is dry-run")
     parser.add_argument("--duration", type=float, default=30)
@@ -757,6 +763,10 @@ def main() -> None:
         parser.error("--server-timeout must be finite and positive")
     if args.chunks is not None and args.chunks < 1:
         parser.error("--chunks must be positive")
+    if args.robot is None:
+        args.robot = setup_robot_name(args.setup)
+        if args.robot is None:
+            parser.error("set [robotd] name in the setup, or pass --robot")
     try:
         run(args)
     except KeyboardInterrupt:

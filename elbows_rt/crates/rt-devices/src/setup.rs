@@ -9,12 +9,13 @@
 //! hardware/devices/<serial>_calib.toml  per-unit characterization, follows the hardware
 //! ```
 //!
-//! `setup.toml` has one table per device on the rig, keyed by a name you choose. `driver` says what
-//! kind of device it is (`feetech` servos on a USB serial bus, a CAN bus of BLDC drives, an IMU, …);
-//! the other keys are whatever that driver needs. `[robotd]` is reserved for robotd's own settings.
+//! `setup.toml` has one `[devices.<name>]` table per device on the rig, keyed by a name you choose.
+//! `driver` says what kind of device it is (`feetech` servos on a USB serial bus, a CAN bus of BLDC
+//! drives, an IMU, …); the other keys are whatever that driver needs. Other top-level tables hold
+//! tools' settings (`[robotd]`, `[robotlog]`, …).
 //!
 //! ```toml
-//! [motor_bus]
+//! [devices.motor_bus]
 //! driver = "feetech"
 //! usb_serial = "5C93150591"
 //! ```
@@ -39,7 +40,7 @@ pub enum SetupError {
     Missing(PathBuf),
     #[error("{path}: {msg}")]
     Invalid { path: PathBuf, msg: String },
-    #[error("no [{device}] in {path}; have {have:?}")]
+    #[error("no [devices.{device}] in {path}; have {have:?}")]
     NoDevice {
         device: String,
         path: PathBuf,
@@ -51,7 +52,7 @@ pub enum SetupError {
 pub struct Setup {
     path: PathBuf,
     dir: PathBuf,
-    tables: toml::Table,
+    devices: toml::Table,
 }
 
 impl Setup {
@@ -59,18 +60,40 @@ impl Setup {
     pub fn load(path: impl AsRef<Path>) -> Result<Self, SetupError> {
         let path = setup_file(path);
         let text = std::fs::read_to_string(&path).map_err(|_| SetupError::Missing(path.clone()))?;
-        let tables: toml::Table =
+        let mut tables: toml::Table =
             text.parse()
                 .map_err(|e: toml::de::Error| SetupError::Invalid {
                     path: path.clone(),
                     msg: e.to_string(),
                 })?;
+        let invalid = |msg: String| SetupError::Invalid {
+            path: path.clone(),
+            msg,
+        };
         if let Some((name, _)) = tables.iter().find(|(_, v)| !v.is_table()) {
-            let msg = format!("top-level key {name:?} must be a [table], one per device");
-            return Err(SetupError::Invalid { path, msg });
+            return Err(invalid(format!("top-level key {name:?} must be a [table]")));
+        }
+        // The layout before `[devices]`: a device table at the top level.
+        if let Some((name, _)) = tables
+            .iter()
+            .find(|(name, v)| *name != "devices" && v.get("driver").is_some())
+        {
+            return Err(invalid(format!(
+                "[{name}] looks like a device; device tables are now [devices.{name}]"
+            )));
+        }
+        let devices = match tables.remove("devices") {
+            None => toml::Table::new(),
+            Some(toml::Value::Table(devices)) => devices,
+            Some(_) => unreachable!("checked above: every top-level value is a table"),
+        };
+        if let Some((name, _)) = devices.iter().find(|(_, v)| !v.is_table()) {
+            return Err(invalid(format!(
+                "devices.{name} must be a [devices.{name}] table"
+            )));
         }
         let dir = path.parent().map_or_else(PathBuf::new, Path::to_path_buf);
-        Ok(Self { path, dir, tables })
+        Ok(Self { path, dir, devices })
     }
 
     /// The `setup.toml` this was loaded from.
@@ -106,13 +129,13 @@ impl Setup {
 
     /// A device's table.
     pub fn device(&self, name: &str) -> Result<&toml::Table, SetupError> {
-        self.tables
+        self.devices
             .get(name)
             .and_then(|v| v.as_table())
             .ok_or_else(|| SetupError::NoDevice {
                 device: name.into(),
                 path: self.path.clone(),
-                have: self.tables.keys().cloned().collect(),
+                have: self.devices.keys().cloned().collect(),
             })
     }
 
@@ -123,7 +146,7 @@ impl Setup {
             .and_then(|v| v.as_str())
             .ok_or_else(|| SetupError::Invalid {
                 path: self.path.clone(),
-                msg: format!("[{name}] has no string {key:?}"),
+                msg: format!("[devices.{name}] has no string {key:?}"),
             })
     }
 }
@@ -145,7 +168,7 @@ mod tests {
 
     #[test]
     fn loads_by_directory_or_file_and_derives_calibration_paths() {
-        let dir = write("desk", "[motor_bus]\nusb_serial = \"A\"\n");
+        let dir = write("desk", "[devices.motor_bus]\nusb_serial = \"A\"\n");
         let by_dir = Setup::load(&dir).unwrap();
         let by_file = Setup::load(dir.join(SETUP_FILE)).unwrap();
         assert_eq!(by_dir.dir(), by_file.dir());
@@ -162,16 +185,22 @@ mod tests {
 
     #[test]
     fn each_setup_is_its_own_file() {
-        let a = Setup::load(write("desk", "[motor_bus]\nusb_serial = \"A\"\n")).unwrap();
+        let a = Setup::load(write("desk", "[devices.motor_bus]\nusb_serial = \"A\"\n")).unwrap();
         let b = Setup::load(write(
             "lab",
-            "[motor_bus]\nusb_serial = \"B\"\n[imu]\nbus = 1\naddress = 0x68\n",
+            "[devices.motor_bus]\nusb_serial = \"B\"\n[devices.imu]\nbus = 1\naddress = 0x68\n\
+             [robotd]\njoints = []\n",
         ))
         .unwrap();
         assert_eq!(a.device_str("motor_bus", "usb_serial").unwrap(), "A");
         assert_eq!(b.device_str("motor_bus", "usb_serial").unwrap(), "B");
         assert_eq!(b.device("imu").unwrap()["address"].as_integer(), Some(0x68));
         assert!(matches!(a.device("imu"), Err(SetupError::NoDevice { .. })));
+        // Tool settings are not devices.
+        assert!(matches!(
+            b.device("robotd"),
+            Err(SetupError::NoDevice { .. })
+        ));
         assert!(matches!(
             b.device_str("imu", "usb_serial"),
             Err(SetupError::Invalid { .. })
@@ -192,5 +221,19 @@ mod tests {
             Setup::load(write("broken", "[motor_bus\n")),
             Err(SetupError::Invalid { .. })
         ));
+        assert!(matches!(
+            Setup::load(write("loose", "[devices]\nmotor_bus = 1\n")),
+            Err(SetupError::Invalid { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_the_layout_before_devices_tables() {
+        let e = Setup::load(write("old", "[motor_bus]\ndriver = \"feetech\"\n")).unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("device tables are now [devices.motor_bus]"),
+            "{e}"
+        );
     }
 }
