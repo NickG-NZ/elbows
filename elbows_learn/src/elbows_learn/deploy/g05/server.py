@@ -25,6 +25,8 @@ PORT = 8765
 # model load, first-inference warm-up), so keep it warm through a testing session; idle minutes are
 # billed. Set at deploy time: G05_IDLE_MINUTES=5 ... modal deploy ...
 IDLE_MINUTES = int(os.environ.get("G05_IDLE_MINUTES", "20"))
+# Modal GPU type, set at deploy time: G05_GPU=L40S ... modal deploy ...
+GPU = os.environ.get("G05_GPU", "A100-80GB")
 ACTION_STEPS = 32
 
 image = (
@@ -107,7 +109,7 @@ def start_server() -> subprocess.Popen:
 
 
 @app.function(
-    gpu="A100-80GB",
+    gpu=GPU,
     volumes={str(CACHE): volume},
     timeout=3600,
     scaledown_window=IDLE_MINUTES * 60,

@@ -160,3 +160,7 @@ Inference time breakdown — 2026-12-06:
   session doesn't hit cold starts between runs. Cold start is ~1 min: container boot + model load
   before the handshake, then ~44 s first prefill (CUDA library init, fla Triton JIT/autotune). Not
   yet tried: persisting the Triton cache in a Modal volume to shorten the cold start itself.
+- GPU trial (2026-12-06): `G05_GPU` (deploy-time env, default A100-80GB). L40S with CUDA graphs:
+  server ~0.49 s per warm chunk (A100 ~0.43 s), client ~0.73 s either way; peak GPU memory 11.3 GB
+  (mostly weights); actions within 0.05° of the A100's over the played steps. Kept A100 for now.
+  Responses now include `peak_gpu_memory_mb`.

@@ -32,6 +32,9 @@ class TimedInferencer:
             self.profile_next = False
             results, timing, self.profile = profiled(self.inferencer.infer_with_timing, obs_dicts)
         self.timing_ms = {key: float(value) for key, value in timing.items()}
+        torch = sys.modules.get("torch")  # loaded by upstream on the server; absent in local tests
+        if torch is not None and torch.cuda.is_available():
+            self.timing_ms["peak_gpu_memory_mb"] = torch.cuda.max_memory_allocated() / 2**20
         cuda_graphs = sys.modules.get("cuda_graphs")
         if cuda_graphs is not None:
             self.timing_ms.update({f"cuda_graphs_{key}": float(n) for key, n in cuda_graphs.step_counts.items()})
