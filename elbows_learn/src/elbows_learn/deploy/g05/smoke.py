@@ -31,6 +31,7 @@ def main() -> None:
     parser.add_argument("--wrist", type=Path, help="saved wrist-camera frame for wrist_right (default: black)")
     parser.add_argument("--state", type=float, nargs=6, help="model-space joint state (default: zeros)")
     parser.add_argument("--task", default="Pick up the cube and place it in the bowl")
+    parser.add_argument("--profile", type=Path, help="profile one more chunk on the server; write its summary here")
     args = parser.parse_args()
     images = {key: np.zeros((3, 480, 640), dtype=np.uint8) for key in ("exterior", "wrist_right", "wrist_left")}
     if args.exterior:
@@ -67,6 +68,10 @@ def main() -> None:
                 ),
                 flush=True,
             )
+        if args.profile:
+            response = client.request({**observation, "__profile__": True})
+            args.profile.write_text(response.get("profile") or "server returned no profile\n")
+            print(json.dumps({"profile": str(args.profile), "timing_ms": response.get("timing_ms")}), flush=True)
     finally:
         client.close()
 

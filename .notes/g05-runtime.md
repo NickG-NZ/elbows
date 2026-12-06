@@ -116,3 +116,14 @@ Inference time breakdown — 2026-12-06:
   Python each token. Results matched upstream exactly, but the CoT stage got slower (~1190 → ~1450–1600
   ms), so the ban is not the bottleneck. Reverted. Next: profile one chunk (torch profiler) before
   patching anything else in the decode loop.
+- Profiled one warm chunk (2026-12-06; `g05/smoke.py --profile FILE` asks the server to profile the
+  next chunk): ~85,400 CUDA kernel launches but only ~433 ms of GPU kernel time. `cudaLaunchKernel` is
+  the top CPU cost; Qwen3.5's linear-attention Triton ops (FusedRecurrent, LayerNormGated) and
+  ~2,700 `aten::nonzero` calls (each a GPU→CPU sync) follow. No dynamo activity: upstream's
+  `torch.compile(policy)` only wraps `forward()`, but inference calls `policy.predict_action`, which
+  calls the uncompiled module's `forward`, so the whole model runs eagerly. Decoding is launch-bound:
+  ~1,800 kernels per generated token or flow-matching step.
+- Speed-up path: capture the per-token decode step (and the flow-matching step) in CUDA graphs. That
+  needs fixed shapes: a static KV cache for the full-attention layers (the linear-attention state is
+  already fixed-size) and no data-dependent `nonzero` in the step. Expected: GPU-bound at roughly
+  433 ms/46 steps ≈ 5–10 ms per step, so a chunk of ~0.4–0.6 s instead of ~1.6 s. Not started.

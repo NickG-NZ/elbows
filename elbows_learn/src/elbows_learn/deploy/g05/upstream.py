@@ -12,16 +12,60 @@ from transport import ENCODING, decompress_request
 
 
 class TimedInferencer:
-    """Upstream's inferencer, keeping the per-stage timing of its last inference."""
+    """Upstream's inferencer, keeping the per-stage timing of its last inference.
+
+    With `profile_next` set, the next inference runs under the torch profiler and `profile` holds a
+    text summary of it. Profiling runs on the inference thread, where the model's ops execute.
+    """
 
     def __init__(self, inferencer):
         self.inferencer = inferencer
         self.timing_ms: dict[str, float] = {}
+        self.profile_next = False
+        self.profile: str | None = None
 
     def infer(self, obs_dicts):
-        results, timing = self.inferencer.infer_with_timing(obs_dicts)
+        if not self.profile_next:
+            results, timing = self.inferencer.infer_with_timing(obs_dicts)
+        else:
+            self.profile_next = False
+            results, timing, self.profile = profiled(self.inferencer.infer_with_timing, obs_dicts)
         self.timing_ms = {key: float(value) for key, value in timing.items()}
         return results
+
+
+def profiled(infer_with_timing, obs_dicts):
+    """Run one inference under the torch profiler; summarize CPU ops, GPU kernels and recompiles."""
+    import torch
+    from torch._dynamo.utils import counters
+    from torch.profiler import ProfilerActivity, profile
+
+    before = {group: dict(values) for group, values in counters.items()}
+    with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
+        results, timing = infer_with_timing(obs_dicts)
+        torch.cuda.synchronize()
+    events = prof.key_averages()
+    kernels = [e for e in events if e.device_type == torch.autograd.DeviceType.CUDA]
+    gpu_us = sum(e.self_device_time_total for e in kernels)
+    launches = sum(e.count for e in kernels)
+    recompiles = {
+        f"{group}.{key}": value - before.get(group, {}).get(key, 0)
+        for group, values in counters.items()
+        for key, value in values.items()
+        if value != before.get(group, {}).get(key, 0)
+    }
+    summary = "\n\n".join(
+        [
+            (
+                f"total GPU kernel time {gpu_us / 1000:.1f} ms over {launches} kernel launches; "
+                f"forward {timing.get('forward_inference_total_ms', float('nan')):.1f} ms"
+            ),
+            f"dynamo counter changes: {recompiles}",
+            events.table(sort_by="self_cpu_time_total", row_limit=30, max_name_column_width=70),
+            events.table(sort_by="self_device_time_total", row_limit=20, max_name_column_width=70),
+        ]
+    )
+    return results, timing, summary
 
 
 async def chunk_handler(ws, inferencer, processor, action_steps=32, *, upstream):
@@ -34,6 +78,7 @@ async def chunk_handler(ws, inferencer, processor, action_steps=32, *, upstream)
             observation = upstream.unpackb(message)
             if not isinstance(observation, dict) or not observation:
                 raise ValueError("a full observation is required for each chunk")
+            timed.profile_next = bool(observation.pop("__profile__", False))
             if observation.get("__reset__"):
                 policy.reset()
                 await ws.send(upstream.packb({"__reset__": True}))
@@ -55,6 +100,9 @@ async def chunk_handler(ws, inferencer, processor, action_steps=32, *, upstream)
                 # Per-stage model time (prefill, CoT text, flow-matching and token actions), in ms.
                 "timing_ms": timed.timing_ms,
             }
+            if timed.profile is not None:
+                response["profile"] = timed.profile
+                timed.profile = None
             if cot_text is not None:
                 response["cot_text"] = cot_text
             await ws.send(upstream.packb(response))
