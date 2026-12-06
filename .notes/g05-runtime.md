@@ -96,3 +96,19 @@ Deployment organization — 2026-12-04:
   Existing recipe, pose deployment and G0.5 tests: 42 passed.
 - This refactor does not add dataset/task-mixture training or a universal robot
   adaptation interface. Training mixtures remain separate work.
+
+Inference time breakdown — 2026-12-06:
+- The server now returns upstream's per-stage timing (`timing_ms`) and the generated "CoT" text with
+  each chunk; elbows-g05 records them in policy predictions and `g05/smoke.py` prints them. The
+  smoke test accepts saved camera frames (`--exterior`, `--wrist`) and a model-space `--state`.
+- Warm A100 chunk with real rig frames: prefill ~80 ms; CoT stage ~1190 ms; flow matching (10
+  steps) ~330 ms; token action decode ~10 ms; server ~1.63 s; client total ~1.9 s (~0.25 s transport).
+  Cold first chunk: ~44 s, almost all in prefill (torch.compile).
+- For this checkpoint the "CoT" is not reasoning text: it is 36 action tokens
+  (`<right_control_0><action3168>…|`). Flow matching attends to them (`action_attend_cot`), so they
+  are part of the action prediction, not optional commentary. The separate token action decoder
+  finds them already generated and costs ~10 ms; disabling it isn't worth deviating from upstream.
+- ~33 ms per generated token and per flow-matching step is far above what a 2B model needs on an
+  A100, so decoding is dominated by per-step overhead, not GPU bandwidth or compute. A cheaper GPU
+  (L40S, A10G) may be nearly as fast; reducing per-step overhead (CUDA graphs, static KV cache) is
+  the larger latency lever. Neither tried yet.

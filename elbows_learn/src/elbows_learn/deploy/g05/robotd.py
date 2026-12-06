@@ -618,6 +618,12 @@ def _run(args: argparse.Namespace, node: Node, logger: logging.Logger) -> None:
                     server_seconds = getattr(client, "server_seconds", None)
                     if isinstance(server_seconds, (int, float)) and np.isfinite(server_seconds):
                         prediction_fields["server_seconds"] = server_seconds
+                    server_timing_ms = getattr(client, "server_timing_ms", None)
+                    if server_timing_ms:
+                        prediction_fields["server_timing_ms"] = server_timing_ms
+                    cot_text = getattr(client, "cot_text", None)
+                    if cot_text:
+                        prediction["context"]["cot_text"] = cot_text
                     logger.info(
                         "Inference completed in %.1f ms; observation age %.3f s",
                         prediction_fields["inference_ms"],

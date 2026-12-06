@@ -20,8 +20,13 @@ def test_one_request_per_chunk_uses_one_upstream_inference(monkeypatch):
     chunk_handler = importlib.import_module("upstream").chunk_handler
     observations = []
 
+    class Inferencer:
+        def infer_with_timing(self, obs_dicts):
+            return [{}], {"prefill_ms": 1.5, "cot_generate_text_ms": 20.0}
+
     class Policy:
         def __init__(self, inferencer, processor, action_steps):
+            self.inferencer = inferencer
             self.steps = action_steps
             self.step = 0
 
@@ -33,11 +38,12 @@ def test_one_request_per_chunk_uses_one_upstream_inference(monkeypatch):
             if self.need_obs:
                 assert observation
                 observations.append(observation)
+                self.inferencer.infer([observation])
             else:
                 assert observation == {}
             result = {"right_arm": np.full(6, self.step, dtype=np.float32)}
             self.step += 1
-            return result, None
+            return result, "Subtask: pick up the cube"
 
         def reset(self):
             self.step = 0
@@ -67,7 +73,7 @@ def test_one_request_per_chunk_uses_one_upstream_inference(monkeypatch):
                 return data
 
         messages = iter(socket)
-        asyncio.run(chunk_handler(AsyncSocket(), None, None, action_steps=3, upstream=upstream))
+        asyncio.run(chunk_handler(AsyncSocket(), Inferencer(), None, action_steps=3, upstream=upstream))
 
     with serve(handler, "127.0.0.1", 0) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
@@ -78,6 +84,8 @@ def test_one_request_per_chunk_uses_one_upstream_inference(monkeypatch):
                 actions = client.infer({"task": f"task {chunk}"})
                 np.testing.assert_array_equal(actions[:, 0], np.arange(chunk * 3, chunk * 3 + 3))
                 assert client.server_seconds >= 0
+                assert client.server_timing_ms == {"prefill_ms": 1.5, "cot_generate_text_ms": 20.0}
+                assert client.cot_text == "Subtask: pick up the cube"
         finally:
             client.close()
             server.shutdown()

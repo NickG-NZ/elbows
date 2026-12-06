@@ -56,6 +56,10 @@ class PolicyClient:
     def __init__(self, url: str, timeout: float = 30):
         self.timeout = timeout
         self.server_seconds: float | None = None
+        # From the last chunk, when the server reports them: per-stage model time and the model's
+        # chain-of-thought text.
+        self.server_timing_ms: dict[str, float] | None = None
+        self.cot_text: str | None = None
         headers = {}
         endpoint = urlsplit(url)
         if endpoint.scheme == "wss" and (endpoint.hostname or "").endswith(".modal.run"):
@@ -87,6 +91,8 @@ class PolicyClient:
 
     def infer(self, observation: dict) -> np.ndarray:
         self.server_seconds = None
+        self.server_timing_ms = None
+        self.cot_text = None
         if self.metadata.get("action_format") == "chunk-v1":
             response = self.request(observation)
             actions = np.asarray(response.get("action", {}).get("right_arm"), dtype=np.float32)
@@ -95,6 +101,14 @@ class PolicyClient:
             if response.get("need_obs") is not True:
                 raise ValueError("G0.5 chunk response must request a new observation")
             self.server_seconds = response.get("server_seconds")
+            timing = response.get("timing_ms")
+            if isinstance(timing, dict):
+                self.server_timing_ms = {str(key): float(value) for key, value in timing.items()}
+            cot_text = response.get("cot_text")
+            if isinstance(cot_text, list):  # upstream batches it; one observation per request here
+                cot_text = cot_text[0] if cot_text else None
+            if isinstance(cot_text, str):
+                self.cot_text = cot_text
             return actions
         actions = []
         for step in range(self.steps):

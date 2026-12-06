@@ -11,10 +11,24 @@ import numpy as np
 from transport import ENCODING, decompress_request
 
 
+class TimedInferencer:
+    """Upstream's inferencer, keeping the per-stage timing of its last inference."""
+
+    def __init__(self, inferencer):
+        self.inferencer = inferencer
+        self.timing_ms: dict[str, float] = {}
+
+    def infer(self, obs_dicts):
+        results, timing = self.inferencer.infer_with_timing(obs_dicts)
+        self.timing_ms = {key: float(value) for key, value in timing.items()}
+        return results
+
+
 async def chunk_handler(ws, inferencer, processor, action_steps=32, *, upstream):
     """Drain upstream's action cache in-process, returning one complete chunk."""
     await ws.send(upstream.packb({"action_steps": action_steps, "action_format": "chunk-v1"}))
-    policy = upstream.ChunkedPolicyWrapper(inferencer, processor, action_steps=action_steps)
+    timed = TimedInferencer(inferencer)
+    policy = upstream.ChunkedPolicyWrapper(timed, processor, action_steps=action_steps)
     async for message in ws:
         try:
             observation = upstream.unpackb(message)
@@ -38,6 +52,8 @@ async def chunk_handler(ws, inferencer, processor, action_steps=32, *, upstream)
                 "action": {key: np.stack([action[key] for action in actions]) for key in keys},
                 "need_obs": True,
                 "server_seconds": time.monotonic() - started,
+                # Per-stage model time (prefill, CoT text, flow-matching and token actions), in ms.
+                "timing_ms": timed.timing_ms,
             }
             if cot_text is not None:
                 response["cot_text"] = cot_text
