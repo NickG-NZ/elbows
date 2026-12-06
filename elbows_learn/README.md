@@ -13,12 +13,12 @@ uv run --group dev pytest -q elbows_learn/tests
 
 ## Pretrained VLAs
 
-`vla/pi05_libero.py` runs Physical Intelligence's π0.5 (`pi05_libero`, the newest openpi release
+`deploy/pi05/pi05_libero.py` runs Physical Intelligence's π0.5 (`pi05_libero`, the newest openpi release
 with public weights) on LIBERO, a Franka Panda benchmark, on Modal GPUs. It uses openpi's own policy
 server and LIBERO client, pinned to one commit, to reproduce the published 96.85% average.
 
 ```bash
-doppler run -- uv run modal run elbows_learn/src/elbows_learn/vla/pi05_libero.py   # quick: 5 trials/task
+doppler run -- uv run modal run elbows_learn/src/elbows_learn/deploy/pi05/pi05_libero.py   # quick: 5 trials/task
 ```
 
 ## What goes where
