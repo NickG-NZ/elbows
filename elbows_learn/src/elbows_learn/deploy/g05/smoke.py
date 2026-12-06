@@ -32,6 +32,13 @@ def main() -> None:
     parser.add_argument("--state", type=float, nargs=6, help="model-space joint state (default: zeros)")
     parser.add_argument("--task", default="Pick up the cube and place it in the bowl")
     parser.add_argument("--profile", type=Path, help="profile one more chunk on the server; write its summary here")
+    parser.add_argument("--seed", type=int, help="seed the server's sampling before every chunk")
+    parser.add_argument("--print-actions", action="store_true", help="include each chunk's actions in the output")
+    parser.add_argument(
+        "--alternate-decode-graphs",
+        action="store_true",
+        help="alternate graphed and upstream decoding between chunks, to compare them in one container",
+    )
     args = parser.parse_args()
     images = {key: np.zeros((3, 480, 640), dtype=np.uint8) for key in ("exterior", "wrist_right", "wrist_left")}
     if args.exterior:
@@ -53,6 +60,10 @@ def main() -> None:
         print(json.dumps({**client.metadata, "frequency": args.frequency, "saved_images": saved}), flush=True)
         for chunk in range(args.chunks):
             started = time.monotonic()
+            if args.seed is not None:
+                observation["__seed__"] = args.seed
+            if args.alternate_decode_graphs:
+                observation["__decode_graphs__"] = chunk % 2 == 1
             actions = client.infer(observation)
             print(
                 json.dumps(
@@ -64,6 +75,7 @@ def main() -> None:
                         "cot_text": client.cot_text,
                         "shape": list(actions.shape),
                         "finite": bool(np.isfinite(actions).all()),
+                        **({"actions": actions.tolist()} if args.print_actions else {}),
                     }
                 ),
                 flush=True,

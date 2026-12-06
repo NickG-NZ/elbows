@@ -133,3 +133,17 @@ Inference time breakdown — 2026-12-06:
   graph breaks at the fla linear-attention ops in every layer, leaving small compiled pieces whose
   guard overhead outweighs fusion. Reverted. Next: capture the decode and flow-matching steps
   directly with torch.cuda.CUDAGraph (no dynamo), which needs a static KV cache and no `nonzero`.
+- CUDA-graph decoding (2026-12-06, `deploy/g05/decode_graphs.py`, installed by `upstream.py`):
+  upstream's batched decode loop runs (G05Policy turns BAR off at runtime). Each one-token decode step
+  is captured once as a CUDA graph over a fixed-size cache (full-attention K/V written at a position
+  index, unused slots masked; GatedDeltaNet states in static buffers) and replayed; the end of
+  decoding rebuilds upstream's extended cache for flow matching. Per-step snapshot/restore of
+  finished rows is skipped when the batch is 1 (exact: nothing is ever finished mid-decode).
+  Same container, same frames, alternating chunks: tokens ~1490 → ~265 ms, server total ~2.13 →
+  ~0.89 s, first graphed chunk +~0.4 s for capture. Generated tokens identical. With a fixed seed,
+  actions differ from upstream's by mean 0.004–0.045° per joint, ≤0.02° over the first 16 steps,
+  rising to 0.35° (wrist_flex) by step 32: bf16 rounding, not a cache error.
+- Timings vary a lot between containers (the same eager code measured CoT ~930–1500 ms on
+  different deployments), so compare versions within one container: `smoke.py
+  --alternate-decode-graphs` switches per request; `--seed` and `--print-actions` compare actions.
+- Next: the same capture for the 10 flow-matching steps (~330–470 ms now).
