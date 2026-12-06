@@ -7,15 +7,14 @@ import pytest
 
 try:
     import msgpack
-    from elbows_learn.deploy.g05.protocol import PolicyClient, pack, unpack
-    from elbows_learn.deploy.g05.robotd import (
-        JOINTS,
-        JointMapping,
+    from elbows_learn.deploy.chunk_node import (
         constrain_actions,
         remaining_actions,
         require_fresh,
         setup_robot_name,
     )
+    from elbows_learn.deploy.g05.protocol import PolicyClient, pack, unpack
+    from elbows_learn.deploy.g05.robotd import G05, JOINTS
     from websockets.sync.server import serve
 except ImportError:
     pytest.skip("requires the g05 extra", allow_module_level=True)
@@ -36,7 +35,7 @@ def test_upstream_numpy_wire_format():
 
 @pytest.mark.parametrize("compressed", [False, True])
 def test_cached_server_steps_become_chunk(compressed):
-    from elbows_learn.deploy.g05.transport import ENCODING, decompress_request
+    from elbows_learn.deploy.transport import ENCODING, decompress_request
 
     requests = []
 
@@ -74,17 +73,17 @@ def test_cached_server_steps_become_chunk(compressed):
 
 
 def test_mapping_includes_independent_gripper_scale():
-    mapping = JointMapping([57, -57, 57, 57, 57, 100], [0, 90, 90, 0, 0, -10], JOINTS)
+    mapping = G05.mapping([57, -57, 57, 57, 57, 100], [0, 90, 90, 0, 0, -10], JOINTS)
     robot = np.array([0, -0.5, 0.5, 0, 0, 0.2])
     model = mapping.to_model(robot)
     assert model[-1] == 10
     np.testing.assert_allclose(mapping.to_robot(model[None], robot)[0], robot, atol=1e-6)
     with pytest.raises(ValueError):
-        JointMapping([0] * 6, [0] * 6, JOINTS)
+        G05.mapping([0] * 6, [0] * 6, JOINTS)
 
 
 def test_plans_preserve_other_joints_and_bound_motion():
-    mapping = JointMapping(np.ones(6), np.zeros(6), [*reversed(JOINTS), "extra"])
+    mapping = G05.mapping(np.ones(6), np.zeros(6), [*reversed(JOINTS), "extra"])
     command = np.zeros(7)
     command[-1] = 0.7
     actions = mapping.to_robot(np.ones((4, 6)), command)
@@ -132,8 +131,10 @@ def test_runner_reads_topics_and_publishes_only_when_requested(
     import time
     from types import SimpleNamespace
 
+    from elbows_learn.deploy import chunk_node
+    from elbows_learn.deploy.chunk_node import clock_ns, run
     from elbows_learn.deploy.g05 import robotd as g05
-    from elbows_learn.deploy.g05.robotd import JOINTS, clock_ns, run
+    from elbows_learn.deploy.g05.robotd import G05, JOINTS
 
     config = tmp_path / "setup.toml"
     config.write_text("""[robotd]
@@ -221,7 +222,7 @@ offset = [0, 0, 0, 0, 0, 0]
         def close(self):
             pass
 
-    monkeypatch.setattr(g05, "Node", Node)
+    monkeypatch.setattr(chunk_node, "Node", Node)
     monkeypatch.setattr(g05, "PolicyClient", Client)
 
     def warm_up(*args):
@@ -235,7 +236,7 @@ offset = [0, 0, 0, 0, 0, 0]
         calls.append("confirmed")
         return ""
 
-    monkeypatch.setattr(g05, "warm_up", warm_up)
+    monkeypatch.setattr(chunk_node, "warm_up", warm_up)
     monkeypatch.setattr("builtins.input", confirm)
     args = SimpleNamespace(
         setup=tmp_path,
@@ -249,19 +250,19 @@ offset = [0, 0, 0, 0, 0, 0]
     )
     if execute and stale:
         with pytest.raises(ValueError, match="deadline|too late|stale"):
-            run(args)
+            run(args, G05)
         assert plans == []
         assert len(requests) <= 1  # never retry an armed request that missed its deadline
         assert "hold" in calls
         return
     if frozen_cameras and stale:
         with pytest.raises(ValueError, match="stale"):  # a frozen camera soon exceeds the 8 ms age limit
-            run(args)
+            run(args, G05)
         assert any(event["event"] == "observations_invalid" for event in diagnostics)
         assert diagnostics[-1]["event"] == "policy_stopped"
         assert diagnostics[-1]["reason"] == "error"
         return
-    run(args)
+    run(args, G05)
     if single_chunk and stop_start and not stale:
         assert len(predictions) == 1
         assert len(plans) == int(execute)
@@ -315,7 +316,8 @@ offset = [0, 0, 0, 0, 0, 0]
 
 
 def test_setup_uses_robotd_limits_in_policy_joint_order(tmp_path):
-    from elbows_learn.deploy.g05.robotd import JOINTS, load_setup
+    from elbows_learn.deploy.chunk_node import load_setup
+    from elbows_learn.deploy.g05.robotd import G05, JOINTS
 
     path = tmp_path / "setup.toml"
     path.write_text("""[robotd]
@@ -329,14 +331,14 @@ max_speed_rad_s = 0.3
 [policies.g05]
 frequency = 15
 """)
-    config, limits = load_setup(tmp_path)
+    config, limits = load_setup(tmp_path, G05)
     assert len(JOINTS) == 6
     assert config["frequency"] == 15
     np.testing.assert_array_equal(limits["lower"], [-6, -5, -4, -3, -2, -1])
     np.testing.assert_array_equal(limits["upper"], [6, 5, 4, 3, 2, 1])
     assert limits["max_speed"] == 0.3
     assert limits["max_observation_age"] == pytest.approx(0.18)
-    _, from_file = load_setup(path)
+    _, from_file = load_setup(path, G05)
     np.testing.assert_array_equal(from_file["upper"], limits["upper"])
 
 
@@ -345,7 +347,7 @@ frequency = 15
     [("wss://elbows-g05-serve.modal.run", True), ("wss://example.com", False), ("ws://localhost:8765", False)],
 )
 def test_modal_credentials_only_sent_to_secure_modal_endpoint(monkeypatch, url, authenticated):
-    from elbows_learn.deploy.g05 import protocol as g05_protocol
+    from elbows_learn.deploy import protocol as shared_protocol
 
     monkeypatch.setenv("MODAL_KEY", "test-key")
     monkeypatch.setenv("MODAL_SECRET", "test-secret")
@@ -362,7 +364,7 @@ def test_modal_credentials_only_sent_to_secure_modal_endpoint(monkeypatch, url, 
         captured.update(kwargs)
         return Socket()
 
-    monkeypatch.setattr(g05_protocol, "connect", connect)
+    monkeypatch.setattr(shared_protocol, "connect", connect)
     client = PolicyClient(url)
     client.close()
     assert captured["additional_headers"] == (
@@ -371,7 +373,7 @@ def test_modal_credentials_only_sent_to_secure_modal_endpoint(monkeypatch, url, 
 
 
 def test_modal_compression_preserves_full_camera_observation():
-    from elbows_learn.deploy.g05.transport import MAX_MESSAGE_BYTES, compress_request, decompress_request
+    from elbows_learn.deploy.transport import MAX_MESSAGE_BYTES, compress_request, decompress_request
 
     rng = np.random.default_rng(42)
     observation = {
@@ -392,9 +394,9 @@ def test_modal_compression_preserves_full_camera_observation():
 def test_compressed_observation_rejects_truncation_and_expansion():
     import zlib
 
-    from elbows_learn.deploy.g05.transport import MAX_OBSERVATION_BYTES, PREFIX, compress_request, decompress_request
+    from elbows_learn.deploy.transport import MAX_OBSERVATION_BYTES, PREFIX, compress_request, decompress_request
 
-    with pytest.raises(ValueError, match="Invalid"):
+    with pytest.raises(ValueError, match="invalid"):
         decompress_request(compress_request(b"observation")[:-1])
     with pytest.raises(ValueError, match="8 MiB"):
         decompress_request(PREFIX + zlib.compress(bytes(MAX_OBSERVATION_BYTES + 1)))
@@ -402,7 +404,7 @@ def test_compressed_observation_rejects_truncation_and_expansion():
 
 def test_mapping_reorders_both_directions_and_preserves_unmapped_commands():
     names = ["extra", *reversed(JOINTS)]
-    mapping = JointMapping([2, -3, 4, -5, 6, 100], [1, 2, 3, 4, 5, -10], names)
+    mapping = G05.mapping([2, -3, 4, -5, 6, 100], [1, 2, 3, 4, 5, -10], names)
     state = np.array([0.7, 0.2, 0.1, 0.3, 0.4, 0.5, 0.6])
     expected = state[[6, 5, 4, 3, 2, 1]] * mapping.scale + mapping.offset
     np.testing.assert_allclose(mapping.to_model(state), expected)
@@ -414,13 +416,13 @@ def test_mapping_reorders_both_directions_and_preserves_unmapped_commands():
     np.testing.assert_allclose(result[:, 0], 0.9)
     for names in [JOINTS[:-1], [*JOINTS, JOINTS[0]]]:
         with pytest.raises(ValueError, match="unique|has no joints"):
-            JointMapping(np.ones(6), np.zeros(6), names)
+            G05.mapping(np.ones(6), np.zeros(6), names)
 
 
 def test_stop_start_rejects_motion_or_loss_of_hold():
     from types import SimpleNamespace
 
-    from elbows_learn.deploy.g05.robotd import require_stationary
+    from elbows_learn.deploy.chunk_node import require_stationary
 
     observed = SimpleNamespace(q_meas=np.zeros(6), mode="hold")
     current = SimpleNamespace(q_meas=np.full(6, np.deg2rad(1)), mode="hold")

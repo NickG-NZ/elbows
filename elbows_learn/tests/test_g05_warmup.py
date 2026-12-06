@@ -6,13 +6,14 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from elbows_learn.deploy import chunk_node
 from elbows_learn.deploy.g05 import robotd as g05
 
 
 @pytest.mark.parametrize("failure", [None, "slow", "infer", "reset", "interrupt"])
 def test_warmup_discards_outputs_checks_second_latency_and_resets(monkeypatch, failure):
     now = [1_000_000_000]
-    monkeypatch.setattr(g05, "clock_ns", lambda: now[0])
+    monkeypatch.setattr(chunk_node, "clock_ns", lambda: now[0])
     requests = []
     resets = []
 
@@ -39,18 +40,20 @@ def test_warmup_discards_outputs_checks_second_latency_and_resets(monkeypatch, f
             resets.append(request)
             return {} if failure == "reset" else {"__reset__": True}
 
-    mapping = g05.JointMapping(np.ones(6), np.zeros(6), g05.JOINTS)
+    mapping = g05.G05.mapping(np.ones(6), np.zeros(6), g05.JOINTS)
+    config = {"zero_camera_slots": ["wrist_left"]}
+
+    def make_request(state, frames):
+        return g05.inference_request(state, frames, mapping.to_model(state.q_meas), config, "white block", 15)
+
     with ThreadPoolExecutor(1) as worker:
 
         def run():
-            return g05.warm_up(
+            return chunk_node.warm_up(
                 Client(),
                 worker,
                 Observations(),
-                mapping,
-                {"zero_camera_slots": ["wrist_left"]},
-                "white block",
-                15,
+                make_request,
                 0.45,
                 0.1,
                 4.5,

@@ -127,6 +127,22 @@ scale = [57.295779513, -57.295779513, 57.295779513, 57.295779513, 57.295779513, 
 offset = [0, 90, 90, 0, 0, 0]
 # Joint bounds/speed/observation-age limit come from robotd.plan and robotd.safety.
 
+[policies.groot]
+# GR00T N1.7 SO-101 checkpoint; see docs/groot-runtime.md. Defaults: 30 Hz, continuous.
+execution_mode = "stop_start"
+max_observation_skew = 0.1
+
+[policies.groot.cameras]
+front = "scene_camera"
+wrist = "wrist_camera"
+
+[policies.groot.mapping]
+verified = false
+# Same model coordinates as G0.5's SO-101 checkpoint (LeRobot's older degree convention, gripper
+# 0-100): start from this rig's verified [policies.g05.mapping] and confirm it on the rig.
+scale = [57.295779513, -57.295779513, 57.295779513, 57.295779513, 57.295779513, 57.295779513]
+offset = [0, 90, 90, 0, 0, 0]
+
 # --- Recorder (robotlog --setup this-directory) -----------------------------------------------------
 [robotlog]
 output_dir = "recordings"       # relative to this setup directory; filenames generated per run

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from elbows_learn.deploy import chunk_node
 from elbows_learn.deploy.g05 import robotd as g05
 
 
@@ -41,7 +42,7 @@ def run_policy(
 
         def subscriber(self, topic):
             def latest():
-                stamp = g05.clock_ns()
+                stamp = chunk_node.clock_ns()
                 if topic.startswith("camera/"):
                     return SimpleNamespace(stamp_ns=stamp, rgb=np.zeros((4, 5, 3), dtype=np.uint8))
                 return SimpleNamespace(
@@ -65,7 +66,7 @@ def run_policy(
             pass
 
         def infer(self, request):
-            request_times.append(g05.clock_ns())
+            request_times.append(chunk_node.clock_ns())
             time.sleep(infer_seconds)
             return np.zeros((chunk_length, 6)) if actions is None else actions
 
@@ -82,10 +83,10 @@ def run_policy(
         **config_overrides,
     }
     setup_limits = {"lower": [-2] * 6, "upper": [2] * 6, **(limits or {})}
-    monkeypatch.setattr(g05, "load_setup", lambda _: (config, setup_limits))
-    monkeypatch.setattr(g05, "Node", Node)
+    monkeypatch.setattr(chunk_node, "load_setup", lambda *_: (config, setup_limits))
+    monkeypatch.setattr(chunk_node, "Node", Node)
     monkeypatch.setattr(g05, "PolicyClient", Client)
-    monkeypatch.setattr(g05, "warm_up", lambda *args: warm_age_s)
+    monkeypatch.setattr(chunk_node, "warm_up", lambda *args: warm_age_s)
     monkeypatch.setattr("builtins.input", lambda _: "")
     args = SimpleNamespace(
         robot="test",
@@ -97,7 +98,7 @@ def run_policy(
         duration=duration,
         chunks=chunks,
     )
-    g05.run(args)
+    chunk_node.run(args, g05.G05)
     return plans, predictions, request_times
 
 
@@ -172,9 +173,9 @@ def test_crossfade_eases_from_the_previous_plan_onto_new_targets():
     # The previous plan moves joint 0 at 1 rad per waypoint from t0 = 0; the new targets hold at 10.
     previous = (0, dt, np.repeat(np.arange(6.0)[:, None], 6, axis=1))
     targets = np.full((6, 6), 10.0)
-    np.testing.assert_array_equal(g05.crossfade(None, 200, dt, targets, 3), targets)
-    np.testing.assert_array_equal(g05.crossfade(previous, 200, dt, targets, 0), targets)
-    blended = g05.crossfade(previous, 200, dt, targets, 3)[:, 0]
+    np.testing.assert_array_equal(chunk_node.crossfade(None, 200, dt, targets, 3), targets)
+    np.testing.assert_array_equal(chunk_node.crossfade(previous, 200, dt, targets, 0), targets)
+    blended = chunk_node.crossfade(previous, 200, dt, targets, 3)[:, 0]
     # Targets are for 300, 400, ...: the old plan is at 3, 4, 5, then held at its last waypoint.
     np.testing.assert_allclose(blended[:3], [0.75 * 3 + 0.25 * 10, 0.5 * 4 + 0.5 * 10, 0.25 * 5 + 0.75 * 10])
     np.testing.assert_array_equal(blended[3:], 10.0)
@@ -183,9 +184,9 @@ def test_crossfade_eases_from_the_previous_plan_onto_new_targets():
 
 def test_plan_position_interpolates_and_holds_past_the_ends():
     waypoints = np.array([[0.0] * 6, [2.0] * 6])
-    np.testing.assert_allclose(g05.plan_position(1000, 100, waypoints, 1050), 1.0)
-    np.testing.assert_allclose(g05.plan_position(1000, 100, waypoints, 900), 0.0)
-    np.testing.assert_allclose(g05.plan_position(1000, 100, waypoints, 5000), 2.0)
+    np.testing.assert_allclose(chunk_node.plan_position(1000, 100, waypoints, 1050), 1.0)
+    np.testing.assert_allclose(chunk_node.plan_position(1000, 100, waypoints, 900), 0.0)
+    np.testing.assert_allclose(chunk_node.plan_position(1000, 100, waypoints, 5000), 2.0)
 
 
 def test_continuous_blending_starts_each_plan_on_the_previous_one(monkeypatch):

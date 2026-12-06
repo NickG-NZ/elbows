@@ -87,6 +87,26 @@ verified = true
 scale = [57.309771156, -57.309771156, 57.309771156, 57.309771156, 57.309771156, 46.332526432438]
 offset = [3.96, 88.285714286, 97.076923077, -0.175824176, -3.516483516, 9.665955934613]
 
+[policies.groot]
+# GR00T N1.7 SO-101 checkpoint (docs/groot-runtime.md): 16 actions per chunk at 30 Hz (0.53 s).
+# Stop-start to begin with: warm round trips (~0.5 s) leave continuous mode no margin.
+frequency = 30
+execution_mode = "stop_start"
+settle_seconds = 0.5
+max_observation_skew = 0.1
+
+[policies.groot.cameras]
+front = "scene_camera"
+wrist = "wrist_camera"
+
+[policies.groot.mapping]
+verified = false
+# Copied from [policies.g05.mapping]: the checkpoint's training data uses the same coordinates
+# (LeRobot's older degree convention, gripper 0..100). Inferred from its datasets' statistics,
+# not yet confirmed on this rig; see .notes/groot-runtime.md.
+scale = [57.309771156, -57.309771156, 57.309771156, 57.309771156, 57.309771156, 46.332526432438]
+offset = [3.96, 88.285714286, 97.076923077, -0.175824176, -3.516483516, 9.665955934613]
+
 # --- Recorder (robotlog --setup this-directory) -----------------------------------------------------
 [robotlog]
 output_dir = "recordings"       # relative to this setup directory; filenames generated per run

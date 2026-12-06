@@ -8,30 +8,14 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import time
-from urllib.parse import urlsplit
 
 import numpy as np
-from websockets.sync.client import connect
 
-from elbows_learn.deploy.g05.protocol import pack, unpack
-from elbows_learn.deploy.g05.transport import ENCODING, compress_request
+from elbows_learn.deploy.groot.robotd import GrootClient
 
-JOINT_COUNT = 6
 # A plausible mid-range pose in the checkpoint's units (its training state means, rounded).
 SYNTHETIC_STATE = np.array([2.0, 121.0, 117.0, 56.0, 20.0, 14.0], dtype=np.float32)
-
-
-def modal_headers(url: str) -> dict[str, str]:
-    endpoint = urlsplit(url)
-    if endpoint.scheme != "wss" or not (endpoint.hostname or "").endswith(".modal.run"):
-        return {}
-    key = os.environ.get("MODAL_KEY")
-    secret = os.environ.get("MODAL_SECRET")
-    if not key or not secret:
-        raise ValueError("Modal proxy authentication requires MODAL_KEY and MODAL_SECRET")
-    return {"Modal-Key": key, "Modal-Secret": secret}
 
 
 def main() -> None:
@@ -48,39 +32,23 @@ def main() -> None:
         "state": SYNTHETIC_STATE,
         "task": arguments.task,
     }
-    socket = connect(
-        arguments.server,
-        open_timeout=arguments.timeout,
-        max_size=8 * 1024 * 1024,
-        proxy=None,
-        additional_headers=modal_headers(arguments.server),
-    )
+    client = GrootClient(arguments.server, timeout=arguments.timeout)
     try:
-        metadata = unpack(socket.recv(timeout=arguments.timeout))
-        if metadata.get("action_format") != "chunk-v1" or metadata.get("request_encoding") != ENCODING:
-            raise RuntimeError(f"unexpected server handshake: {metadata}")
-        print(json.dumps({**metadata, "synthetic_observations": True}), flush=True)
-        payload = compress_request(pack(observation))
+        print(json.dumps({**client.metadata, "synthetic_observations": True}), flush=True)
         for chunk in range(arguments.chunks):
             started = time.monotonic()
-            socket.send(payload)
-            response = unpack(socket.recv(timeout=arguments.timeout))
-            seconds = time.monotonic() - started
-            actions = np.asarray(response["action"]["joints"], dtype=np.float32)
-            if actions.shape != (metadata["action_steps"], JOINT_COUNT):
-                raise RuntimeError(f"unexpected chunk shape {actions.shape}")
+            actions = client.infer(observation)
             report = {
                 "chunk": chunk,
-                "seconds": round(seconds, 3),
-                "server_seconds": round(response["server_seconds"], 3),
+                "seconds": round(time.monotonic() - started, 3),
+                "server_seconds": client.server_seconds,
                 "shape": list(actions.shape),
-                "finite": bool(np.isfinite(actions).all()),
                 "first": np.round(actions[0], 1).tolist(),
                 "last": np.round(actions[-1], 1).tolist(),
             }
             print(json.dumps(report), flush=True)
     finally:
-        socket.close()
+        client.close()
 
 
 if __name__ == "__main__":

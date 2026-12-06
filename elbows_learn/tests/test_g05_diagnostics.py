@@ -10,6 +10,7 @@ import pytest
 pytest.importorskip("elbows_rt")
 pytest.importorskip("msgpack")
 
+from elbows_learn.deploy import chunk_node
 from elbows_learn.deploy.diagnostics import policy_diagnostics
 from elbows_learn.deploy.g05 import robotd as g05
 
@@ -69,7 +70,7 @@ def test_run_records_failures_and_attempts_cleanup(tmp_path, monkeypatch, capsys
 
         def current_state(self):
             return SimpleNamespace(
-                stamp_ns=g05.clock_ns(), mode="hold", plans_rejected=0, q_meas=np.zeros(6), q_cmd=np.zeros(6)
+                stamp_ns=chunk_node.clock_ns(), mode="hold", plans_rejected=0, q_meas=np.zeros(6), q_cmd=np.zeros(6)
             )
 
         def poll(self):
@@ -107,9 +108,9 @@ def test_run_records_failures_and_attempts_cleanup(tmp_path, monkeypatch, capsys
         "mapping": {"verified": True, "scale": [1] * 6, "offset": [0] * 6},
         "zero_camera_slots": [],
     }
-    monkeypatch.setattr(g05, "load_setup", lambda _: (config, {"lower": [-2] * 6, "upper": [2] * 6}))
-    monkeypatch.setattr(g05, "Node", Node)
-    monkeypatch.setattr(g05, "Observations", Observations)
+    monkeypatch.setattr(chunk_node, "load_setup", lambda *_: (config, {"lower": [-2] * 6, "upper": [2] * 6}))
+    monkeypatch.setattr(chunk_node, "Node", Node)
+    monkeypatch.setattr(chunk_node, "Observations", Observations)
     monkeypatch.setattr(g05, "PolicyClient", Client)
 
     def warm_up(*args):
@@ -122,7 +123,7 @@ def test_run_records_failures_and_attempts_cleanup(tmp_path, monkeypatch, capsys
             raise KeyboardInterrupt
         return ""
 
-    monkeypatch.setattr(g05, "warm_up", warm_up)
+    monkeypatch.setattr(chunk_node, "warm_up", warm_up)
     monkeypatch.setattr("builtins.input", confirm)
     args = SimpleNamespace(
         robot="test",
@@ -136,28 +137,28 @@ def test_run_records_failures_and_attempts_cleanup(tmp_path, monkeypatch, capsys
     )
     if failure in ("warmup", "confirmation"):
         with pytest.raises(RuntimeError if failure == "warmup" else KeyboardInterrupt):
-            g05.run(args)
+            chunk_node.run(args, g05.G05)
         assert not predictions
         assert "hold" not in calls and "enable" not in calls
         assert calls[-1] == "close"
         return
     if failure == "hold_refused":
-        g05.run(args)
+        chunk_node.run(args, g05.G05)
         hold = next(event for event in events if event["event"] == "hold_result")
         assert hold["severity"] == "error" and hold["ok"] is False
     elif failure == "joint_limits":
-        g05.run(args)
+        chunk_node.run(args, g05.G05)
         assert predictions[0]["context"]["outcome"] == "published"
         np.testing.assert_array_equal(predictions[0]["actions"], np.full((2, 6), 3.0))
         assert np.max(predictions[0]["context"]["plan"]["waypoints"]) <= 2
     elif failure == "interrupt":
         with pytest.raises(KeyboardInterrupt):
-            g05.run(args)
+            chunk_node.run(args, g05.G05)
         assert any(event["event"] == "policy_interrupted" for event in events)
         assert events[-1]["reason"] == "interrupted"
     else:
         with pytest.raises(RuntimeError, match="private-password"):
-            g05.run(args)
+            chunk_node.run(args, g05.G05)
         expected_event = {"inference": "inference_failed", "hold": "hold_failed", "close": "server_close_failed"}[
             failure
         ]

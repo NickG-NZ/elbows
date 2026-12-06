@@ -22,9 +22,13 @@ robot through robotd; a `sim.py`, where present, runs the same adapter in simula
 
 - `deploy/g05/` is the G0.5/SO-101 integration. `robotd.py` is the robot-host node:
   it sends images, joint state and a runtime language instruction to the inference
-  server and translates its action chunks into joint-position plans. `server.py`,
-  `upstream.py`, `protocol.py` and `transport.py` implement serving and transport;
-  `smoke.py` checks a server with synthetic observations.
+  server and translates its action chunks into joint-position plans. `server.py` and
+  `upstream.py` serve the pinned upstream model on Modal; `protocol.py` is its client,
+  which also speaks upstream's per-step protocol; `smoke.py` checks a server with
+  synthetic observations. See docs/g05-runtime.md.
+- `deploy/groot/` is the GR00T N1.7/SO-101 integration, with the same layout:
+  `robotd.py` (node), `server.py` and `policy_server.py` (Modal service around
+  upstream `Gr00tPolicy`) and `smoke.py`. See docs/groot-runtime.md.
 - `deploy/so101_pose/` is the SO-101 pose MLP integration. `policy.py` implements its
   observation/action conventions, goals and position deadband. `robotd.py` is its
   hardware runner; `sim.py` evaluates that same adapter in the SO-101 pose
@@ -38,6 +42,18 @@ Shared by joint-position nodes, without being an interface they must implement:
   `JointObservation` and a per-step limit.
 - `deploy/diagnostics.py`: `policy_diagnostics` logs a run to the terminal and the
   node's diagnostics.
+- `deploy/chunk_node.py`: the node for models that predict chunks of joint positions
+  from camera images, joint state and an instruction (G0.5, GR00T). A model module
+  describes itself with a `ChunkPolicy` (its joints, camera slots, default rate,
+  request format and client) and calls `main`. The node handles the per-joint affine
+  mapping to robotd radians, observation freshness, warm-up, dry run versus
+  confirmed execution, stop-start and continuous replanning, skipping elapsed
+  actions, crossfading, joint and speed limits, and prediction recording. Settings
+  come from `[policies.<name>]` in the rig's `setup.toml`.
+- `deploy/protocol.py` and `deploy/transport.py`: the WebSocket chunk protocol
+  (msgpack with numpy arrays; one observation in, one complete chunk out) and its
+  lossless compressed request envelope for Modal's 2 MiB message limit. Servers
+  copy `transport.py` into their image.
 
 ## Diagnostics, recordings and latency
 

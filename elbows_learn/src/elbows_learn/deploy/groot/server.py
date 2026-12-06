@@ -44,7 +44,7 @@ image = (
         f"cd {ROOT} && .venv/bin/python -c 'import gr00t.policy.gr00t_policy, websockets'",
     )
     .env({"PYTHONUNBUFFERED": "1", "HF_HOME": str(CACHE / "hf")})
-    .add_local_file(DEPLOY.parent / "g05" / "transport.py", "/opt/elbows/transport.py")
+    .add_local_file(DEPLOY.parent / "transport.py", "/opt/elbows/transport.py")
     .add_local_file(DEPLOY / "policy_server.py", "/opt/elbows/policy_server.py")
 )
 app = modal.App("elbows-groot", image=image)

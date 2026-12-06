@@ -9,13 +9,16 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from elbows_learn.deploy import protocol as shared_protocol
 from elbows_learn.deploy.g05 import protocol as g05_protocol
 from elbows_learn.deploy.g05.protocol import PolicyClient, pack, unpack
-from elbows_learn.deploy.g05.transport import ENCODING, decompress_request
+from elbows_learn.deploy.transport import ENCODING, decompress_request
 from websockets.sync.server import serve
 
 
 def test_one_request_per_chunk_uses_one_upstream_inference(monkeypatch):
+    # The Modal image puts upstream.py and transport.py side by side in /opt/elbows.
+    monkeypatch.syspath_prepend(str(Path(shared_protocol.__file__).parent))
     monkeypatch.syspath_prepend(str(Path(g05_protocol.__file__).parent))
     chunk_handler = importlib.import_module("upstream").chunk_handler
     observations = []
@@ -98,6 +101,8 @@ def test_one_request_per_chunk_uses_one_upstream_inference(monkeypatch):
 def test_rejects_incomplete_or_invalid_chunks(actions):
     client = object.__new__(PolicyClient)
     client.steps = 3
+    client.action_key = "right_arm"
+    client.joint_count = 6
     client.metadata = {"action_format": "chunk-v1"}
     client.request = lambda _: {"action": {"right_arm": actions}, "need_obs": True}
     with pytest.raises(ValueError, match="complete finite"):

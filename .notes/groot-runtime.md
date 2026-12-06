@@ -42,5 +42,23 @@ Live inference verified on 2026-12-06 (synthetic observations, no robot):
 - At 30 Hz (the usual rate for LeRobot SO-101 datasets; not confirmed for every training
   dataset), 16 steps last ~0.53 s, so warm total latency is just inside one chunk.
 
-Next: a robotd node with a verified joint mapping from our URDF radians to the checkpoint's
-degrees, sharing the G0.5 node's chunk execution, freshness checks and plan publication.
+Robot node — 2026-12-06 (hardware-free; nothing ran on the rig):
+- The G0.5 node's machinery moved to `deploy/chunk_node.py`; each model supplies a
+  `ChunkPolicy` (joints, camera slots, default rate, request format, client). The wire protocol
+  and zlib envelope moved to `deploy/protocol.py` and `deploy/transport.py`. G0.5 behavior is
+  unchanged; its tests now patch `chunk_node`. `elbows-groot` is the GR00T node.
+- Coordinates: 10 of robocurve's 39 training datasets sampled (meta/episodes_stats.jsonl). All
+  are LeRobot v2.1, 30 fps, `main_*` joint names: LeRobot's older calibration convention.
+  Shoulder lift peaks ~190-197 and elbow ~170-185 (folded), shoulder pan centred near 0, gripper
+  about -4..83 (0..100 linear). G0.5's SO-101 mapping (offsets [0, 90, 90, 0, 0, 0], shoulder lift
+  negated) converts current LeRobot degrees to that same convention, so the rig's verified G0.5
+  mapping is copied to `[policies.groot.mapping]`, `verified = false` until confirmed on the rig.
+  Wrist roll is inconsistent across datasets (means from -95 to +105): expect poor wrist roll.
+- Rig config: 30 Hz, stop-start, settle 0.5 s. Continuous mode needs a chunk to outlast 1.5x
+  the warm round trip (~0.5 s), but 16 actions at 30 Hz last 0.53 s.
+- Live smoke through the new `GrootClient` after redeploying: warm 0.11 s server,
+  0.42-0.58 s total (synthetic noise frames, so transport is an upper bound).
+
+Next (needs the user at the rig): a dry run with real cameras to check the observed state
+against the training ranges and measure real round trips; then confirm the mapping and set
+`verified = true`; then a supervised `--execute --chunks 1`.

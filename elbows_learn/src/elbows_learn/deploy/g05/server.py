@@ -42,7 +42,7 @@ image = (
         f"cd {ROOT} && PYTHONPATH={ROOT / 'src'} .venv/bin/python scripts/serve_policy.py --help",
     )
     .env({"PYTHONPATH": str(ROOT / "src"), "PYTHONUNBUFFERED": "1", "HF_HOME": "/models/hf"})
-    .add_local_file(Path(__file__).with_name("transport.py"), "/opt/elbows/transport.py")
+    .add_local_file(Path(__file__).parent.parent / "transport.py", "/opt/elbows/transport.py")
     .add_local_file(Path(__file__).with_name("upstream.py"), "/opt/elbows/upstream.py")
     .add_local_file(Path(__file__).with_name("cuda_graphs.py"), "/opt/elbows/cuda_graphs.py")
 )
