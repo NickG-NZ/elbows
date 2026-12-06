@@ -201,9 +201,12 @@ is sent twice. The replan rate is therefore 1 / inference latency. When
 a chunk arrives, the adapter skips actions whose time passed during inference
 (action k is for `obs_stamp + (k + 1) * dt`). The plan starts at the latest
 commanded pose clipped to the joint bounds and continues from the action for the current time. The new plan
-replaces the old one when robotd accepts it. Robotd does not blend chunks yet, so
-a disagreement between consecutive chunks appears as a step, limited by the
-per-step speed bound. With `actions_per_chunk`, a late next chunk leaves the arm in Hold
+replaces the old one when robotd accepts it. Robotd does not blend chunks, so
+without blending a disagreement between consecutive chunks appears as a step,
+limited by the per-step speed bound. `blend_steps` (continuous mode, default 0)
+eases each new plan off the previous one: its first N targets mix where the previous
+plan commands the joints at that time with the new chunk, shifting linearly to the
+new chunk, so a replan continues the old motion before following the new plan. With `actions_per_chunk`, a late next chunk leaves the arm in Hold
 at the end of the cap rather than continuing open-loop to the end of the chunk.
 Execution refuses to start if the cap lasts less than 1.5× the warm inference's
 observation age (the error names the smallest workable value), and a run stops after

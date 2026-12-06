@@ -67,6 +67,7 @@ frequency = 15
 execution_mode = "continuous"  # replan back to back while the arm moves; "stop_start" to pause for each chunk
 settle_seconds = 0.5           # stop-start only
 actions_per_chunk = 24  # play at most the first 24 of 32 actions (1.6 s at 15 Hz), counted from the chunk start
+blend_steps = 4  # ease each new plan off the previous one over 4 waypoints (0.27 s); replay cut switch jumps ~5x
 zero_camera_slots = ["wrist_left"]
 max_observation_skew = 0.1
 

@@ -165,3 +165,49 @@ def test_continuous_stops_when_chunks_keep_arriving_used_up(monkeypatch):
             chunks=None,
             duration=5,
         )
+
+
+def test_crossfade_eases_from_the_previous_plan_onto_new_targets():
+    dt = 100
+    # The previous plan moves joint 0 at 1 rad per waypoint from t0 = 0; the new targets hold at 10.
+    previous = (0, dt, np.repeat(np.arange(6.0)[:, None], 6, axis=1))
+    targets = np.full((6, 6), 10.0)
+    np.testing.assert_array_equal(g05.crossfade(None, 200, dt, targets, 3), targets)
+    np.testing.assert_array_equal(g05.crossfade(previous, 200, dt, targets, 0), targets)
+    blended = g05.crossfade(previous, 200, dt, targets, 3)[:, 0]
+    # Targets are for 300, 400, ...: the old plan is at 3, 4, 5, then held at its last waypoint.
+    np.testing.assert_allclose(blended[:3], [0.75 * 3 + 0.25 * 10, 0.5 * 4 + 0.5 * 10, 0.25 * 5 + 0.75 * 10])
+    np.testing.assert_array_equal(blended[3:], 10.0)
+    assert np.all(np.diff(blended[:4]) > 0)  # rising smoothly onto the new targets
+
+
+def test_plan_position_interpolates_and_holds_past_the_ends():
+    waypoints = np.array([[0.0] * 6, [2.0] * 6])
+    np.testing.assert_allclose(g05.plan_position(1000, 100, waypoints, 1050), 1.0)
+    np.testing.assert_allclose(g05.plan_position(1000, 100, waypoints, 900), 0.0)
+    np.testing.assert_allclose(g05.plan_position(1000, 100, waypoints, 5000), 2.0)
+
+
+def test_continuous_blending_starts_each_plan_on_the_previous_one(monkeypatch):
+    # Every chunk asks for 1.0 rad at once; the fake robot's command stays at 0.
+    plans = run_policy(
+        monkeypatch,
+        actions=np.ones((32, 6)),
+        limits={"max_prediction_age": 1.0, "max_speed": 100.0},
+        execution_mode="continuous",
+        blend_steps=4,
+        chunks=None,
+        duration=0.2,
+    )[0]
+    assert len(plans) >= 2
+    first = np.asarray(plans[0].waypoints)[:, 0]
+    second = np.asarray(plans[1].waypoints)[:, 0]
+    np.testing.assert_allclose(first[1:], 1.0)  # nothing to blend from: straight to the target
+    # The second plan's first targets mix the first plan (at 1.0, past its start) with the new
+    # targets (1.0): no jump back toward the fake robot's stale command of 0.
+    assert np.all(second[1:] > 0.5)
+
+
+def test_blend_steps_is_continuous_only(monkeypatch):
+    with pytest.raises(ValueError, match="continuous mode only"):
+        run_policy(monkeypatch, blend_steps=2)

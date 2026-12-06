@@ -171,3 +171,13 @@ Inference time breakdown — 2026-12-06:
   continuous, actions_per_chunk 24 (1.6 s at 15 Hz), robotd max_obs_age_ms 5000 → 2000 (needs a
   robotd restart). Expect ~11 elapsed actions skipped per chunk and a replan every ~0.75 s. Chunk
   switches are still unblended. Tested hardware-free only; not yet run on the arm.
+- First continuous run on the arm (2026-12-06, `so101-1796598582142148000-84591.mcap`): 74 chunks
+  over ~47 s, all published; observation age on arrival median 0.65 s (max 0.77), replan every
+  ~0.63 s; plans held 12–15 actions, ~10 played before replacement. Chunk switches stepped the
+  commanded velocity by median 24–55°/s (max ~74°/s; gripper 115°/s) against a 57°/s limit;
+  tracking error p99 9–11° (servos lagging the lurches). G0.5 takes no previous actions
+  (`past_action_size: 0`), so consecutive chunks disagree.
+- Crossfade (`blend_steps`, continuous only): replaying that run's switches, 3/5/8 steps cut the
+  median velocity change to 3–14 / 2–9 / 1–6°/s (max 29 / 19 / 13°/s) at a mean deviation from the
+  new chunk of 0.7 / 1.4 / 2.7°. Rig set to 4. If chunks still disagree too much, next is
+  RTC-style inpainting of the committed prefix in the flow-matching loop.

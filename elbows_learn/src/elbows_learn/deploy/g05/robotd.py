@@ -106,6 +106,33 @@ def remaining_actions(actions: np.ndarray, obs_stamp_ns: int, t0_ns: int, dt_ns:
     return actions[elapsed_steps:]
 
 
+def plan_position(t0_ns: int, dt_ns: int, waypoints: np.ndarray, t_ns: int) -> np.ndarray:
+    """Where a plan commands the joints at time t: linear between waypoints, held past its ends."""
+    index = float(np.clip((t_ns - t0_ns) / dt_ns, 0, len(waypoints) - 1))
+    low = int(np.floor(index))
+    high = min(low + 1, len(waypoints) - 1)
+    return waypoints[low] + (index - low) * (waypoints[high] - waypoints[low])
+
+
+def crossfade(
+    previous: tuple[int, int, np.ndarray] | None, t0_ns: int, dt_ns: int, targets: np.ndarray, steps: int
+) -> np.ndarray:
+    """Ease from the previous plan onto new targets over their first `steps` waypoints.
+
+    `targets[k]` is for t0 + (k + 1) * dt. Each blended target mixes where the previous plan
+    (t0, dt, waypoints) commands the joints at that time with the new target, shifting linearly
+    to the new one, so a replan continues the old motion before following the new chunk.
+    """
+    if previous is None or steps <= 0:
+        return targets
+    blended = targets.copy()
+    for k in range(min(steps, len(targets))):
+        weight = (k + 1) / (steps + 1)
+        old = plan_position(*previous, t0_ns + (k + 1) * dt_ns)
+        blended[k] = (1 - weight) * old + weight * targets[k]
+    return blended
+
+
 def constrain_actions(
     actions: np.ndarray,
     commanded: np.ndarray,
@@ -372,6 +399,10 @@ def _run(args: argparse.Namespace, node: Node, logger: logging.Logger) -> None:
     actions_per_chunk = config.get("actions_per_chunk")
     if actions_per_chunk is not None and (not isinstance(actions_per_chunk, int) or actions_per_chunk < 1):
         raise ValueError("actions_per_chunk must be a positive integer")
+    # Continuous mode: ease each new plan off the previous one over this many waypoints (0: switch at once).
+    blend_steps = config.get("blend_steps", 0)
+    if not isinstance(blend_steps, int) or blend_steps < 0 or (blend_steps and stop_start):
+        raise ValueError("blend_steps must be a nonnegative integer, and applies to continuous mode only")
     if not all(np.isfinite(v) and v > 0 for v in (frequency, max_speed, max_age, max_skew, args.duration)):
         raise ValueError("rates, time limits, and duration must be finite and positive")
     dt_ns = round(1e9 / frequency)
@@ -486,6 +517,7 @@ def _run(args: argparse.Namespace, node: Node, logger: logging.Logger) -> None:
             settling_reported = False
             completed_chunks = 0
             elapsed_chunks = 0  # consecutive predictions with nothing left to play
+            previous_plan: tuple[int, int, np.ndarray] | None = None  # (t0, dt, waypoints) for blending
             while time.monotonic() < end:
                 try:
                     state, frames, obs_stamp = observations.snapshot(int(max_age * 1e9), int(max_skew * 1e9))
@@ -707,6 +739,7 @@ def _run(args: argparse.Namespace, node: Node, logger: logging.Logger) -> None:
                             )
                         continue
                     try:
+                        actions = crossfade(previous_plan, current.stamp_ns, dt_ns, actions, blend_steps)
                         waypoints = constrain_actions(actions, current.q_cmd, lower, upper, max_speed / frequency)
                     except ValueError as error:
                         logger.error(
@@ -721,6 +754,8 @@ def _run(args: argparse.Namespace, node: Node, logger: logging.Logger) -> None:
                     plan = Plan(seq, t0_ns=current.stamp_ns, obs_stamp_ns=obs_stamp, dt_ns=dt_ns, waypoints=waypoints)
                     if publisher:
                         publisher.publish(plan)
+                    if not stop_start:
+                        previous_plan = (plan.t0_ns, dt_ns, np.asarray(waypoints, dtype=np.float64))
                     if stop_start:
                         pending_plan = (seq, plan.t0_ns + (len(waypoints) - 1) * dt_ns)
                         settling_reported = False
