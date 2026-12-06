@@ -115,6 +115,7 @@ def test_run_records_failures_and_attempts_cleanup(tmp_path, monkeypatch, capsys
     def warm_up(*args):
         if failure == "warmup":
             raise RuntimeError("warm-up failed")
+        return 0.0
 
     def confirm(prompt):
         if failure == "confirmation":

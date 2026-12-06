@@ -227,6 +227,7 @@ offset = [0, 0, 0, 0, 0, 0]
     def warm_up(*args):
         assert "publisher" not in calls
         calls.append("warmup")
+        return 0.0
 
     def confirm(prompt):
         assert "warmup" in calls

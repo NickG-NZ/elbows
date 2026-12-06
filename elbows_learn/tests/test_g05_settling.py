@@ -4,6 +4,7 @@ import time
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from elbows_learn.deploy.g05 import robotd as g05
 
 
@@ -16,12 +17,13 @@ def run_policy(
     limits: dict | None = None,
     chunks: int | None = 2,
     duration: float = 2,
+    warm_age_s: float = 0.0,
     **config_overrides,
 ):
     """Run the policy against fake robotd and server (stop-start by default).
 
     Returns plans, predictions and request times. `actions` replaces the server's all-zero chunk;
-    `infer_seconds` delays each response.
+    `infer_seconds` delays each response; `warm_age_s` is what warm-up reports.
     """
     plans, predictions, request_times = [], [], []
 
@@ -83,7 +85,7 @@ def run_policy(
     monkeypatch.setattr(g05, "load_setup", lambda _: (config, setup_limits))
     monkeypatch.setattr(g05, "Node", Node)
     monkeypatch.setattr(g05, "PolicyClient", Client)
-    monkeypatch.setattr(g05, "warm_up", lambda *args: None)
+    monkeypatch.setattr(g05, "warm_up", lambda *args: warm_age_s)
     monkeypatch.setattr("builtins.input", lambda _: "")
     args = SimpleNamespace(
         robot="test",
@@ -135,3 +137,31 @@ def test_continuous_plays_late_predictions_from_their_unelapsed_actions(monkeypa
         assert first >= 4  # ~5 actions at 100 Hz elapsed during inference and are skipped
         # Then the chunk continues in order, up to the cap counted from the chunk's start.
         np.testing.assert_allclose(played, np.arange(first, 12) * 0.01, atol=1e-6)
+
+
+def test_continuous_refuses_a_cap_that_warm_inference_would_use_up(monkeypatch):
+    # 12 actions at 100 Hz last 0.12 s; a 0.1 s inference needs at least 15.
+    with pytest.raises(ValueError, match="at least 15"):
+        run_policy(
+            monkeypatch,
+            chunk_length=32,
+            warm_age_s=0.1,
+            execution_mode="continuous",
+            actions_per_chunk=12,
+            chunks=None,
+        )
+
+
+def test_continuous_stops_when_chunks_keep_arriving_used_up(monkeypatch):
+    # Warm-up looked fine, but each inference now takes 80 ms: 8 actions elapse, the cap is 6.
+    with pytest.raises(ValueError, match="3 chunks in a row"):
+        run_policy(
+            monkeypatch,
+            chunk_length=32,
+            infer_seconds=0.08,
+            limits={"max_prediction_age": 1.0},
+            execution_mode="continuous",
+            actions_per_chunk=6,
+            chunks=None,
+            duration=5,
+        )

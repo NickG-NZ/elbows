@@ -204,6 +204,27 @@ def wait_without_motion(future: Future[T], observations: Observations, logger: l
     return future.result()
 
 
+# Continuous mode needs the actions_per_chunk cap to outlast inference with room to spare, or chunks
+# arrive with nothing left to play.
+HORIZON_MARGIN = 1.5
+# Consecutive fully elapsed chunks before a run stops instead of idling in Hold.
+MAX_ELAPSED_CHUNKS = 3
+
+
+def require_chunk_horizon(actions_per_chunk: int | None, frequency: float, inference_age_s: float) -> None:
+    """Refuse a continuous-mode cap that measured inference would leave (nearly) empty."""
+    if actions_per_chunk is None:
+        return
+    horizon_s = actions_per_chunk / frequency
+    if horizon_s < HORIZON_MARGIN * inference_age_s:
+        needed = int(np.ceil(round(HORIZON_MARGIN * inference_age_s * frequency, 6)))
+        raise ValueError(
+            f"actions_per_chunk = {actions_per_chunk} covers {horizon_s:.2f} s at {frequency:g} Hz, but warm "
+            f"inference took {inference_age_s:.2f} s, so chunks would arrive (nearly) used up; "
+            f"set actions_per_chunk to at least {needed} or use stop_start"
+        )
+
+
 def warm_up(
     client: PolicyClient,
     worker: ThreadPoolExecutor,
@@ -216,8 +237,11 @@ def warm_up(
     max_skew: float,
     age_limit: float,
     logger: logging.Logger,
-) -> None:
-    """Discard a compilation inference, verify a second inference's latency, then reset history."""
+) -> float:
+    """Discard a compilation inference, verify a second inference's latency, then reset history.
+
+    Returns the warm inference's observation age on arrival, in seconds.
+    """
     for attempt in (1, 2):
         state, frames, stamp = observations.snapshot(int(max_age * 1e9), int(max_skew * 1e9))
         request = inference_request(state, frames, mapping, config, task, frequency)
@@ -236,7 +260,8 @@ def warm_up(
             elapsed,
             extra={"fields": {"event": "warmup_completed", "attempt": attempt, "elapsed_s": elapsed}},
         )
-        if attempt == 2 and (clock_ns() - stamp) / 1e9 > age_limit:
+        warm_age_s = (clock_ns() - stamp) / 1e9
+        if attempt == 2 and warm_age_s > age_limit:
             raise ValueError("warm inference exceeds prediction-age limit; execution is not ready")
     response = wait_without_motion(
         worker.submit(client.request, {"__reset__": True}), observations, logger, "Resetting warm-up history"
@@ -248,6 +273,7 @@ def warm_up(
         elapsed,
         extra={"fields": {"event": "warmup_ready", "warm_inference_s": elapsed}},
     )
+    return warm_age_s
 
 
 def load_setup(path: Path) -> tuple[dict, dict]:
@@ -424,7 +450,7 @@ def _run(args: argparse.Namespace, node: Node, logger: logging.Logger) -> None:
                 extra={"fields": {"event": "server_ready", "action_steps": client.steps}},
             )
             if args.execute:
-                warm_up(
+                warm_age_s = warm_up(
                     client,
                     worker,
                     observations,
@@ -437,6 +463,8 @@ def _run(args: argparse.Namespace, node: Node, logger: logging.Logger) -> None:
                     prediction_age_limit,
                     logger,
                 )
+                if not stop_start:
+                    require_chunk_horizon(actions_per_chunk, frequency, warm_age_s)
                 observations.poll()
                 if observations.current_state().mode != "hold":
                     raise ValueError("robotd must already be enabled and holding before execution")
@@ -457,6 +485,7 @@ def _run(args: argparse.Namespace, node: Node, logger: logging.Logger) -> None:
             pending_plan: tuple[int, int] | None = None
             settling_reported = False
             completed_chunks = 0
+            elapsed_chunks = 0  # consecutive predictions with nothing left to play
             while time.monotonic() < end:
                 try:
                     state, frames, obs_stamp = observations.snapshot(int(max_age * 1e9), int(max_skew * 1e9))
@@ -657,6 +686,7 @@ def _run(args: argparse.Namespace, node: Node, logger: logging.Logger) -> None:
                     if not stop_start:
                         actions = remaining_actions(actions, obs_stamp, current.stamp_ns, dt_ns)
                     if not len(actions):
+                        elapsed_chunks += 1
                         prediction["context"]["outcome"] = "chunk_elapsed"
                         logger.warning(
                             "Dropped prediction: whole chunk elapsed (%.3f s)",
@@ -669,6 +699,12 @@ def _run(args: argparse.Namespace, node: Node, logger: logging.Logger) -> None:
                                 }
                             },
                         )
+                        if elapsed_chunks >= MAX_ELAPSED_CHUNKS:
+                            raise ValueError(
+                                f"{elapsed_chunks} chunks in a row arrived with no actions left to play: inference "
+                                f"({age:.2f} s) outlasts actions_per_chunk or the chunk; increase "
+                                "actions_per_chunk or use stop_start"
+                            )
                         continue
                     try:
                         waypoints = constrain_actions(actions, current.q_cmd, lower, upper, max_speed / frequency)
@@ -679,6 +715,7 @@ def _run(args: argparse.Namespace, node: Node, logger: logging.Logger) -> None:
                             extra={"fields": {"event": "prediction_invalid", "prediction_seq": prediction_seq}},
                         )
                         raise
+                    elapsed_chunks = 0
                     seq += 1
                     # Start from the latest command, but never relabel the inference observation as fresh.
                     plan = Plan(seq, t0_ns=current.stamp_ns, obs_stamp_ns=obs_stamp, dt_ns=dt_ns, waypoints=waypoints)

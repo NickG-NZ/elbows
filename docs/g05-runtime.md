@@ -205,6 +205,9 @@ replaces the old one when robotd accepts it. Robotd does not blend chunks yet, s
 a disagreement between consecutive chunks appears as a step, limited by the
 per-step speed bound. With `actions_per_chunk`, a late next chunk leaves the arm in Hold
 at the end of the cap rather than continuing open-loop to the end of the chunk.
+Execution refuses to start if the cap lasts less than 1.5× the warm inference's
+observation age (the error names the smallest workable value), and a run stops after
+three consecutive predictions arrive with no actions left to play.
 
 The policy sends structured diagnostics through its `g05-policy` node and mirrors
 messages to stderr using Python logging. Events cover startup/shutdown, inference

@@ -64,7 +64,7 @@ def test_warmup_discards_outputs_checks_second_latency_and_resets(monkeypatch, f
             with pytest.raises(expected):
                 run()
         else:
-            assert run() is None
+            assert run() == 2.0  # the warm inference's observation age: its 2 s on the fake clock
             assert len(requests) == 2
             assert resets == [{"__reset__": True}]
             assert requests[1]["images"]["exterior"].shape == (3, 4, 5)
