@@ -64,10 +64,10 @@ fps = 30
 # G0.5 adapter settings. The command defaults to dry-run; execution is explicit.
 [policies.g05]
 frequency = 15
-execution_mode = "continuous"  # replan back to back while the arm moves; "stop_start" to pause for each chunk
+execution_mode = "stop_start"  # pause, observe, infer, play; "continuous" replans while the arm moves
 settle_seconds = 0.5           # stop-start only
-actions_per_chunk = 24  # play at most the first 24 of 32 actions (1.6 s at 15 Hz), counted from the chunk start
-blend_steps = 4  # ease each new plan off the previous one over 4 waypoints (0.27 s); replay cut switch jumps ~5x
+actions_per_chunk = 8  # play the first 8 of 32 actions (0.53 s at 15 Hz), then observe again
+blend_steps = 0  # continuous only (4 there: eases each new plan off the previous one; replay cut switch jumps ~5x)
 zero_camera_slots = ["wrist_left"]
 max_observation_skew = 0.1
 
