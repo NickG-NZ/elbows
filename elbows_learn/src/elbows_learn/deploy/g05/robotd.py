@@ -333,6 +333,12 @@ def _run(args: argparse.Namespace, node: Node, logger: logging.Logger) -> None:
     settle_seconds = float(config.get("settle_seconds", 0.5))
     if not np.isfinite(settle_seconds) or settle_seconds < 0:
         raise ValueError("settle_seconds must be finite and nonnegative")
+    # Stop-start plays only the chunk's leading actions, then observes again; None plays the whole chunk.
+    actions_per_chunk = config.get("actions_per_chunk")
+    if actions_per_chunk is not None and (
+        not stop_start or not isinstance(actions_per_chunk, int) or actions_per_chunk < 1
+    ):
+        raise ValueError("actions_per_chunk requires stop_start mode and a positive integer")
     if not all(np.isfinite(v) and v > 0 for v in (frequency, max_speed, max_age, max_skew, args.duration)):
         raise ValueError("rates, time limits, and duration must be finite and positive")
     dt_ns = round(1e9 / frequency)
@@ -635,6 +641,8 @@ def _run(args: argparse.Namespace, node: Node, logger: logging.Logger) -> None:
                     # The robot kept moving during inference, so start the chunk at its current time.
                     if not stop_start:
                         actions = remaining_actions(actions, obs_stamp, current.stamp_ns, dt_ns)
+                    elif actions_per_chunk is not None:
+                        actions = actions[:actions_per_chunk]
                     if not len(actions):
                         prediction["context"]["outcome"] = "chunk_elapsed"
                         logger.warning(

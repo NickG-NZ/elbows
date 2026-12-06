@@ -162,6 +162,8 @@ and both camera samples from after that pause. The movement guard during inferen
 still applies. The final chunk of a `--chunks` run exits in Hold without waiting
 for another observation.
 Dry-run mode waits the same chunk duration without publishing a plan.
+`actions_per_chunk` (stop-start only) plays just the chunk's first N actions before observing
+again; the full predicted chunk is still recorded. Unset plays the whole chunk.
 Use `--chunks 1` to play exactly one accepted chunk and exit after completion in
 Hold, without requesting a second chunk. This option requires stop-start mode.
 `--duration` remains an overall time limit and can interrupt playback earlier.

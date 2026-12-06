@@ -2,6 +2,50 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-04: an incomplete calibration sweep put shoulder_pan's zero ~4° off
+
+G0.5 runs on the SO-101 consistently put the gripper slightly right of the target. Pointed straight forward
+by hand (torque off), shoulder_pan read -3.96° in the policy's coordinates instead of 0. Our calibration
+places pan's zero at the midpoint of the swept range, and LeRobot-style policies use the same convention.
+The anticlockwise end of the original sweep was stopped early: forward sits ~123° from the clockwise end
+of the recorded range but only ~115° from the anticlockwise end. Half of that ~8° shortfall moved the
+zero clockwise. The policy mapping was marked verified because its formulas matched upstream's. Nobody
+checked a physical reference pose, although the rig notes listed that check as outstanding.
+
+- Midpoint zeros are only as good as the sweep. Drive each joint firmly into both stops. For joints
+  with a natural reference, such as pan pointing straight forward, check the zero against that pose.
+- Matching transform formulas does not verify a mapping; a reference-pose reading does.
+- Workaround in place: a +3.96° pan offset in the rig's G0.5 mapping only. robotd's calibration
+  (`sim_center`) still has the error, so robotview and the sim show pan ~4° off. The clean fix is to
+  sweep pan again and recompute `sim_center`. That writes servo EEPROM, so it waits for the user.
+  After it, set the G0.5 pan offset back to 0 to avoid double-correcting.
+
+## 2026-12-04: G0.5 zero-shot on the SO-101 still misses its targets
+
+Zero-shot G0.5 (`g05-so101`, Modal inference) reaches toward the object but misses it, usually to the
+right. It grasped successfully once. Findings so far:
+
+- **Pan zero** was ~4° off (entry above). Fixing it helped only a little.
+- **Wrist roll looked suspect but isn't the cause.** In policy degrees our grasping orientation reads
+  about -94°, against a training mean of -12°. Public LeRobot pick-and-place datasets show stock SO-100/101
+  arms grasping the way ours does (pointing down, jaws closing horizontally). Yet their raw roll readings
+  at grasp differ by ~140° between two datasets. The checkpoint's per-joint state spread is also very
+  wide (std 53° on shoulder_lift, 68° on roll). The training data mixes calibration conventions, so a
+  mismatch in absolute joint values is weak evidence. Compare physical poses in images, not numbers.
+- **The scene camera didn't show the robot.** It looked straight down at the objects. Every stock
+  exterior view shows the whole arm beside the objects, so the policy could not see the gripper relative
+  to the target. The camera has been moved to a front view similar to the stock SO-101 dataset. The
+  view is still cluttered and the arm fills only part of the frame. Lowering the camera toward the
+  stock dataset's height helped a little.
+- **Chunk length.** Latency (~2.5 s warm inference) forced stop-start execution, which played all 32
+  predicted actions open-loop. Upstream's SO-101 integration predicts 32 and executes 16.
+  `actions_per_chunk` now caps playback (16 on this rig) before observing again.
+- Not yet tried: a plainer background and tighter scene-camera framing, the pan offset reset to 0 now
+  that the camera sees the arm, fewer actions per chunk (8), and reducing latency enough for
+  continuous replanning.
+- Tooling: `latency.read_recording` fails on a recording robotlog is still writing
+  (`RecordLengthLimitExceeded` on the open chunk), although it is meant to support live reads.
+
 ## 2026-12-04: preserve installed extras when rebuilding Python robot bindings
 
 `uv sync --extra robot` rebuilt the bindings but removed `msgpack`, which was installed for G0.5.

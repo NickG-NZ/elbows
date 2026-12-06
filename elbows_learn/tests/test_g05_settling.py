@@ -89,3 +89,10 @@ def test_next_inference_waits_for_post_settle_observations(monkeypatch):
     assert request_times[1] >= settled_ns
     assert predictions[1]["context"]["state_stamp_ns"] >= settled_ns
     assert all(stamp > settled_ns for stamp in predictions[1]["context"]["camera_stamps"].values())
+
+
+def test_actions_per_chunk_plays_leading_actions(monkeypatch):
+    plans = run_stop_start(monkeypatch, chunk_length=4, actions_per_chunk=2)[0]
+    assert len(plans) == 2
+    # The current command plus the first two of four predicted actions.
+    assert all(len(plan.waypoints) == 3 for plan in plans)
