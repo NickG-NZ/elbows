@@ -72,6 +72,20 @@ Simulation check — 2026-12-06 (`deploy/chunk_sim.py`, real server, rig mapping
 - The model's behavior is sensitive to the wrist view. On the rig, compare the wrist camera's mount
   and image with the datasets' (tips at the bottom, looking along the jaws).
 
+Rig dry run — 2026-12-07 (robotd disabled, torque off; no plans published):
+- Wrist camera view matches the training datasets' (both jaw tips entering the image bottom).
+  The scene camera shows the arm small at the back, with a laptop and the operator in view.
+- Rest pose maps to shoulder_lift 191.3, elbow 187.3 (training rest ~189.5 / 178.6), pan -3.8,
+  wrist_flex 58.5, wrist_roll -84, gripper 0.2.
+- Raw frames made requests ~577 KB after zlib (real frames barely compress): 1.1-2.5 s round trips
+  against ~0.17 s on the server, and 4 of 12 predictions exceeded the 1.8 s age limit. Requests now
+  carry JPEG (quality 90, ~35 KB per camera); the server decodes before upstream's unchanged
+  preprocessing. Warm round trips with rig frames: 0.42-0.58 s isolated, 0.35-1.27 s in a 30 s run.
+- From rest with no object to pick (task "Pick up the bowl and move it to the left"), every chunk
+  planned to stay folded (a few degrees deeper; shoulder_lift targets up to 199, clipped to the
+  plan bound 189). A disabled arm restarts each chunk from rest, so a dry run shows only the first
+  chunk's intent.
+
 Next (needs the user at the rig): a dry run with real cameras to check the observed state
 against the training ranges and measure real round trips; then confirm the mapping and set
 `verified = true`; then a supervised `--execute --chunks 1`.

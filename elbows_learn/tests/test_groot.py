@@ -2,6 +2,7 @@
 
 import asyncio
 import importlib
+import io
 import time
 from pathlib import Path
 from threading import Event, Thread
@@ -80,6 +81,17 @@ def test_server_rejects_malformed_observations(policy_server, change):
         policy_server.model_observation({**observation(), **change})
 
 
+def test_server_decodes_jpeg_images(policy_server):
+    rgb = np.zeros((48, 64, 3), dtype=np.uint8)
+    rgb[:, 32:] = (200, 30, 30)
+    model_input = policy_server.model_observation({**observation(), "images": {"front": groot.jpeg(rgb), "wrist": rgb}})
+    front = model_input["video"]["front"][0, 0]
+    assert front.shape == (48, 64, 3) and front.dtype == np.uint8
+    assert np.abs(front.astype(int) - rgb).mean() < 3  # quality 90 stays close to the original
+    with pytest.raises(ValueError, match="JPEG"):
+        policy_server.model_observation({**observation(), "images": {"front": b"not an image", "wrist": rgb}})
+
+
 def test_server_joins_arm_and_gripper_actions(policy_server):
     arm = np.arange(STEPS * 5, dtype=np.float32).reshape(1, STEPS, 5)
     gripper = np.full((1, STEPS, 1), 50, dtype=np.float32)
@@ -127,6 +139,8 @@ def test_client_gets_one_absolute_chunk_per_compressed_observation(running_serve
         assert client.steps == STEPS
         assert client.metadata["request_encoding"] == "zlib-v1"
         actions = client.infer(observation())
+        jpeg_request = {**observation(), "images": {k: groot.jpeg(v) for k, v in observation()["images"].items()}}
+        assert client.infer(jpeg_request).shape == (STEPS, 6)
         assert actions.shape == (STEPS, 6)
         np.testing.assert_allclose(actions[:, 0], np.arange(STEPS))  # state[0] = 0 plus the step
         assert client.server_seconds is not None and client.server_seconds >= 0
@@ -138,7 +152,7 @@ def test_client_gets_one_absolute_chunk_per_compressed_observation(running_serve
         assert client.infer(observation()).shape == (STEPS, 6)
     finally:
         client.close()
-    assert len(policy.observations) == 2
+    assert len(policy.observations) == 3
 
 
 def test_client_refuses_a_server_for_another_model(monkeypatch):
@@ -229,7 +243,7 @@ offset = [0, 90, 90, 0, 0, 0]
     assert requests and predictions
     request = requests[0]
     assert set(request) == {"images", "state", "task"}
-    assert request["images"]["front"].shape == (4, 5, 3)
+    assert isinstance(request["images"]["front"], bytes) and request["images"]["front"][:2] == b"\xff\xd8"  # JPEG
     np.testing.assert_allclose(request["state"], [1, 92, 93, 4, 0, 5])  # model order, scale 10, offsets
     assert predictions[0]["dt_ns"] == round(1e9 / 30)  # GR00T's default control rate
     # Holding the measured pose maps back to it, gripper included.
@@ -294,7 +308,9 @@ offset = [0, 90, 90, 0, 0, 0]
     )  # fmt: skip
     summary = chunk_sim.run(arguments)
     assert len(requests) == 2
-    assert requests[0]["images"]["front"].shape == (48, 64, 3)
+    from PIL import Image
+
+    assert Image.open(io.BytesIO(requests[0]["images"]["front"])).size == (64, 48)
     # Model-space state: rest pose through the mapping (shoulder lift negated, +90 offsets).
     np.testing.assert_allclose(
         requests[0]["state"][:3], [0, -1.7 * -57.3 + 90, 1.5 * 57.3 + 90], atol=3

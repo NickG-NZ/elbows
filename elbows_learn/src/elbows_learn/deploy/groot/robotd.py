@@ -7,7 +7,10 @@ rig's setup.toml; the shared node behavior is in `elbows_learn.deploy.chunk_node
 
 from __future__ import annotations
 
+import io
+
 import numpy as np
+from PIL import Image
 
 from elbows_learn.deploy.chunk_node import ChunkPolicy
 from elbows_learn.deploy.chunk_node import main as run_node
@@ -18,6 +21,10 @@ from elbows_rt import ImageFrame, JointState
 # examples/SO100/modality.json (single_arm = first five, gripper = last).
 JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
 CAMERAS = frozenset({"front", "wrist"})
+# Real camera frames barely compress losslessly (~0.6 MB per two-camera request), which made upload, not
+# inference, most of the round trip. JPEG at this quality is ~10x smaller; the training frames came from
+# compressed video, and upstream decodes and resizes them as before.
+JPEG_QUALITY = 90
 
 
 class GrootClient(ChunkClient):
@@ -28,9 +35,17 @@ class GrootClient(ChunkClient):
         try:
             if self.metadata.get("joints") != JOINTS or set(self.metadata.get("cameras", ())) != CAMERAS:
                 raise ValueError(f"server serves a different model: {self.metadata}")
+            if "jpeg" not in self.metadata.get("image_encodings", ()):
+                raise ValueError("server predates JPEG images; redeploy deploy/groot/server.py")
         except BaseException:
             self.close()
             raise
+
+
+def jpeg(rgb: np.ndarray) -> bytes:
+    buffer = io.BytesIO()
+    Image.fromarray(np.ascontiguousarray(rgb, dtype=np.uint8)).save(buffer, format="JPEG", quality=JPEG_QUALITY)
+    return buffer.getvalue()
 
 
 def connect(url: str, timeout: float) -> GrootClient:
@@ -45,9 +60,9 @@ def inference_request(
     task: str,
     frequency: float,
 ) -> dict:
-    """Pack one observation: HWC RGB images by camera role, model-space state and the instruction."""
+    """Pack one observation: JPEG images by camera role, model-space state and the instruction."""
     return {
-        "images": {slot: np.ascontiguousarray(frame.rgb) for slot, frame in frames.items()},
+        "images": {slot: jpeg(frame.rgb) for slot, frame in frames.items()},
         "state": np.asarray(model_state, dtype=np.float32),
         "task": task,
     }

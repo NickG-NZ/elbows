@@ -8,7 +8,7 @@ requires-python = ">=3.11"
 dependencies = ["elbows-sim", "torch>=2.4", "matplotlib>=3.8"]
 
 [project.optional-dependencies]
-g05 = ["msgpack>=1.1", "websockets>=15,<17"]  # lightweight policy server client (G0.5, GR00T)
+g05 = ["msgpack>=1.1", "websockets>=15,<17", "pillow>=10"]  # lightweight policy server client (G0.5, GR00T)
 modal = ["modal>=1.0"]  # cloud GPU runs (e.g. deploy/pi05/pi05_libero.py)
 robot = ["elbows-rt", "mcap>=1.2"]  # policy nodes through robotd (builds Rust); `latency` reads recordings
 # SO-101 drivers, calibration, teleop, datasets and policies. LeRobot needs Python >= 3.12.

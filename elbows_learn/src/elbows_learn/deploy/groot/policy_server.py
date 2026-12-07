@@ -3,7 +3,8 @@
 Runs inside the isolated Isaac-GR00T environment on Modal; it never touches robot hardware.
 Wire format: msgpack with the same ndarray encoding and lossless zlib request envelope as G0.5.
 
-Request:  {"images": {"front": uint8[H, W, 3], "wrist": uint8[H, W, 3]}, "state": float32[6], "task": str}
+Request:  {"images": {"front": image, "wrist": image}, "state": float32[6], "task": str}, each image either
+          uint8[H, W, 3] RGB or JPEG bytes (much smaller to upload; decoded here before upstream preprocessing)
 Response: {"action": {"joints": float32[steps, 6]}, "need_obs": True, "server_seconds": float}
 State and actions use the checkpoint's joint order and units (see JOINTS and the handshake).
 """
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import io
 import logging
 import time
 from typing import Any
@@ -25,6 +27,8 @@ JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_ro
 ARM_JOINTS = 5
 CAMERAS = ["front", "wrist"]
 MAX_MESSAGE_BYTES = 4 * 1024 * 1024
+IMAGE_ENCODINGS = ["raw", "jpeg"]
+MAX_IMAGE_PIXELS = 4096 * 4096
 
 logger = logging.getLogger("groot_policy_server")
 
@@ -58,6 +62,21 @@ def unpack(payload: bytes) -> dict:
     return value
 
 
+def decode_image(camera: str, image: Any) -> np.ndarray:
+    """RGB uint8 [H, W, 3] from raw pixels or JPEG bytes."""
+    if isinstance(image, bytes):
+        from PIL import Image, UnidentifiedImageError
+
+        try:
+            with Image.open(io.BytesIO(image)) as decoded:
+                if decoded.format != "JPEG" or decoded.width * decoded.height > MAX_IMAGE_PIXELS:
+                    raise ValueError(f"image {camera} must be a JPEG of at most {MAX_IMAGE_PIXELS} pixels")
+                return np.asarray(decoded.convert("RGB"))
+        except (UnidentifiedImageError, OSError) as error:
+            raise ValueError(f"image {camera} is not a readable JPEG") from error
+    return np.asarray(image)
+
+
 def model_observation(request: dict) -> dict:
     """Validate one request and add the (batch, time) axes upstream expects."""
     images = request.get("images")
@@ -65,7 +84,7 @@ def model_observation(request: dict) -> dict:
         raise ValueError(f"images must contain exactly {CAMERAS}")
     video = {}
     for camera in CAMERAS:
-        image = np.asarray(images[camera])
+        image = decode_image(camera, images[camera])
         if image.dtype != np.uint8 or image.ndim != 3 or image.shape[2] != 3:
             raise ValueError(f"image {camera} must be uint8 [H, W, 3], got {image.dtype} {image.shape}")
         video[camera] = image[np.newaxis, np.newaxis]
@@ -102,6 +121,7 @@ async def serve_connection(websocket, policy, action_steps: int, lock: asyncio.L
                 "request_encoding": ENCODING,
                 "joints": JOINTS,
                 "cameras": CAMERAS,
+                "image_encodings": IMAGE_ENCODINGS,
             }
         )
     )
