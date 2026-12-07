@@ -3,9 +3,11 @@
 import asyncio
 import logging
 import time
+from io import BytesIO
 
 import numpy as np
 import torch
+from PIL import Image
 from websockets.asyncio.server import serve
 
 from elbows_learn.deploy.flux.client import CAMERAS, FPS, HISTORY, METADATA, MODEL, REVISION, STEPS
@@ -27,11 +29,19 @@ def model_batch(request: dict, device: str) -> dict:
     if not isinstance(images, dict) or set(images) != set(CAMERAS):
         raise ValueError("expected scene and wrist camera pairs")
     for slot in CAMERAS:
-        pair = np.asarray(images[slot])
-        if pair.shape != (2, 240, 320, 3) or pair.dtype != np.uint8:
-            raise ValueError(f"invalid {slot} visual snapshots")
+        pair = images[slot]
+        if not isinstance(pair, list) or len(pair) != 2:
+            raise ValueError(f"expected two {slot} snapshots")
+        pixels = []
+        for payload in pair:
+            if not isinstance(payload, bytes):
+                raise TypeError(f"invalid {slot} JPEG")
+            with Image.open(BytesIO(payload), formats=["JPEG"]) as image:
+                if image.size != (320, 240) or image.mode != "RGB":
+                    raise ValueError(f"invalid {slot} snapshot dimensions or mode")
+                pixels.append(np.asarray(image))
         # Upstream selects indices 0 and 7 after per-frame resize. Intermediate pixels are unused.
-        frames = torch.tensor(pair).permute(0, 3, 1, 2)
+        frames = torch.from_numpy(np.stack(pixels)).permute(0, 3, 1, 2)
         batch[f"images.{slot}"] = torch.cat([frames[:1].expand(HISTORY - 1, -1, -1, -1), frames[1:]])[None].to(device)
     return batch
 

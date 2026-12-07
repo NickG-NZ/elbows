@@ -2,6 +2,7 @@
 
 import argparse
 import time
+from io import BytesIO
 
 import numpy as np
 from PIL import Image
@@ -24,6 +25,7 @@ METADATA = {
     "joints": JOINTS,
     "cameras": list(CAMERAS),
     "action_format": "chunk-v1",
+    "image_encoding": "jpeg-pair-v1",
 }
 
 
@@ -35,14 +37,17 @@ class FluxClient(ChunkClient):
             raise ValueError("expected the pinned SO-101 FLUX checkpoint and action contract")
 
 
-def visual_pair(first: np.ndarray, last: np.ndarray) -> np.ndarray:
+def visual_pair(first: np.ndarray, last: np.ndarray) -> list[bytes]:
     """The checkpoint encodes only ticks 0 and 7. Bound wire size even for incompressible frames."""
     pair = []
     for frame in (first, last):
         if frame.ndim != 3 or frame.shape[-1] != 3 or frame.dtype != np.uint8:
             raise ValueError("expected an RGB uint8 frame")
-        pair.append(np.asarray(Image.fromarray(frame).resize((320, 240), Image.Resampling.BILINEAR)))
-    return np.stack(pair)
+        buffer = BytesIO()
+        resized = Image.fromarray(frame).resize((320, 240), Image.Resampling.BILINEAR)
+        resized.save(buffer, format="JPEG", quality=90)
+        pair.append(buffer.getvalue())
+    return pair
 
 
 def main() -> None:

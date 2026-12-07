@@ -93,5 +93,7 @@ def test_rig_request_keeps_measured_and_commanded_history_separate():
     request = observations.make_request(mapping, frames, "reach", 30)
     np.testing.assert_array_equal(request["state"][:, 0], np.arange(HISTORY))
     np.testing.assert_array_equal(request["command_history"][:, 0], np.arange(HISTORY) + 1)
-    for pair in request["images"].values():
-        np.testing.assert_array_equal(pair[:, 0, 0, 0], [0, HISTORY - 1])
+    batch = model_batch(request, "cpu")
+    for camera in CAMERAS:
+        pixels = batch[f"images.{camera}"][0, :, 0, 0, 0]
+        np.testing.assert_array_equal(pixels[[0, -1]], [0, HISTORY - 1])
