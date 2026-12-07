@@ -883,6 +883,7 @@ dependencies = [
 [package.optional-dependencies]
 g05 = [
     { name = "msgpack" },
+    { name = "pillow" },
     { name = "websockets" },
 ]
 lerobot = [
@@ -905,6 +906,7 @@ requires-dist = [
     { name = "mcap", marker = "extra == 'robot'", specifier = ">=1.2" },
     { name = "modal", marker = "extra == 'modal'", specifier = ">=1.0" },
     { name = "msgpack", marker = "extra == 'g05'", specifier = ">=1.1" },
+    { name = "pillow", marker = "extra == 'g05'", specifier = ">=10" },
     { name = "torch", specifier = ">=2.4" },
     { name = "websockets", marker = "extra == 'g05'", specifier = ">=15,<17" },
 ]
