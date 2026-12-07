@@ -1,6 +1,8 @@
 # Full-arm reactive control
 
-The goal is to interrupt an ongoing motion and take control of the whole SO-101 arm and gripper when the scene changes. A cylinder rolling toward the edge might require reversing shoulder motion, reaching ahead of it, and trapping it against the table before picking it up. A toppling object might call for bracing it and letting it settle. A successful intervention can end far from the nominal trajectory. The slow policy can then plan from the recovered state.
+The initial proposal was to interrupt an ongoing motion and take control of the whole SO-101 arm and gripper when the scene changes. A cylinder rolling toward the edge might require reversing shoulder motion, reaching ahead of it, and trapping it against the table before picking it up. A toppling object might call for bracing it and letting it settle. A successful intervention can end far from the nominal trajectory. The slow policy can then plan from the recovered state.
+
+The [System 1 research overview](system-1.md) develops the current always-running policy formulation and stabilization experiments.
 
 ## Working hypothesis
 
