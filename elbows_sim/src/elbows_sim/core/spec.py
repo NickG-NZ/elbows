@@ -19,6 +19,18 @@ class TensorSpec:
 
 
 @dataclass(frozen=True)
+class BodyCamera:
+    """A camera fixed to a robot link, e.g. a wrist camera. `pos` (m) and `quat` (w, x, y, z) are in the
+    link's frame. Like every scene camera it looks along its own -z axis, with +y up in the image."""
+
+    name: str
+    body: str
+    pos: tuple[float, float, float]
+    quat: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
+    fovy: float = 60.0  # vertical field of view, degrees
+
+
+@dataclass(frozen=True)
 class RobotSpec:
     """A robot loaded from a URDF and placed into a scene at the site named `mount`.
 
@@ -29,6 +41,8 @@ class RobotSpec:
     joint actually stops; a target past one just presses the joint into it. Joints without one stop at
     their URDF limits. `clip_commands_to_stops` shrinks a position command range reaching past a stop to
     the stop instead, which changes how actions map onto that joint (off, so policies keep their mapping).
+
+    `cameras` ride on the robot's links; list their names in the scene's `cameras` to render them.
     """
 
     urdf: Path
@@ -37,6 +51,7 @@ class RobotSpec:
     mount: str = "robot_mount"
     self_collision: bool = False
     clip_commands_to_stops: bool = False
+    cameras: tuple[BodyCamera, ...] = ()
 
 
 @dataclass(frozen=True)

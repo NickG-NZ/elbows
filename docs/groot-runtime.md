@@ -65,3 +65,24 @@ uv run --extra g05 elbows-groot --setup hardware/setups/so101 \
 
 Without `--execute` it records observations, predictions and the plans it would publish,
 and never creates a plan publisher.
+
+## Simulation
+
+`deploy/chunk_sim.py` runs a chunk policy (`--policy groot` or `g05`) on a simulated SO-101 with the real
+inference server, through the same pieces as the robot node: the rig's `[policies.<name>]` mapping and
+cameras, `[robotd.plan]` bounds and speed, the model's request format and client, `constrain_actions` and
+plan interpolation. MuJoCo stands in for robotd and the cameras. The scene is elbows_sim's
+`ARM_TABLETOP_PICK` (a red cube and a blue plate, a `front` camera facing the arm) with the SO-101's
+`wrist` camera. Rig camera devices `scene_camera` and `wrist_camera` map to `front` and `wrist`.
+
+```sh
+doppler run -- uv run --extra g05 python -m elbows_learn.deploy.chunk_sim --policy groot \
+  --setup hardware/setups/so101 --server wss://YOUR_ENDPOINT.modal.run \
+  --task 'Pick up the red cube and put it on the blue plate' --chunks 15 --out runs/groot_sim
+```
+
+It runs stop-start: the arm holds during inference, plays each chunk, settles and is observed again, so
+inference latency doesn't move it and the node's timing checks are not exercised. It writes `video.mp4`
+(front and wrist views as the model saw them) and `chunks.jsonl` (model state and actions, measured
+joints, limit clipping and the cube's position per chunk). Rendered images differ from real cameras; a
+policy's behavior here checks the mapping and playback, not its real-world task success.

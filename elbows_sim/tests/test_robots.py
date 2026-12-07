@@ -389,3 +389,31 @@ def test_action_of_inverts_set_action():
     q = torch.as_tensor(sim.datas[0].ctrl[sim._act_ids], dtype=torch.float32)[None]
     torch.testing.assert_close(sim.action_of(q), a, atol=1e-5, rtol=0)
     torch.testing.assert_close(sim.target_of(a), q, atol=1e-5, rtol=0)
+
+
+def test_wrist_camera_rides_on_the_gripper():
+    from elbows_sim.core.spec import SceneSpec
+    from elbows_sim.scenes import ARM_TABLETOP_PICK
+
+    robot = so101_robot(wrist_camera=True)
+    scene = SceneSpec(
+        name="pick", assets={"mjcf": ARM_TABLETOP_PICK}, actuated_joints=STOCK_JOINTS, cameras=("front", "wrist"),
+        frames=("cube",), robot=robot,
+    )  # fmt: skip
+    sim = make_sim("mujoco", scene, num_envs=1)
+    env = torch.tensor([0])
+    sim.reset(env)
+    first = sim.render("wrist", env, width=64, height=48)
+    front = sim.render("front", env, width=64, height=48)
+    assert first.shape == (1, 48, 64, 3) and first.dtype == torch.uint8
+    sim.set_joint_state(env, torch.tensor([[0.8, 0.0, 0.0, 0.0, 0.0, 0.0]]), torch.zeros(1, 6))
+    assert not torch.equal(sim.render("wrist", env, width=64, height=48), first)  # moves with the arm
+    assert torch.equal(sim.render("front", env, width=64, height=48), front) is False  # the arm moved in view
+    assert sim.frame_pos("cube")[0, 2] > 0  # the cube rests on the table
+    with pytest.raises(KeyError, match="no link"):
+        from dataclasses import replace
+
+        from elbows_sim.core.spec import BodyCamera
+
+        bad = replace(robot, cameras=(BodyCamera("c", "no_such_link", (0, 0, 0)),))
+        make_sim("mujoco", replace(scene, robot=bad, cameras=("front",)), num_envs=1)

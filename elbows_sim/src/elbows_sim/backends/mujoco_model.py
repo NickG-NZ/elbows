@@ -65,6 +65,12 @@ def _attach_robot(spec: mujoco.MjSpec, robot: RobotSpec) -> None:
             if b.name != "world" and b.parent is not None and b.parent.name != "world":
                 spec.add_exclude(bodyname1=b.parent.name, bodyname2=b.name)
 
+    for camera in robot.cameras:
+        body = spec.body(camera.body)
+        if body is None:
+            raise KeyError(f"camera {camera.name!r}: no link {camera.body!r} in {robot.urdf.name}")
+        body.add_camera(name=camera.name, pos=camera.pos, quat=camera.quat, fovy=camera.fovy)
+
     joints = {j.name: j for j in spec.joints}
     for name, servo in robot.actuators.items():
         if name not in joints:

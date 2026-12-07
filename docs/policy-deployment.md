@@ -50,6 +50,8 @@ Shared by joint-position nodes, without being an interface they must implement:
   confirmed execution, stop-start and continuous replanning, skipping elapsed
   actions, crossfading, joint and speed limits, and prediction recording. Settings
   come from `[policies.<name>]` in the rig's `setup.toml`.
+- `deploy/chunk_sim.py`: runs a `ChunkPolicy` on a simulated SO-101 with its real server, through the
+  rig's mapping and limits, in stop-start mode (docs/groot-runtime.md).
 - `deploy/protocol.py` and `deploy/transport.py`: the WebSocket chunk protocol
   (msgpack with numpy arrays; one observation in, one complete chunk out) and its
   lossless compressed request envelope for Modal's 2 MiB message limit. Servers

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ...core.spec import RobotSpec
+from ...core.spec import BodyCamera, RobotSpec
 from ...formats.actuators import load_actuators
 from ...formats.limits import load_hard_stops
 from ...formats.urdf import urdf_joints
@@ -22,6 +22,12 @@ HERE = Path(__file__).parent
 STOCK_URDF = HERE / "upstream" / "so101_new_calib.urdf"
 STOCK_ACTUATORS = HERE / "actuators.toml"
 STOCK_HARD_STOPS = HERE / "hard_stops.toml"
+# A camera beside the jaws, looking along them (tilted 20 degrees toward them) so both tips enter the bottom of the
+# image, as in SO-101 datasets' wrist views. In gripper_link's frame the tips are about 10 cm along -z and the jaws
+# open along x; the camera sits 4.5 cm off along +y, and the image's up is +y.
+WRIST_CAMERA = BodyCamera(
+    name="wrist", body="gripper_link", pos=(0.005, 0.045, -0.01), quat=(0.9848, -0.1736, 0.0, 0.0), fovy=80.0
+)
 
 
 def actuator_file(actuators: str | Path | None) -> Path:
@@ -40,11 +46,13 @@ def so101_robot(
     hard_stops: str | Path | None = STOCK_HARD_STOPS,
     self_collision: bool = True,
     clip_commands_to_stops: bool = False,
+    wrist_camera: bool = False,
 ) -> RobotSpec:
     """`actuators`: the robot's actuator file (default: the stock STS3215s), or the name of one in this folder
     (e.g. "actuators_robotd.toml": the limits robotd and the configured servos add). The stock hard stops are
     applied to the joints the URDF has, so they also fit modified arms that keep the stock wrist.
-    `clip_commands_to_stops`: see RobotSpec (off: actions map onto the URDF limits, as policies expect)."""
+    `clip_commands_to_stops`: see RobotSpec (off: actions map onto the URDF limits, as policies expect).
+    `wrist_camera`: add `WRIST_CAMERA`, rendered as camera "wrist" (the stock gripper's link names)."""
     path = Path(urdf).expanduser().resolve() if urdf else STOCK_URDF
     if not path.is_file():
         raise FileNotFoundError(path)
@@ -56,4 +64,5 @@ def so101_robot(
         hard_stops={j: s for j, s in stops.items() if j in joints},
         self_collision=self_collision,
         clip_commands_to_stops=clip_commands_to_stops,
+        cameras=(WRIST_CAMERA,) if wrist_camera else (),
     )

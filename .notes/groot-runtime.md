@@ -59,6 +59,19 @@ Robot node — 2026-12-06 (hardware-free; nothing ran on the rig):
 - Live smoke through the new `GrootClient` after redeploying: warm 0.11 s server,
   0.42-0.58 s total (synthetic noise frames, so transport is an upper bound).
 
+Simulation check — 2026-12-06 (`deploy/chunk_sim.py`, real server, rig mapping and limits):
+- Mapping cross-check against a training dataset (samsitol/so101_cube, episode 0): states at rest,
+  reaching and grasping, put through our inverse mapping, give the same arm configurations in the
+  sim as in the dataset's video (folded; forward-down to the table; grasping low). Wrist roll excluded
+  (~90-145 in that dataset, ~0 in others).
+- First sim run (wrist camera behind the jaw, seeing mostly the gripper's back): the policy unfolded
+  the arm straight up. With the wrist camera beside the jaws (tips entering the image bottom, like
+  the datasets), it brought the arm forward and down to the cube's area within ~10 s, ending inside
+  its training ranges, but kept the gripper nearly closed (0-19) and didn't grasp in 16 s.
+- Warm requests from the Mac: ~0.3 s total, ~0.16-0.18 s server with 640x480 rendered frames.
+- The model's behavior is sensitive to the wrist view. On the rig, compare the wrist camera's mount
+  and image with the datasets' (tips at the bottom, looking along the jaws).
+
 Next (needs the user at the rig): a dry run with real cameras to check the observed state
 against the training ranges and measure real round trips; then confirm the mapping and set
 `verified = true`; then a supervised `--execute --chunks 1`.

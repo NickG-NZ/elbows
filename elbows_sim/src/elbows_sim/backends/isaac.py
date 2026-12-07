@@ -26,7 +26,8 @@ physics close to the MuJoCo backend):
                   `write_joint_state_to_sim(default_joint_pos, default_joint_vel, env_ids=...)`.
 - set_joint_state `articulation.write_joint_state_to_sim(pos, vel, joint_ids=..., env_ids=...)`.
 - set_marker_pos  A kinematic rigid object (or VisualizationMarkers for visual-only): write pose + env origin.
-- render          `TiledCamera` with the same intrinsics as the MJCF camera; `.data.output["rgb"]`.
+- render          `TiledCamera` with the same intrinsics as the MJCF camera; `.data.output["rgb"]`. Robot
+                  `cameras` (RobotSpec) are TiledCameras parented to their link prims.
 - scene.robot     Import the URDF (`UrdfConverterCfg`) and translate each kind in `core/actuators.py` in an
                   `isaac_actuators.py`, as `mujoco_actuators.py` does for MuJoCo. PositionServo:
                   `ImplicitActuatorCfg(stiffness=kp, damping=kv, effort_limit=stall_torque, armature=armature,

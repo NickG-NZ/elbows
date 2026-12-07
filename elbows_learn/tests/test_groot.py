@@ -251,3 +251,55 @@ offset = [0, 0, 0, 0, 0, 0]
     args = SimpleNamespace(setup=tmp_path, execute=True, robot="test", task="t", duration=1, chunks=None)
     with pytest.raises(ValueError, match="verified"):
         chunk_node.run(args, groot.GROOT)
+
+
+def test_sim_plays_chunks_through_the_rig_mapping(tmp_path, monkeypatch):
+    pytest.importorskip("mujoco")
+    from elbows_learn.deploy import chunk_sim
+
+    (tmp_path / "setup.toml").write_text("""[robotd]
+joints = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
+[robotd.plan]
+q_min = [-2, -1.76, -1.74, -1.71, -2.8, -0.2]
+q_max = [2, 1.7, 1.54, 1.71, 2.9, 1.9]
+[policies.groot]
+settle_seconds = 0.1
+[policies.groot.cameras]
+front = "scene_camera"
+wrist = "wrist_camera"
+[policies.groot.mapping]
+verified = false
+scale = [57.3, -57.3, 57.3, 57.3, 57.3, 57.3]
+offset = [0, 90, 90, 0, 0, 0]
+""")
+    requests = []
+
+    class Client:
+        server_seconds = 0.0
+
+        def infer(self, request):
+            requests.append(request)
+            target = request["state"].copy()
+            target[0] += 10  # pan 10 degrees
+            return np.tile(target, (STEPS, 1)).astype(np.float32)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(chunk_sim, "IMAGE_SIZE", (64, 48))
+    monkeypatch.setattr(groot, "GrootClient", lambda url, timeout: Client())
+    arguments = SimpleNamespace(
+        policy="groot", setup=tmp_path, server="ws://test", server_timeout=1, task="t", chunks=2,
+        start=chunk_sim.REST_POSE, out=tmp_path / "run",
+    )  # fmt: skip
+    summary = chunk_sim.run(arguments)
+    assert len(requests) == 2
+    assert requests[0]["images"]["front"].shape == (48, 64, 3)
+    # Model-space state: rest pose through the mapping (shoulder lift negated, +90 offsets).
+    np.testing.assert_allclose(
+        requests[0]["state"][:3], [0, -1.7 * -57.3 + 90, 1.5 * 57.3 + 90], atol=3
+    )  # servos sag slightly under gravity
+    assert requests[1]["state"][0] > 5  # the arm panned toward the first chunk's target
+    assert summary["chunks"] == 2
+    assert (tmp_path / "run" / "video.mp4").is_file()
+    assert len((tmp_path / "run" / "chunks.jsonl").read_text().splitlines()) == 2

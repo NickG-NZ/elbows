@@ -1,0 +1,37 @@
+<!-- A table-mounted arm (attached at `robot_mount`, facing +x) with a cube to pick and a plate to place it
+     on, seen by a `front` camera facing the robot from across the table, as in common SO-101 datasets.
+     Units: metres. -->
+<mujoco model="arm_tabletop_pick">
+  <option timestep="0.005" integrator="implicitfast"/>
+
+  <visual>
+    <global offwidth="640" offheight="640"/>
+    <headlight ambient="0.5 0.5 0.5" diffuse="0.5 0.5 0.5"/>
+  </visual>
+
+  <asset>
+    <texture name="wood" type="2d" builtin="flat" rgb1="0.78 0.66 0.5" width="64" height="64"/>
+    <material name="table" texture="wood" reflectance="0.05"/>
+  </asset>
+
+  <worldbody>
+    <light pos="0.3 0 1.2" dir="0 0 -1"/>
+    <geom name="table" type="plane" size="1 1 0.05" material="table"/>
+    <!-- Walls, so cameras see a room rather than empty space past the table. -->
+    <geom name="wall_back" type="box" pos="-0.5 0 0.5" size="0.01 1 0.5" rgba="0.85 0.85 0.82 1"/>
+    <geom name="wall_front" type="box" pos="1 0 0.5" size="0.01 1 0.5" rgba="0.8 0.82 0.85 1"/>
+    <geom name="wall_left" type="box" pos="0.25 0.8 0.5" size="0.8 0.01 0.5" rgba="0.82 0.8 0.78 1"/>
+    <geom name="wall_right" type="box" pos="0.25 -0.8 0.5" size="0.8 0.01 0.5" rgba="0.82 0.8 0.78 1"/>
+    <site name="robot_mount" pos="0 0 0"/>
+    <camera name="front" pos="0.55 0 0.38" xyaxes="0 1 0 -0.55 0 0.835" fovy="55"/>
+    <camera name="top" pos="0.2 0 1.0" xyaxes="0 1 0 -1 0 0" fovy="45"/>
+
+    <body name="cube" pos="0.24 0.06 0.0125">
+      <freejoint/>
+      <geom type="box" size="0.0125 0.0125 0.0125" rgba="0.85 0.1 0.1 1" mass="0.01" friction="1.5 0.02 0.001"/>
+    </body>
+    <body name="plate" pos="0.22 -0.12 0.003">
+      <geom type="cylinder" size="0.05 0.003" rgba="0.15 0.3 0.85 1"/>
+    </body>
+  </worldbody>
+</mujoco>
