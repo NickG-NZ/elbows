@@ -29,6 +29,11 @@ use rt_node::{Link, Node, Subscriber};
 
 use crate::model::Model;
 
+/// The viewer drops its oldest data past this; a live view needs minutes of history, not all of RAM.
+const VIEWER_MEMORY_LIMIT: &str = "4GB";
+/// Camera frames are sent to Rerun as JPEG: raw RGB at the view rate fills gigabytes in minutes.
+const JPEG_QUALITY: u8 = 85;
+
 const USAGE: &str = "usage: robotview --robot NAME --urdf PATH [--remote [ENDPOINT]] [--save FILE.rrd] [--hz HZ] [--show-velocities]";
 
 struct Args {
@@ -150,7 +155,10 @@ fn run() -> Result<(), String> {
     ));
     let rec = match &args.save {
         Some(path) => builder.save(path),
-        None => builder.spawn(),
+        None => builder.spawn_opts(&rerun::SpawnOptions {
+            memory_limit: VIEWER_MEMORY_LIMIT.into(),
+            ..Default::default()
+        }),
     }
     .map_err(|e| {
         format!("rerun: {e} (is the viewer installed? uv tool install rerun-sdk==0.43.2)")
@@ -186,7 +194,7 @@ fn run() -> Result<(), String> {
     }
 }
 
-/// The newest frame from a camera, if there's a new one. Read in place, then copied once for Rerun.
+/// The newest frame from a camera, if there's a new one. Read in place, copied once, sent as JPEG.
 fn log_camera_frame(
     rec: &RecordingStream,
     name: &str,
@@ -202,10 +210,14 @@ fn log_camera_frame(
         .flatten();
     if let Some((stamp_ns, size, pixels)) = frame {
         rec.set_duration_secs("robot_time", stamp_ns as f64 * 1e-9);
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY)
+            .encode(&pixels, size[0], size[1], image::ExtendedColorType::Rgb8)
+            .map_err(|e| format!("encoding {name} frame: {e}"))?;
         log(
             rec,
             &format!("cameras/{name}"),
-            &rerun::Image::from_rgb24(pixels, size),
+            &rerun::EncodedImage::new(jpeg).with_media_type(rerun::MediaType::JPEG),
         )?;
     }
     Ok(())

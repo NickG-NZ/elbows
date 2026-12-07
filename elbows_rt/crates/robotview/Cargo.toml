@@ -11,6 +11,7 @@ publish.workspace = true
 rt-core.workspace = true
 rt-node.workspace = true
 glam = "0.33"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 rerun = { version = "0.43.2", default-features = false, features = ["sdk", "glam"] }
 urdf-rs = "0.10"
 
