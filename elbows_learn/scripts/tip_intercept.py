@@ -34,7 +34,7 @@ def make_trials(seed: int, count: int) -> Trials:
 def evaluate(
     trials: Trials, period_ms: int | None, delay_ms: int, predict: bool = False
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Track observed tip displacement with bounded offset and fingertip speed until closure."""
+    """Track observed tip displacement with bounded offset and gripper speed until closure."""
     hand = np.zeros(len(trials.close_ms))
     target = hand.copy()
     errors = hand.copy()
