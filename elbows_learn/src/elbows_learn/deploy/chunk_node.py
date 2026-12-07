@@ -100,6 +100,8 @@ class ChunkPolicy:
     # Model-space clip ranges for measured state, by joint name (see JointMapping).
     state_bounds: dict[str, tuple[float, float]] = field(default_factory=dict)
 
+    observations_type: type[HistoryObservations] | None = None
+
     def mapping(self, scale: Any, offset: Any, robot_joints: list[str]) -> JointMapping:
         return JointMapping(scale, offset, robot_joints, self.joints, self.state_bounds)
 
@@ -214,6 +216,13 @@ class Observations:
         stamps = [self.state.stamp_ns, *(f.stamp_ns for f in self.frames.values())]
         require_fresh(stamps, clock_ns(), max_age_ns, max_skew_ns)
         return self.state, dict(self.frames), min(stamps)
+
+
+class HistoryObservations(Observations):
+    """A chunk policy that uses earlier samples can build a request from its observation buffer."""
+
+    def make_request(self, mapping: JointMapping, frames: dict[str, ImageFrame], task: str, frequency: float) -> dict:
+        raise NotImplementedError
 
 
 def wait_without_motion(future: Future[T], observations: Observations, logger: logging.Logger, phase: str) -> T:
@@ -421,6 +430,8 @@ def _run(args: argparse.Namespace, policy: ChunkPolicy, node: Node, logger: logg
 
     def make_request(state: JointState, frames: dict[str, ImageFrame]) -> dict:
         """Pack one observation, using the same input shapes for warm-up and execution."""
+        if isinstance(observations, HistoryObservations):
+            return observations.make_request(mapping, frames, args.task, frequency)
         return policy.request(state, frames, mapping.to_model(state.q_meas), config, args.task, frequency)
 
     # Limits are configured for the policy joints; untouched joints retain their commands.
@@ -456,7 +467,7 @@ def _run(args: argparse.Namespace, policy: ChunkPolicy, node: Node, logger: logg
     )
     # One worker owns the WebSocket; all rt-node ports stay on this main thread.
     with ThreadPoolExecutor(max_workers=1) as worker:
-        observations = Observations(node, cameras)
+        observations = (policy.observations_type or Observations)(node, cameras)
         logger.info("Waiting for fresh state and camera frames", extra={"fields": {"event": "observations_waiting"}})
         deadline = time.monotonic() + 5
         while True:

@@ -296,3 +296,7 @@ inference started immediately and tripped the two-degree stationary guard.
 Stop-start now waits settle_seconds (default 0.5) after plan end and requires
 state and camera samples from after the pause. The existing movement guard is
 unchanged. A hardware-free two-chunk test checks post-settle observation stamps.
+
+## 2026-12-07: sanitize credentials before an HTTP access check
+
+A trailing newline in a Doppler credential caused the HTTP library's invalid-header exception to include the raw authorization value. Strip the credential before constructing the header and report only the response status or exception type. A readable SO-101 FLUX policy does not establish access to its separately gated base encoders. Check the two pinned weight files independently.
