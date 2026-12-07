@@ -843,7 +843,7 @@ def main(policy: ChunkPolicy, description: str) -> None:
     """Parse command-line options and run the policy node."""
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--setup", type=Path, required=True, help="rig directory or its setup.toml")
-    parser.add_argument("--server", required=True, help=f"{policy.label} ws:// or wss:// GPU server URL")
+    parser.add_argument("--server", help=f"{policy.label} ws:// or wss:// GPU server URL")
     parser.add_argument(
         "--server-timeout",
         type=float,
@@ -851,10 +851,15 @@ def main(policy: ChunkPolicy, description: str) -> None:
         help="connection and response timeout in seconds, including cold model load and compilation",
     )
     parser.add_argument("--robot", help="robot name; default: [robotd] name in the setup")
-    parser.add_argument("--task", required=True)
+    parser.add_argument("--task")
     parser.add_argument("--execute", action="store_true", help="publish plans; default is dry-run")
     parser.add_argument("--duration", type=float, default=30)
     parser.add_argument("--chunks", type=int, help="stop after this many played chunks (stop_start mode only)")
+    parser.add_argument(
+        "--show-mapping",
+        action="store_true",
+        help="only show measured joints in model coordinates, live, to check the mapping (read-only)",
+    )
     args = parser.parse_args()
     if not np.isfinite(args.server_timeout) or args.server_timeout <= 0:
         parser.error("--server-timeout must be finite and positive")
@@ -864,6 +869,18 @@ def main(policy: ChunkPolicy, description: str) -> None:
         args.robot = setup_robot_name(args.setup)
         if args.robot is None:
             parser.error("set [robotd] name in the setup, or pass --robot")
+    if args.show_mapping:
+        from elbows_learn.deploy.mapping_view import show_mapping
+
+        if args.execute:
+            parser.error("--show-mapping is read-only; drop --execute")
+        try:
+            show_mapping(args.setup, args.robot, policy)
+        except KeyboardInterrupt:
+            pass
+        return
+    if args.server is None or args.task is None:
+        parser.error("--server and --task are required (except with --show-mapping)")
     try:
         run(args, policy)
     except KeyboardInterrupt:

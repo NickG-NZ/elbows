@@ -56,7 +56,9 @@ Settings come from `[policies.groot]` in the rig's `setup.toml`; the template is
 `hardware/setups/example/setup.toml`. Map `front` and `wrist` to robotd camera devices and
 give the per-joint mapping `model = robot_radians * scale + offset`. Because the checkpoint's
 coordinates match G0.5's, a rig's verified G0.5 mapping is the starting point; confirm it on
-the rig before setting `mapping.verified = true`. `frequency` defaults to 30 Hz.
+the rig before setting `mapping.verified = true`: `elbows-groot --setup hardware/setups/so101
+--show-mapping` shows the measured joints in model coordinates live (docs/g05-runtime.md).
+`frequency` defaults to 30 Hz.
 
 ```sh
 uv run --extra g05 elbows-groot --setup hardware/setups/so101 \

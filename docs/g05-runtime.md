@@ -136,6 +136,15 @@ mapping for this rig**. Robot joint zeros are URDF-aligned; the model uses its o
 training coordinates. Verify each sign and offset against paired physical poses,
 and independently verify the gripper's scale and endpoints. Set `policies.g05.mapping.verified = true` only after that check.
 
+`--show-mapping` shows the measured joints live in the model's coordinates, as a table of robot
+radians, model values and the minimum and maximum seen. It needs no server or task, subscribes only
+to robotd's state and never publishes. Run it with robotd Disabled and move each joint by hand; every
+chunk policy command (`elbows-g05`, `elbows-groot`, `elbows-flux`) accepts it:
+
+```sh
+uv run --no-sync elbows-g05 --setup hardware/setups/so101 --show-mapping
+```
+
 ```sh
 uv run --no-sync elbows-g05 \
   --setup hardware/setups/so101 \
