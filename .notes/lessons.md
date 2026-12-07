@@ -2,6 +2,28 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-06: bringing up a second VLA (GR00T N1.7) on the SO-101
+
+- **Read the training data before trusting a checkpoint's model card.** robocurve's GR00T card didn't
+  state units or calibration. Each dataset's `meta/episodes_stats.jsonl` (LeRobot v2.1) did: they all
+  use LeRobot's older convention (shoulder lift ~190 and elbow ~180 folded, gripper 0-100), the same as
+  G0.5's, so the rig's G0.5 mapping carries over. Wrist roll's zero differs between datasets.
+- **Check a mapping against recorded frames, not just formulas.** Posing the sim arm at a dataset's
+  recorded states through our inverse mapping and comparing with its video checks signs and offsets
+  without hardware. (Formula-only verification missed the 4° pan error on 2026-12-04.)
+- **Zero-shot VLAs are very sensitive to the wrist view.** In sim, a wrist camera seeing the back of the
+  gripper made GR00T raise the arm straight up; one beside the jaws (tips entering the image bottom,
+  as in the datasets) made it reach the cube's area. Match the wrist camera's mount to the training
+  data before judging a policy.
+- **Gated dependencies hide behind the checkpoint.** The GR00T processor loads its tokenizer from
+  `nvidia/Cosmos-Reason2-2B` (gated), and with the hub offline transformers still queries it for a
+  Mistral check unless upstream's `GROOT_PATCH_MISTRAL=1` is set. Download everything at build time;
+  serve offline.
+- **Pick a community checkpoint by its loadability, not its data size.** The 1,209-dataset GR00T
+  checkpoint needs an unpublished LeRobot fork; the 39-dataset one loads with upstream Isaac-GR00T.
+- **Inference cost follows sequential passes.** GR00T (one VLM pass plus 4 flow steps, ~0.11 s) vs
+  G0.5 (36 autoregressive action tokens plus 10 flow steps) at similar parameter counts.
+
 ## 2026-12-06: profile G0.5 before optimizing; upstream's torch.compile did nothing
 
 G0.5 inference was ~2 s per chunk on an A100. Two guesses (a token decoder we thought was redundant,
