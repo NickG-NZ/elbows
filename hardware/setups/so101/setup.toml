@@ -23,12 +23,12 @@ max_obs_age_ms = 2000     # G0.5 inference is ~0.75 s; covers its 1.6 s continuo
 device_velocity = false
 velocity_cutoff_hz = 40.0
 
-# Safety checks on every joint (robotd's controller). Shown: the defaults.
+# Safety checks on every joint (robotd's controller). Defaults except max_tracking_error_deg (default 15).
 [robotd.safety]
 max_speed_rad_s = 1.0         # commanded joint speed limit
 hold_check_s = 0.4            # after enable, joints must hold still...
 hold_check_drift_deg = 3.0    # ...within this, else torque off (power-cycle the servos)
-max_tracking_error_deg = 15.0 # lagging the target by more than this...
+max_tracking_error_deg = 10.0 # lagging the target by more than this... (15 let GR00T push the arm into itself, 2026-12-07)
 tracking_error_s = 0.3        # ...for this long: Fault, hold; still lagging: torque off
 
 # --- Devices: one [devices.<name>] table each, named however you like (tools take the name, e.g.
@@ -100,7 +100,7 @@ front = "scene_camera"
 wrist = "wrist_camera"
 
 [policies.groot.mapping]
-verified = false
+verified = true
 # Copied from [policies.g05.mapping]: the checkpoint's training data uses the same coordinates
 # (LeRobot's older degree convention, gripper 0..100). Inferred from its datasets' statistics,
 # not yet confirmed on this rig; see .notes/groot-runtime.md.
