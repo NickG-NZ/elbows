@@ -61,8 +61,8 @@ def test_show_mapping_is_read_only_and_tabulates_model_values(tmp_path, monkeypa
     rows = {
         line.split()[0]: line.split() for line in last.splitlines() if line.split() and line.split()[0] in groot.JOINTS
     }
-    # Model joint order, robot in degrees, model = radians * 10 + offset, changes since the first reading.
-    assert rows["shoulder_lift"][1:] == ["11.5", "92.0", "+0.0", "+0.0", "92.0", "92.0"]
-    assert rows["shoulder_pan"][1:] == ["-5.7", "-1.0", "-11.5", "-2.0", "-1.0", "1.0"]
+    # Model joint order, mapped: model = radians * 10 + offset.
+    assert rows["shoulder_lift"][1:5] == ["0.200", "92.0", "92.0", "92.0"]
+    assert rows["shoulder_pan"][1:5] == ["-0.100", "-1.0", "-1.0", "1.0"]  # min/max over the session
     # The gripper is shown unclipped, with a note that inference clips it to the model's 0..100.
     assert rows["gripper"][2] == "125.0" and "clipped" in rows["gripper"]
