@@ -1,6 +1,18 @@
 # System 1 for full-arm reactive control
 
-Can a lightweight, always-running policy learn to stabilize moving objects at 30 Hz, then acquire other skills with additional training data? The SO-101 should be able to abandon a planned path, reach past a rolling object to trap it, or brace a toppling object. System 2 supplies relatively slow-changing intent. System 1 owns the full arm and gripper on every tick, including ordinary execution. An intent can stay valid while the appropriate contact, timing and arm trajectory change completely. Object stabilization is the first task. [Adaptive control](system-1-adaptive-control.md) explores one way to use contact feedback during execution. [Earlier research](reactive-control.md) covers prior work, prototypes and rig timing.
+The goal is a policy that makes progress on a task while retaining control over the parts of the environment that matter. Consider picking up a mug beside a bottle. The reach clips the bottle and it starts to tip. A person might leave the mug, steady the bottle, then finish picking up the mug. The goal held throughout. What changed was which object needed attention and how little time was left to act.
+
+Record people doing this with their own hands. Keep the lead-up, the accidental contact, the save and the return to the original task in the same demonstration. A trimmed clip of the catch loses the reason for acting and what the person did once the bottle was stable. Matched pickups where the bottle wobbles and settles on its own could help teach when continuing the reach is appropriate.
+
+Object stabilization is the first skill to study on the SO-101. Can a lightweight policy learn it at 30 Hz and acquire other skills with additional training data? [Adaptive control](system-1-adaptive-control.md) explores learning from contact during a maneuver. [Earlier research](reactive-control.md) covers prior work, prototypes and rig timing.
+
+## One policy or two inference speeds?
+
+A single model could interpret the goal, choose a strategy, control the arm and react to a mistake as it unfolds. A potentially more feasible starting point is to give System 2 time to reason about the task while an always-running System 1 controls the arm and gripper from fresh observations. The two paths could eventually share representations and train together inside one model.
+
+A learned router is another possibility. On each fresh observation, a cheap routing decision could select a fast motor head when the bottle's motion demands an immediate response. The fast head would learn how to stabilize or catch from outcomes and demonstrations. Give both paths access to the current task intent so the model can finish the pickup once the bottle settles. The router itself must see the scene soon enough to matter, including while a slower inference is underway.
+
+Compare the unified policy, the always-running motor policy with slower goal updates, and the routed model on the same pickups. Vary how early the tip becomes visible and include harmless motion. Score whether the bottle remains upright **and** the mug reaches its destination, alongside clean pickup success and time from the first observable tip to measured arm response. Include routing overhead and unnecessary diversions. This tests whether choosing an inference speed buys enough time to change the outcome.
 
 ## What the policy should learn
 
