@@ -36,6 +36,8 @@ If direct latent readout works, try variant 3. During training, a video decoder 
 
 Train a causal predictor to produce these plan tokens from observations available now and the task intent. Evaluate the action head on predicted tokens as well as tokens encoded from realized futures. If even the latter lose contact timing, revisit the bottleneck. If they work and predicted tokens fail, investigate the predictor and the distribution of plans used to train the head. Only closed-loop trials can establish whether this improves stabilization.
 
+The offline readout comparison leaves the closed-loop training route open. Simulated interaction can post-train a pretrained video-action policy or train the full controller with RL. Track real SO-101 data used for calibration, training and evaluation separately when assessing transfer. [Research overview](overview.md)
+
 ## Runtime and closed-loop test
 
 Refresh the latent plan in the background. On each control tick the action head reads the latest completed plan, its age, fresh sensory features and measured arm state. It can change the next command when the bottle tips while a new future is still being generated. Train with realistic plan ages and measure capture-to-applied-command latency with the predictor running. For plan refresh, compare predicting from the current scene and intent alone with conditioning on the whole previous plan or its time-aligned remainder. Check both continuity during steady motion and responsiveness when the old plan becomes obsolete.

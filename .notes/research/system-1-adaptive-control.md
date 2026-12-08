@@ -15,7 +15,7 @@ A change in observed cylinder speed calls for ordinary feedback. A change in the
 
 Use simulated cylinders with identical geometry and appearance and three starting mass conditions. Scale inertia with mass to keep the relative mass distribution fixed. Hold surface and contact parameters constant, and pair trials by initial position, linear velocity, spin, arm state and goal. In ideal no-slip rolling on an incline, acceleration is independent of mass for a fixed ratio of inertia to mass times radius squared. Matched approaches therefore help hide mass until interaction. Check pre-contact trajectories and policy inputs for simulator leakage.
 
-Ask the robot to arrest the cylinder within a marked zone and retain it for a fixed dwell time. Allow room for continued contact or a second contact. If the outcome is settled by the first collision, information from it arrives too late. The simulator should represent the arm's measured response and observation age. Position commands backed by an unrealistically stiff actuator can make every cylinder equally easy to stop. Our existing actuator fit was derived from free motion. [Rig lessons](lessons.md)
+Ask the robot to arrest the cylinder within a marked zone and retain it for a fixed dwell time. Allow room for continued contact or a second contact. If the outcome is settled by the first collision, information from it arrives too late. The simulator should represent the arm's measured response and observation age. Position commands backed by an unrealistically stiff actuator can make every cylinder equally easy to stop. Our existing actuator fit was derived from free motion. [Rig lessons](../lessons.md)
 
 | Comparison | What it tests |
 | --- | --- |
