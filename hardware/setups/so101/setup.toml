@@ -41,7 +41,7 @@ usb_serial = "5C93150591"
 # Reset at power-up, so robotd writes them at every start. Gains, mode and return delay (kept by the
 # servos) are the driver's defaults: robotd checks them; `robotctl devices configure` writes them.
 torque_limit = 600  # 60 % of rated torque, as so101-move
-max_speed = 1000    # servo-side speed cap, steps/s (~1.5 rad/s; robotd limits commands to 1 rad/s)
+max_speed = 1250    # servo-side speed cap in steps/s (109.9 deg/s)
 acceleration = 50   # what these servos hold: writing 254 reads back 50 (capped by the servo, likely Maximum_Acceleration)
 
 # USB cameras: select by name. Neither model has a USB serial number, so macOS derives its unique ID from
