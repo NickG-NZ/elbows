@@ -80,7 +80,7 @@ def minimum_jerk_waypoints(
     plan_limits: dict,
     fit_duration: bool,
 ) -> tuple[np.ndarray, np.ndarray, int]:
-    """Find a feasible plan within 1 ms of the first bracketed duration boundary."""
+    """For fitted moves, add 15% to the feasible duration and recompute the servo inverse."""
     from plan_minimum_jerk import so101_feedforward
 
     intervals = MAX_WAYPOINTS - 1
@@ -101,24 +101,32 @@ def minimum_jerk_waypoints(
 
     high = max(1, math.ceil(seconds * 1e9 / intervals))
     result, issue = candidate(high)
-    if not issue:
-        return result
     if not fit_duration:
-        raise ValueError(f"{issue}; increase the move duration or use --fit-duration")
+        if issue:
+            raise ValueError(f"{issue}; increase the move duration or use --fit-duration")
+        return result
 
+    low = high
     while issue:
         low = high
         if high == max_dt:
             raise ValueError(f"no feasible move found within one robotd plan: {issue}")
         high = min(2 * high, max_dt)
-        result, issue = candidate(high)
+        _, issue = candidate(high)
     while (high - low) * intervals > 1_000_000:
         mid = (high + low) // 2
-        trial, issue = candidate(mid)
+        _, issue = candidate(mid)
         if issue:
             low = mid
         else:
-            high, result = mid, trial
+            high = mid
+
+    buffered_dt = math.ceil(high * 1.15)
+    if buffered_dt > max_dt:
+        raise ValueError("move with 15% time buffer exceeds the duration of one robotd plan")
+    result, issue = candidate(buffered_dt)
+    if issue:
+        raise ValueError(f"buffered trajectory: {issue}")
     return result
 
 
@@ -208,7 +216,9 @@ def main() -> None:
         help="time to accelerate from rest to the requested speed (default: 0.5 s)",
     )
     parser.add_argument(
-        "--fit-duration", action="store_true", help="lengthen a minimum-jerk move to fit its speed and position limits"
+        "--fit-duration",
+        action="store_true",
+        help="fit the move to speed and position limits, then add a 15%% time buffer",
     )
     parser.add_argument("--setup", type=Path, default=Path("hardware/setups/so101"))
     action = parser.add_mutually_exclusive_group()
