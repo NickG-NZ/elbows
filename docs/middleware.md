@@ -65,8 +65,9 @@ trait Trigger {
 2. **State estimation.** Joint positions/velocities from the devices, fused with IMUs where there are any.
 3. **Sample the plan** at the tick time (`t0 + k·dt` interpolation, blending, expiry).
 4. **Low-level control**, then limits, then the safety checks: the plan watchdog, joint limits, a
-   speed limit on the commanded target, a hold check at `enable` (joints told to stay put must not
-   drift), and tracking supervision against the desired joint state. A sustained error holds the
+   speed limit on the commanded target, a collision check on the commanded target (capsules per
+   link, placed from the URDF), a hold check at `enable` (joints told to stay put must not drift),
+   and tracking supervision against the desired joint state. A sustained error holds the
    measured pose, then disables torque if it persists.
 5. **Cyclic bus I/O:** write commands and read servo state.
 6. **Publish** state, commands and cycle timing (start, end, overrun) without blocking.

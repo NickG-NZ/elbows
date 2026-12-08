@@ -103,5 +103,12 @@ Rig runs — 2026-12-07 (`--execute`, task "Pick up the black cylinder and place
   there (-5 mm). Decision (user): accept contact that is already there at the start, and refuse only
   motion that makes it worse. Shoulder/gripper is +14 mm at rest and -5 mm in GR00T's pose.
 
-Next: the check in robotd (plan validation against the targets, then possibly the RT loop), with a
-sampling check of shapes against exact meshes to set the margin; stall detection from servo load.
+- robotd checks them (crate rt-collision; `[robotd.collision]` in setup.toml): every plan waypoint
+  at offer, and every commanded target each cycle (the robot stops short and holds, no fault).
+  Floors are armed at enable: min(margin 5 mm, distance at enable - 2 mm). Cost on the Mac
+  (release): 7.6 µs per pose at rest, 1.5 µs stretched out, 41 µs with no pruning at all.
+  The desk counts as a link (ground_z_m = 0): the gripper's shapes stay 5 mm above it, which may
+  be too much for grasps low on the table. Not run on the rig yet.
+
+Next: try it on the rig (enable at rest, then GR00T); a sampling check of shapes against exact
+meshes to set the margin; the wrist camera's shape; stall detection from servo load.

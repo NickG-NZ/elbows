@@ -5613,6 +5613,7 @@ name = "robotd"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "rt-collision",
  "rt-core",
  "rt-devices",
  "rt-node",
@@ -5679,6 +5680,15 @@ dependencies = [
  "spki",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "rt-collision"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "toml 0.8.23",
+ "urdf-rs",
 ]
 
 [[package]]

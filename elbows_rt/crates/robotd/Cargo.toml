@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 rt-core.workspace = true
+rt-collision.workspace = true
 rt-node.workspace = true
 rt-devices.workspace = true
 bytemuck.workspace = true

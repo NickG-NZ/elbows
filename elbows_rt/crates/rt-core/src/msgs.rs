@@ -84,6 +84,10 @@ pub enum PlanError {
     NotEnabled,
     #[error("enable's hold check still running")]
     Settling,
+    #[error("a waypoint would bring links closer than allowed")]
+    Collision,
+    #[error("stopped short: the next target would bring links closer than allowed")]
+    CollisionStop,
 }
 
 impl Plan {

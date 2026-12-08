@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use rt_core::msgs::{Mode, PlanError, Status};
+use rt_core::msgs::{Mode, Status};
 use rt_core::services::{self, Description, Reply, StatusReport};
 use rt_core::spsc::{PopError, PushError, SpscConsumer, SpscProducer};
 use std::rc::Rc;
@@ -23,7 +23,7 @@ use rt_node::{NodeWatch, Server};
 
 use crate::bridge::Bridge;
 use crate::controller::ModeCommand;
-use crate::rt_loop::{CommandOutcome, CommandRequest, FaultEvent};
+use crate::rt_loop::{CommandOutcome, CommandRequest, FaultEvent, Rejection};
 
 const POLL: Duration = Duration::from_millis(1);
 const HEALTH_PERIOD: Duration = Duration::from_millis(100);
@@ -38,9 +38,11 @@ pub struct RtLink {
     pub outcomes: SpscConsumer<CommandOutcome>,
     pub status: SpscConsumer<Status>,
     pub faults: SpscConsumer<FaultEvent>,
-    pub rejections: SpscConsumer<PlanError>,
+    pub rejections: SpscConsumer<Rejection>,
     /// The RT loop's devices, in its order, to name them in faults.
     pub device_names: Vec<String>,
+    /// The collision guard's model, to name link pairs in rejections.
+    pub collision: Option<rt_collision::Model>,
     pub heartbeat: Arc<AtomicU64>,
 }
 
@@ -51,7 +53,7 @@ pub struct Core {
     /// Why the RT loop latched Fault, if it has.
     fault: Option<String>,
     /// Why the last plan was rejected, and how many were since the last log line.
-    last_rejection: Option<PlanError>,
+    last_rejection: Option<Rejection>,
     unlogged_rejections: u32,
     description: Description,
     status: Option<Status>,
@@ -292,23 +294,38 @@ impl Core {
             fault: self.fault.clone().unwrap_or_default(),
             last_rejection: self
                 .last_rejection
-                .map(|error| error.to_string())
+                .map(|rejection| self.describe(&rejection))
                 .unwrap_or_default(),
         }
     }
 
+    /// Why: "a waypoint would bring links closer than allowed (shoulder_link / gripper_link …)".
+    fn describe(&self, rejection: &Rejection) -> String {
+        match (&rejection.blocked, &self.rt.collision) {
+            (Some(blocked), Some(model)) => {
+                format!(
+                    "{} ({})",
+                    rejection.error,
+                    rt_collision::describe(model, blocked)
+                )
+            }
+            _ => rejection.error.to_string(),
+        }
+    }
+
     fn report(&mut self) {
-        if let Some(error) = self.last_rejection
+        if let Some(rejection) = self.last_rejection
             && self.unlogged_rejections > 0
         {
+            let why = self.describe(&rejection);
             eprintln!(
-                "robotd: {} plan(s) rejected since the last report; last: {error}",
+                "robotd: {} plan(s) rejected or stopped since the last report; last: {why}",
                 self.unlogged_rejections
             );
             self.diagnostic(
                 rt_node::Severity::Warn,
                 "Plans rejected",
-                serde_json::json!({"count": self.unlogged_rejections, "reason": error.to_string()}),
+                serde_json::json!({"count": self.unlogged_rejections, "reason": why}),
             );
             self.unlogged_rejections = 0;
         }

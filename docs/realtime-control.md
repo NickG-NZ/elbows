@@ -64,7 +64,12 @@ slew-limited position command serves as the reference. Each state sample include
   clock, and the policy echoes that stamp back in `obs_stamp_ns`. Only the robot's clock is used.
 - **Plan validation.** Both trajectories share one clock and waypoint count. Each must have finite
   joint positions within the configured bounds and a bounded initial jump from its corresponding
-  active target. A rejected plan leaves the active plan in place.
+  active target. With collision shapes configured, no waypoint may bring two links (or a link and
+  the floor) closer than a margin, or, for pairs already closer at `enable`, closer than they were.
+  A rejected plan leaves the active plan in place.
+- **Collisions between waypoints.** Each cycle the next commanded target is checked the same way.
+  A target that would break the rule is not sent: the robot holds where it is and the plan is
+  dropped, without a fault.
 - **End of plan.** The controller holds the final command and reference. The operator's `hold`
   interrupts an explicit-reference plan at the measured pose, dropping its feedforward lead.
   A sustained tracking error latches a fault and holds the measured pose. Continued error can

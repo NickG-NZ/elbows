@@ -21,9 +21,15 @@
 //! - **Tracking error.** A joint more than `max_tracking_error` from its state reference for
 //!   `tracking_error_time` (a collision, too little torque, a servo ignoring its goal) latches Fault
 //!   holding where the robot is. If it still doesn't follow for as long again, torque off.
+//! - **Collisions** (with a [`Guard`], from `[robotd.collision]`): link pairs may come no closer than
+//!   the margin, except pairs already closer at `enable`, which may come no closer than they were
+//!   (a robot that rests with links touching can start and return there). A plan with a waypoint
+//!   that breaks this is refused; a commanded target that would (between waypoints, or holding)
+//!   isn't sent: the robot stops short and holds, and the plan is dropped. Not a fault.
 //!
 //! Not yet: blending between plans (`realtime-control.md` suggests 50–100 ms).
 
+use rt_collision::{Blocked, Guard};
 use rt_core::msgs::{Joints, MAX_JOINTS, Mode, Plan, PlanError, PlanLimits};
 
 /// Safety limits applied to every device's joints.
@@ -89,6 +95,10 @@ pub struct Controller {
     no_enable: Option<&'static str>,
     /// Enabled since the last `stop`: the joints are being commanded (holding through a fault).
     enabled: bool,
+    /// Collision checks on plans and commanded targets, if the robot has shapes.
+    guard: Option<Guard>,
+    /// What the guard last refused, until the RT loop takes it to report.
+    blocked: Option<Blocked>,
 }
 
 impl Controller {
@@ -106,7 +116,21 @@ impl Controller {
             rejected: 0,
             no_enable: None,
             enabled: false,
+            guard: None,
+            blocked: None,
         }
+    }
+
+    /// Check plans and commanded targets for collisions between links.
+    pub fn with_guard(mut self, guard: Guard) -> Self {
+        self.guard = Some(guard);
+        self
+    }
+
+    /// What the guard refused since the last call: a plan's waypoint (after `offer` returned
+    /// `Collision`) or a commanded target (the robot stopped short).
+    pub fn take_blocked(&mut self) -> Option<Blocked> {
+        self.blocked.take()
     }
 
     /// Observe only: refuse `enable`, saying `why`. For devices that can't command the joints.
@@ -190,6 +214,10 @@ impl Controller {
             }
             (ModeCommand::Enable, Mode::Disabled) => {
                 self.hold_at(measured);
+                let n = self.limits.n_joints.min(MAX_JOINTS);
+                if let Some(guard) = &mut self.guard {
+                    guard.arm(&measured[..n]); // contact the robot starts in is accepted
+                }
                 self.mode = Mode::Hold;
                 self.enabled = true;
                 self.lagging_since = None;
@@ -242,6 +270,16 @@ impl Controller {
             self.reject();
             return Err(e);
         }
+        if let Some(guard) = &mut self.guard {
+            let n = self.limits.n_joints.min(MAX_JOINTS);
+            for q in plan.waypoints() {
+                if let Err(blocked) = guard.check(&q[..n]) {
+                    self.blocked = Some(blocked);
+                    self.reject();
+                    return Err(PlanError::Collision);
+                }
+            }
+        }
         self.plan = Some(*plan);
         self.mode = Mode::Running;
         Ok(())
@@ -254,7 +292,8 @@ impl Controller {
 
     /// This cycle's target. Past the plan's end, holds its last waypoint (the watchdog: a policy
     /// that stops sending plans leaves the robot holding still). Moves toward the plan's target
-    /// within the speed limit.
+    /// within the speed limit, unless the guard refuses the next target: then it stays, drops the
+    /// plan and holds (`take_blocked` says why).
     pub fn step(&mut self, now_ns: u64) -> Joints {
         if self.mode == Mode::Running
             && let Some(plan) = &self.plan
@@ -269,13 +308,30 @@ impl Controller {
             .map_or(0.0, |t| now_ns.saturating_sub(t) as f32 * 1e-9);
         self.last_step_ns = Some(now_ns);
         let max_step = self.safety.max_speed * dt_s;
-        for (t, g) in self.command_position.iter_mut().zip(&self.command_goal) {
+        let mut next = self.command_position;
+        for (t, g) in next.iter_mut().zip(&self.command_goal) {
             if max_step.is_finite() {
                 *t += (g - *t).clamp(-max_step, max_step);
             } else {
                 *t = *g;
             }
         }
+        let moving = next != self.command_position;
+        if moving
+            && matches!(self.mode, Mode::Hold | Mode::Running)
+            && let Some(guard) = &mut self.guard
+        {
+            let n = self.limits.n_joints.min(MAX_JOINTS);
+            if let Err(blocked) = guard.check(&next[..n]) {
+                self.blocked = Some(blocked);
+                self.reject();
+                self.plan = None;
+                self.mode = Mode::Hold;
+                self.command_goal = self.command_position;
+                return self.command_position;
+            }
+        }
+        self.command_position = next;
         self.command_position
     }
 
@@ -609,5 +665,117 @@ mod tests {
         c.command(ModeCommand::Enable, &ZERO, 0).unwrap();
         c.command(ModeCommand::Stop, &ZERO, 0).unwrap();
         assert_eq!(c.supervise(&joints(1.0), 0), None);
+    }
+
+    /// A tip on two sliders (joints 0 and 1: x and y) beside a ball on the base: the tip's ball is
+    /// at (0.1 + q0, q1, 0), both radius 0.01, so they're 0.08 + q0 apart when q1 = 0.
+    fn guard(margin: f64, tolerance: f64) -> Guard {
+        let dir = std::env::temp_dir().join(format!(
+            "robotd-guard-{}-{}",
+            std::process::id(),
+            std::thread::current()
+                .name()
+                .unwrap_or("t")
+                .replace("::", "-")
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let slider = |name: &str, parent: &str, child: &str, xyz: &str, axis: &str| {
+            format!(
+                "<joint name=\"{name}\" type=\"prismatic\"><parent link=\"{parent}\"/>\
+                 <child link=\"{child}\"/><origin xyz=\"{xyz}\"/><axis xyz=\"{axis}\"/>\
+                 <limit lower=\"-1\" upper=\"1\" effort=\"1\" velocity=\"1\"/></joint>"
+            )
+        };
+        let urdf = format!(
+            "<robot name=\"r\"><link name=\"base\"/><link name=\"carriage\"/><link name=\"tip\"/>{}{}</robot>",
+            slider("a", "base", "carriage", "0.1 0 0", "1 0 0"),
+            slider("b", "carriage", "tip", "0 0 0", "0 1 0"),
+        );
+        std::fs::write(dir.join("r.urdf"), urdf).unwrap();
+        let shapes = "[[base.spheres]]\ncenter = [0, 0, 0]\nradius = 0.01\n\
+                      [[tip.spheres]]\ncenter = [0, 0, 0]\nradius = 0.01\n";
+        std::fs::write(dir.join("shapes.toml"), shapes).unwrap();
+        let joints: Vec<String> = ["a", "b", "c", "d"].iter().map(|j| j.to_string()).collect();
+        let model =
+            rt_collision::Model::load(&dir.join("r.urdf"), &dir.join("shapes.toml"), &joints, None)
+                .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        Guard::new(model, margin, tolerance)
+    }
+
+    fn guarded(at: Joints, tolerance: f64) -> Controller {
+        let mut c =
+            Controller::new(limits(), Safety::NONE, ZERO).with_guard(guard(0.005, tolerance));
+        c.command(ModeCommand::Enable, &at, 0).unwrap();
+        c
+    }
+
+    fn pose(a: f32, b: f32) -> Joints {
+        let mut q = ZERO;
+        q[0] = a;
+        q[1] = b;
+        q
+    }
+
+    fn plan_through(seq: u64, t0_ns: u64, points: &[Joints]) -> Plan {
+        let mut p = plan(seq, t0_ns, 0.0);
+        p.n = points.len() as u32;
+        p.q[..points.len()].copy_from_slice(points);
+        p
+    }
+
+    #[test]
+    fn refuses_plans_that_bring_links_too_close() {
+        let mut c = guarded(ZERO, 0.0);
+        let into = plan_through(1, 0, &[ZERO, pose(-0.1, 0.0)]);
+        assert_eq!(c.offer(&into, 0), Err(PlanError::Collision));
+        let blocked = c.take_blocked().unwrap();
+        assert!((blocked.distance - -0.02).abs() < 1e-6, "{blocked:?}");
+        assert_eq!((c.mode(), c.rejected()), (Mode::Hold, 1));
+        // Within the margin is too close as well; outside it is fine.
+        assert!(
+            c.offer(&plan_through(2, 0, &[ZERO, pose(-0.077, 0.0)]), 0)
+                .is_err()
+        );
+        assert!(c.take_blocked().is_some());
+        c.offer(&plan_through(3, 0, &[ZERO, pose(-0.07, 0.0)]), 0)
+            .unwrap();
+        assert_eq!(c.take_blocked(), None);
+    }
+
+    #[test]
+    fn stops_short_of_a_collision_between_waypoints() {
+        // Both waypoints clear the ball; the straight line between them passes through it.
+        let mut c = guarded(ZERO, 0.0);
+        let past = plan_through(1, 0, &[pose(-0.1, 0.05), pose(-0.1, -0.05)]);
+        c.offer(&past, 0).unwrap();
+        assert_eq!(c.step(0), pose(-0.1, 0.05));
+        let at = c.step(2 * MS);
+        assert!(at[1] > 0.0, "{at:?}");
+        let held = c.step(5 * MS); // the middle: blocked
+        assert_eq!(held, at);
+        assert!(c.take_blocked().is_some());
+        assert_eq!(c.mode(), Mode::Hold);
+        assert_eq!(c.step(20 * MS), at, "holds there; the plan is dropped");
+    }
+
+    #[test]
+    fn contact_at_enable_may_stay_but_not_deepen() {
+        // Enabled overlapping by 1 cm: holding and backing out are fine; deeper isn't.
+        let start = pose(-0.09, 0.0);
+        let mut c = guarded(start, 0.001);
+        c.step(0);
+        c.offer(&plan_through(1, 0, &[start, pose(-0.0905, 0.0)]), 0)
+            .unwrap();
+        assert_eq!(
+            c.offer(&plan_through(2, 0, &[start, pose(-0.095, 0.0)]), 0),
+            Err(PlanError::Collision)
+        );
+        c.offer(&plan_through(3, 0, &[start, pose(0.0, 0.0)]), 0)
+            .unwrap();
+        assert_eq!(c.step(10 * MS), ZERO);
+        c.offer(&plan_through(4, 10 * MS, &[ZERO, start]), 10 * MS)
+            .unwrap();
+        assert_eq!(c.step(20 * MS), start, "back to where it started");
     }
 }

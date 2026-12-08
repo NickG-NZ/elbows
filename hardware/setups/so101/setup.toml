@@ -31,6 +31,16 @@ hold_check_drift_deg = 3.0    # ...within this, else torque off (power-cycle the
 max_tracking_error_deg = 10.0 # lagging the target by more than this... (15 let GR00T push the arm into itself, 2026-12-07)
 tracking_error_s = 0.3        # ...for this long: Fault, hold; still lagging: torque off
 
+# Collisions between links, and with the desk (robotd's controller): capsules fitted to the stock URDF's meshes
+# (elbows_sim/scripts/fit_collision_shapes.py). Folded at rest the forearm and wrist nearly touch the shoulder:
+# pairs closer than the margin at enable may stay that close, never closer. Not modelled: the wrist camera, cables.
+[robotd.collision]
+urdf = "../../../elbows_sim/src/elbows_sim/robots/so101/upstream/so101_new_calib.urdf"
+shapes = "../../../elbows_sim/src/elbows_sim/robots/so101/collision_shapes.toml"
+margin_mm = 5.0     # link pairs, and links and the desk, keep this far apart...
+tolerance_mm = 2.0  # ...or, closer at enable, no more than this closer than they were
+ground_z_m = 0.0    # the desk: the base link's bottom
+
 # --- Devices: one [devices.<name>] table each, named however you like (tools take the name, e.g.
 # --device). `driver` says what kind of device it is; the other keys are whatever that driver needs.
 # USB serials: `robotctl devices list` shows those of connected boards; cameras: `robotctl devices cameras`.

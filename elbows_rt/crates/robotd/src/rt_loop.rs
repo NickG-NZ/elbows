@@ -148,6 +148,14 @@ impl FaultEvent {
     }
 }
 
+/// Why a plan was rejected, or stopped short. `blocked`: for collisions, the link pair and
+/// distance (the supervisor names them).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rejection {
+    pub error: PlanError,
+    pub blocked: Option<rt_collision::Blocked>,
+}
+
 /// The RT thread's ends of its in-process links to the supervisor.
 pub struct SupervisorLink {
     pub commands: SpscConsumer<CommandRequest>,
@@ -155,8 +163,8 @@ pub struct SupervisorLink {
     pub status: SpscProducer<Status>,
     /// Why the loop faulted, once per fault.
     pub faults: SpscProducer<FaultEvent>,
-    /// Why each plan was rejected (dropped when the supervisor falls behind).
-    pub rejections: SpscProducer<PlanError>,
+    /// Why each plan was rejected or stopped (dropped when the supervisor falls behind).
+    pub rejections: SpscProducer<Rejection>,
     /// Last tick index; the supervisor checks that it advances.
     pub heartbeat: Arc<AtomicU64>,
 }
@@ -286,7 +294,8 @@ impl RtLoop {
             match self.plans.latest() {
                 Ok(Some(plan)) => {
                     if let Err(error) = self.controller.offer(&plan, now) {
-                        let _ = self.link.rejections.try_push(error);
+                        let blocked = self.controller.take_blocked();
+                        let _ = self.link.rejections.try_push(Rejection { error, blocked });
                     }
                 }
                 Ok(None) => {}
@@ -294,6 +303,12 @@ impl RtLoop {
             }
             // 4. Low-level control: position targets straight through for now.
             let q_cmd = self.controller.step(now);
+            if let Some(blocked) = self.controller.take_blocked() {
+                let _ = self.link.rejections.try_push(Rejection {
+                    error: PlanError::CollisionStop,
+                    blocked: Some(blocked),
+                });
+            }
             let q_ref = self.controller.reference_at(now);
             q_prev = q_cmd;
 

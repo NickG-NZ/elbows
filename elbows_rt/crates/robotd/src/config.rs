@@ -42,9 +42,16 @@
 //! hold_check_drift_deg = 3.0
 //! max_tracking_error_deg = 15.0     # |measured - commanded| above this ...
 //! tracking_error_s = 0.3            # ... for this long latches Fault
+//!
+//! [robotd.collision]                # optional; see `controller` and `rt_collision`
+//! urdf = "robot.urdf"               # relative to the setup directory
+//! shapes = "collision_shapes.toml"  # each link's capsules and spheres, in its frame
+//! margin_mm = 5.0                   # link pairs keep this far apart (shown: the default) ...
+//! tolerance_mm = 2.0                # ... or, if closer at enable, within this of how close they were
+//! ground_z_m = 0.0                  # a floor at this height in the URDF's root frame (none: unchecked)
 //! ```
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rt_core::msgs::{Joints, MAX_JOINTS, PlanLimits};
 use rt_core::rt::RtConfig;
@@ -74,6 +81,31 @@ pub struct Config {
     pub safety: SafetySection,
     pub estimator: EstimatorSection,
     pub net: NetSection,
+    /// Collision checks between links; none without this table.
+    pub collision: Option<CollisionSection>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CollisionSection {
+    /// Relative to the setup directory.
+    pub urdf: PathBuf,
+    pub shapes: PathBuf,
+    #[serde(default = "CollisionSection::default_margin_mm")]
+    pub margin_mm: f64,
+    #[serde(default = "CollisionSection::default_tolerance_mm")]
+    pub tolerance_mm: f64,
+    pub ground_z_m: Option<f64>,
+}
+
+impl CollisionSection {
+    fn default_margin_mm() -> f64 {
+        5.0
+    }
+
+    fn default_tolerance_mm() -> f64 {
+        2.0
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -150,6 +182,7 @@ impl Default for Config {
             safety: SafetySection::default(),
             estimator: EstimatorSection::default(),
             net: NetSection::default(),
+            collision: None,
         }
     }
 }
@@ -255,7 +288,39 @@ impl Config {
         if cutoff.is_nan() || cutoff <= 0.0 {
             return Err("estimator.velocity_cutoff_hz must be positive".into());
         }
+        if let Some(c) = &self.collision {
+            for (key, v) in [("margin_mm", c.margin_mm), ("tolerance_mm", c.tolerance_mm)] {
+                if !(v >= 0.0 && v.is_finite()) {
+                    return Err(format!("collision.{key} must be 0 or more"));
+                }
+            }
+            if c.ground_z_m.is_some_and(|z| !z.is_finite()) {
+                return Err("collision.ground_z_m must be finite".into());
+            }
+        }
         Ok(())
+    }
+
+    /// The collision guard from `[robotd.collision]`, if the setup has one. `setup` is the setup
+    /// directory (or its `setup.toml`); the table's paths are relative to it.
+    pub fn collision_guard(&self, setup: &Path) -> Result<Option<rt_collision::Guard>, String> {
+        let Some(c) = &self.collision else {
+            return Ok(None);
+        };
+        let file = rt_devices::setup::setup_file(setup);
+        let dir = file.parent().unwrap_or(Path::new("."));
+        let model = rt_collision::Model::load(
+            &dir.join(&c.urdf),
+            &dir.join(&c.shapes),
+            &self.joints,
+            c.ground_z_m,
+        )
+        .map_err(|e| format!("robotd.collision: {e}"))?;
+        Ok(Some(rt_collision::Guard::new(
+            model,
+            c.margin_mm / 1000.0,
+            c.tolerance_mm / 1000.0,
+        )))
     }
 
     pub fn rt_config(&self) -> RtConfig {
@@ -369,6 +434,30 @@ mod tests {
             load("short", short)
                 .unwrap_err()
                 .contains("1 values for 2 joints")
+        );
+    }
+
+    #[test]
+    fn so101_setup_builds_its_collision_guard() {
+        let setup = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../hardware/setups/so101");
+        let cfg = Config::load(&setup).unwrap();
+        let guard = cfg
+            .collision_guard(&setup)
+            .unwrap()
+            .expect("[robotd.collision]");
+        assert!(guard.model().shape_count() > 100);
+        assert!(
+            load("nocollision", "[robotd]\njoints = [\"a\"]\n")
+                .unwrap()
+                .collision_guard(Path::new("."))
+                .unwrap()
+                .is_none()
+        );
+        let bad = "[robotd]\njoints = [\"a\"]\n[robotd.collision]\nurdf = \"r.urdf\"\nshapes = \"s.toml\"\nmargin_mm = -1\n";
+        assert!(
+            load("badmargin", bad)
+                .unwrap_err()
+                .contains("collision.margin_mm")
         );
     }
 }

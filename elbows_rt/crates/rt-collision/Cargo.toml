@@ -1,0 +1,16 @@
+[package]
+name = "rt-collision"
+description = "Collision checks between a robot's links: capsule shapes, URDF kinematics, a guard for the RT loop"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+toml.workspace = true
+urdf-rs = "0.10"
+
+[lints]
+workspace = true

@@ -128,6 +128,22 @@ fn run() -> Result<(), String> {
         .collect();
     let streams = devices::Streams::spawn(&robot, streams)?;
     let mut controller = Controller::new(cfg.plan_limits(), cfg.safety(), [0.0; MAX_JOINTS]);
+    let guard = cfg.collision_guard(&args.setup)?;
+    let collision_model = guard.as_ref().map(|g| g.model().clone());
+    match &guard {
+        Some(g) => eprintln!(
+            "robotd: collision checks: {} shapes, {} link pairs and floor checks, margin {} mm",
+            g.model().shape_count(),
+            g.model().checks().len(),
+            cfg.collision.as_ref().map_or(0.0, |c| c.margin_mm)
+        ),
+        None => eprintln!(
+            "robotd: no [robotd.collision] in the setup: links aren't checked for collisions"
+        ),
+    }
+    if let Some(guard) = guard {
+        controller = controller.with_guard(guard);
+    }
     if let Some(why) = &observe_only {
         eprintln!("robotd: {why}: observing; enable is refused");
         controller = controller
@@ -238,6 +254,7 @@ fn run() -> Result<(), String> {
                 faults: faults_rx,
                 rejections: rejections_rx,
                 device_names,
+                collision: collision_model,
                 heartbeat,
             };
             let bridge = Bridge::from_names(node.clone(), &cfg.net.out, &cfg.net.inbound)?;

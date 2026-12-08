@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 rt-core = { path = "crates/rt-core" }
+rt-collision = { path = "crates/rt-collision" }
 rt-ipc = { path = "crates/rt-ipc" }
 rt-devices = { path = "crates/rt-devices" }
 rt-net = { path = "crates/rt-net" }
