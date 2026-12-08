@@ -89,3 +89,19 @@ Rig dry run — 2026-12-07 (robotd disabled, torque off; no plans published):
 Next (needs the user at the rig): a dry run with real cameras to check the observed state
 against the training ranges and measure real round trips; then confirm the mapping and set
 `verified = true`; then a supervised `--execute --chunks 1`.
+
+Rig runs — 2026-12-07 (`--execute`, task "Pick up the black cylinder and place it in the bowl"):
+- Twice the arm went toward the folded pose, closed the gripper and pushed the gripper into the
+  shoulder link (measured pose 0.179, -1.617, 1.522, 1.27, -1.634, -0.201 rad). Every joint was inside
+  its limits; robotd has no self-collision check, and the 15° tracking-error fault never tripped.
+  Lowered to 10° in setup.toml. The community checkpoint doesn't look usable zero-shot on this rig.
+- Self-collision shapes for the stock SO-101: `elbows_sim/src/elbows_sim/robots/so101/collision_shapes.toml`
+  (fit_collision_shapes.py, render_collision_shapes.py; `core/collision.py`). 137 thin capsules
+  (radius ~6-12 mm) within ~2 mm of the meshes, yokes left out, plus one bounding capsule per link
+  as a first pass (~5400 shape pairs per pose otherwise).
+- At rest the forearm and wrist nearly touch the shoulder (exact meshes: 0.6 mm), so shapes overlap
+  there (-5 mm). Decision (user): accept contact that is already there at the start, and refuse only
+  motion that makes it worse. Shoulder/gripper is +14 mm at rest and -5 mm in GR00T's pose.
+
+Next: the check in robotd (plan validation against the targets, then possibly the RT loop), with a
+sampling check of shapes against exact meshes to set the margin; stall detection from servo load.

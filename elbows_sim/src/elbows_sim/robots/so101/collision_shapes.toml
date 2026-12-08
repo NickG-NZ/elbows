@@ -1,0 +1,688 @@
+# Collision shapes of the stock SO-101 (links of so101_new_calib.urdf), in each link's frame, metres.
+# Laid out by hand and fitted to the URDF's collision meshes by elbows_sim/scripts/fit_collision_shapes.py;
+# they cover the meshes to within about 2 mm, except the pivot yokes, which sit inside their joints.
+# Not modelled: parts added to the arm (the wrist camera, cables).
+# Check by eye with elbows_sim/scripts/render_collision_shapes.py.
+
+[[base_link.capsules]]
+a = [-0.0197, -0.0494, 0.0030]
+b = [0.0404, -0.0494, 0.0030]
+radius = 0.0082
+
+[[base_link.capsules]]
+a = [-0.0182, -0.0483, 0.0134]
+b = [0.0411, -0.0483, 0.0134]
+radius = 0.0078
+
+[[base_link.capsules]]
+a = [-0.0193, -0.0356, 0.0027]
+b = [0.0610, -0.0356, 0.0027]
+radius = 0.0081
+
+[[base_link.capsules]]
+a = [-0.0208, -0.0352, 0.0129]
+b = [0.0594, -0.0352, 0.0129]
+radius = 0.0077
+
+[[base_link.capsules]]
+a = [-0.0192, -0.0210, 0.0027]
+b = [0.0596, -0.0210, 0.0027]
+radius = 0.0085
+
+[[base_link.capsules]]
+a = [-0.0191, -0.0212, 0.0141]
+b = [0.0611, -0.0212, 0.0141]
+radius = 0.0084
+
+[[base_link.capsules]]
+a = [-0.0199, -0.0070, 0.0036]
+b = [0.0455, -0.0070, 0.0036]
+radius = 0.0081
+
+[[base_link.capsules]]
+a = [-0.0175, -0.0077, 0.0136]
+b = [0.0440, -0.0077, 0.0136]
+radius = 0.0082
+
+[[base_link.capsules]]
+a = [-0.0205, 0.0073, 0.0035]
+b = [0.0428, 0.0073, 0.0035]
+radius = 0.0081
+
+[[base_link.capsules]]
+a = [-0.0192, 0.0071, 0.0143]
+b = [0.0429, 0.0071, 0.0143]
+radius = 0.0086
+
+[[base_link.capsules]]
+a = [-0.0192, 0.0214, 0.0027]
+b = [0.0581, 0.0214, 0.0027]
+radius = 0.0087
+
+[[base_link.capsules]]
+a = [-0.0193, 0.0214, 0.0143]
+b = [0.0611, 0.0214, 0.0143]
+radius = 0.0083
+
+[[base_link.capsules]]
+a = [-0.0193, 0.0356, 0.0027]
+b = [0.0611, 0.0356, 0.0027]
+radius = 0.0081
+
+[[base_link.capsules]]
+a = [-0.0192, 0.0356, 0.0143]
+b = [0.0595, 0.0356, 0.0143]
+radius = 0.0082
+
+[[base_link.capsules]]
+a = [-0.0183, 0.0495, 0.0028]
+b = [0.0422, 0.0495, 0.0028]
+radius = 0.0080
+
+[[base_link.capsules]]
+a = [-0.0184, 0.0493, 0.0145]
+b = [0.0411, 0.0493, 0.0145]
+radius = 0.0084
+
+[[base_link.capsules]]
+a = [-0.0266, -0.0203, 0.0264]
+b = [0.0098, -0.0203, 0.0264]
+radius = 0.0088
+
+[[base_link.capsules]]
+a = [-0.0287, -0.0194, 0.0397]
+b = [0.0491, -0.0194, 0.0397]
+radius = 0.0076
+
+[[base_link.capsules]]
+a = [-0.0266, -0.0202, 0.0519]
+b = [0.0498, -0.0202, 0.0519]
+radius = 0.0080
+
+[[base_link.capsules]]
+a = [-0.0266, -0.0201, 0.0645]
+b = [0.0077, -0.0201, 0.0645]
+radius = 0.0078
+
+[[base_link.capsules]]
+a = [-0.0266, -0.0068, 0.0264]
+b = [0.0459, -0.0068, 0.0264]
+radius = 0.0083
+
+[[base_link.capsules]]
+a = [-0.0267, -0.0067, 0.0391]
+b = [0.0492, -0.0067, 0.0391]
+radius = 0.0087
+
+[[base_link.capsules]]
+a = [-0.0266, -0.0067, 0.0519]
+b = [0.0474, -0.0067, 0.0519]
+radius = 0.0089
+
+[[base_link.capsules]]
+a = [-0.0266, -0.0067, 0.0646]
+b = [0.0411, -0.0067, 0.0646]
+radius = 0.0085
+
+[[base_link.capsules]]
+a = [-0.0266, 0.0068, 0.0263]
+b = [0.0447, 0.0068, 0.0263]
+radius = 0.0084
+
+[[base_link.capsules]]
+a = [-0.0266, 0.0067, 0.0391]
+b = [0.0501, 0.0067, 0.0391]
+radius = 0.0087
+
+[[base_link.capsules]]
+a = [-0.0266, 0.0067, 0.0519]
+b = [0.0491, 0.0067, 0.0519]
+radius = 0.0089
+
+[[base_link.capsules]]
+a = [-0.0266, 0.0068, 0.0646]
+b = [0.0415, 0.0068, 0.0646]
+radius = 0.0085
+
+[[base_link.capsules]]
+a = [-0.0267, 0.0189, 0.0272]
+b = [0.0082, 0.0189, 0.0272]
+radius = 0.0084
+
+[[base_link.capsules]]
+a = [-0.0266, 0.0202, 0.0391]
+b = [0.0491, 0.0202, 0.0391]
+radius = 0.0080
+
+[[base_link.capsules]]
+a = [-0.0268, 0.0201, 0.0521]
+b = [0.0506, 0.0201, 0.0521]
+radius = 0.0076
+
+[[base_link.capsules]]
+a = [-0.0266, 0.0202, 0.0646]
+b = [0.0050, 0.0202, 0.0646]
+radius = 0.0083
+
+[[shoulder_link.capsules]]
+a = [-0.0411, -0.0261, -0.0579]
+b = [-0.0411, 0.0226, -0.0579]
+radius = 0.0069
+
+[[shoulder_link.capsules]]
+a = [-0.0457, -0.0231, -0.0441]
+b = [-0.0457, 0.0221, -0.0441]
+radius = 0.0087
+
+[[shoulder_link.capsules]]
+a = [-0.0456, -0.0226, -0.0298]
+b = [-0.0456, 0.0218, -0.0298]
+radius = 0.0088
+
+[[shoulder_link.capsules]]
+a = [-0.0457, -0.0219, -0.0166]
+b = [-0.0457, 0.0253, -0.0166]
+radius = 0.0085
+
+[[shoulder_link.capsules]]
+a = [-0.0320, -0.0230, -0.0580]
+b = [-0.0320, 0.0143, -0.0580]
+radius = 0.0092
+
+[[shoulder_link.capsules]]
+a = [-0.0320, -0.0230, -0.0440]
+b = [-0.0320, 0.0151, -0.0440]
+radius = 0.0095
+
+[[shoulder_link.capsules]]
+a = [-0.0320, -0.0230, -0.0300]
+b = [-0.0320, 0.0212, -0.0300]
+radius = 0.0096
+
+[[shoulder_link.capsules]]
+a = [-0.0320, -0.0230, -0.0160]
+b = [-0.0320, 0.0238, -0.0160]
+radius = 0.0092
+
+[[shoulder_link.capsules]]
+a = [-0.0200, -0.0220, -0.0571]
+b = [-0.0200, 0.0116, -0.0571]
+radius = 0.0088
+
+[[shoulder_link.capsules]]
+a = [-0.0180, -0.0230, -0.0440]
+b = [-0.0180, 0.0147, -0.0440]
+radius = 0.0096
+
+[[shoulder_link.capsules]]
+a = [-0.0194, -0.0221, -0.0300]
+b = [-0.0194, 0.0228, -0.0300]
+radius = 0.0083
+
+[[shoulder_link.capsules]]
+a = [-0.0180, -0.0230, -0.0160]
+b = [-0.0180, 0.0228, -0.0160]
+radius = 0.0085
+
+[[shoulder_link.capsules]]
+a = [-0.0426, -0.0187, -0.0148]
+b = [-0.0426, -0.0187, 0.0365]
+radius = 0.0089
+
+[[shoulder_link.capsules]]
+a = [-0.0426, -0.0062, -0.0148]
+b = [-0.0426, -0.0062, 0.0418]
+radius = 0.0088
+
+[[shoulder_link.capsules]]
+a = [-0.0426, 0.0067, -0.0160]
+b = [-0.0426, 0.0067, 0.0416]
+radius = 0.0084
+
+[[shoulder_link.capsules]]
+a = [-0.0426, 0.0187, -0.0148]
+b = [-0.0426, 0.0187, 0.0365]
+radius = 0.0089
+
+[[shoulder_link.capsules]]
+a = [-0.0297, -0.0188, -0.0148]
+b = [-0.0297, -0.0188, 0.0432]
+radius = 0.0087
+
+[[shoulder_link.capsules]]
+a = [-0.0298, -0.0063, -0.0148]
+b = [-0.0298, -0.0063, 0.0422]
+radius = 0.0090
+
+[[shoulder_link.capsules]]
+a = [-0.0299, 0.0063, -0.0147]
+b = [-0.0299, 0.0063, 0.0419]
+radius = 0.0089
+
+[[shoulder_link.capsules]]
+a = [-0.0298, 0.0187, -0.0148]
+b = [-0.0298, 0.0187, 0.0419]
+radius = 0.0087
+
+[[shoulder_link.capsules]]
+a = [-0.0170, -0.0187, -0.0147]
+b = [-0.0170, -0.0187, -0.0103]
+radius = 0.0092
+
+[[shoulder_link.capsules]]
+a = [-0.0170, -0.0062, -0.0148]
+b = [-0.0170, -0.0062, 0.0429]
+radius = 0.0085
+
+[[shoulder_link.capsules]]
+a = [-0.0170, 0.0062, -0.0147]
+b = [-0.0170, 0.0062, 0.0435]
+radius = 0.0085
+
+[[shoulder_link.capsules]]
+a = [-0.0199, 0.0193, -0.0240]
+b = [-0.0199, 0.0193, 0.0392]
+radius = 0.0073
+
+[[shoulder_link.capsules]]
+a = [-0.0042, -0.0063, -0.0147]
+b = [-0.0042, -0.0063, 0.0434]
+radius = 0.0083
+
+[[shoulder_link.capsules]]
+a = [-0.0038, 0.0064, -0.0148]
+b = [-0.0038, 0.0064, 0.0432]
+radius = 0.0082
+
+[[shoulder_link.capsules]]
+a = [0.0084, -0.0067, -0.0146]
+b = [0.0084, -0.0067, 0.0444]
+radius = 0.0076
+
+[[shoulder_link.capsules]]
+a = [0.0076, 0.0063, -0.0143]
+b = [0.0076, 0.0063, 0.0432]
+radius = 0.0075
+
+[[upper_arm_link.capsules]]
+a = [-0.1245, -0.0067, -0.0078]
+b = [-0.0475, -0.0067, -0.0078]
+radius = 0.0095
+
+[[upper_arm_link.capsules]]
+a = [-0.1239, -0.0073, 0.0060]
+b = [-0.0468, -0.0073, 0.0060]
+radius = 0.0094
+
+[[upper_arm_link.capsules]]
+a = [-0.1255, -0.0066, 0.0203]
+b = [-0.0480, -0.0066, 0.0203]
+radius = 0.0092
+
+[[upper_arm_link.capsules]]
+a = [-0.1240, -0.0075, 0.0340]
+b = [-0.0456, -0.0075, 0.0340]
+radius = 0.0093
+
+[[upper_arm_link.capsules]]
+a = [-0.1258, -0.0065, 0.0477]
+b = [-0.0420, -0.0065, 0.0477]
+radius = 0.0087
+
+[[upper_arm_link.capsules]]
+a = [-0.1240, 0.0075, -0.0080]
+b = [-0.0463, 0.0075, -0.0080]
+radius = 0.0093
+
+[[upper_arm_link.capsules]]
+a = [-0.1240, 0.0075, 0.0060]
+b = [-0.0480, 0.0075, 0.0060]
+radius = 0.0091
+
+[[upper_arm_link.capsules]]
+a = [-0.1240, 0.0075, 0.0200]
+b = [-0.0464, 0.0075, 0.0200]
+radius = 0.0094
+
+[[upper_arm_link.capsules]]
+a = [-0.1240, 0.0075, 0.0340]
+b = [-0.0468, 0.0075, 0.0340]
+radius = 0.0095
+
+[[upper_arm_link.capsules]]
+a = [-0.1268, 0.0062, 0.0456]
+b = [-0.0407, 0.0062, 0.0456]
+radius = 0.0073
+
+[[upper_arm_link.capsules]]
+a = [-0.1188, -0.0348, 0.0029]
+b = [-0.1188, -0.0348, 0.0326]
+radius = 0.0092
+
+[[upper_arm_link.capsules]]
+a = [-0.1189, -0.0219, 0.0028]
+b = [-0.1189, -0.0219, 0.0335]
+radius = 0.0088
+
+[[upper_arm_link.capsules]]
+a = [-0.1070, -0.0342, 0.0037]
+b = [-0.1070, -0.0342, 0.0325]
+radius = 0.0088
+
+[[upper_arm_link.capsules]]
+a = [-0.1057, -0.0215, 0.0035]
+b = [-0.1057, -0.0215, 0.0325]
+radius = 0.0095
+
+[[lower_arm_link.capsules]]
+a = [-0.0833, -0.0076, -0.0074]
+b = [-0.0428, -0.0076, -0.0074]
+radius = 0.0082
+
+[[lower_arm_link.capsules]]
+a = [-0.0831, -0.0074, 0.0060]
+b = [-0.0445, -0.0074, 0.0060]
+radius = 0.0089
+
+[[lower_arm_link.capsules]]
+a = [-0.0830, -0.0075, 0.0200]
+b = [-0.0473, -0.0075, 0.0200]
+radius = 0.0096
+
+[[lower_arm_link.capsules]]
+a = [-0.0830, -0.0079, 0.0340]
+b = [-0.0431, -0.0079, 0.0340]
+radius = 0.0091
+
+[[lower_arm_link.capsules]]
+a = [-0.0830, -0.0075, 0.0480]
+b = [-0.0456, -0.0075, 0.0480]
+radius = 0.0092
+
+[[lower_arm_link.capsules]]
+a = [-0.0832, 0.0068, -0.0075]
+b = [-0.0464, 0.0068, -0.0075]
+radius = 0.0089
+
+[[lower_arm_link.capsules]]
+a = [-0.0830, 0.0075, 0.0060]
+b = [-0.0449, 0.0075, 0.0060]
+radius = 0.0089
+
+[[lower_arm_link.capsules]]
+a = [-0.0831, 0.0075, 0.0201]
+b = [-0.0477, 0.0075, 0.0201]
+radius = 0.0095
+
+[[lower_arm_link.capsules]]
+a = [-0.0843, 0.0090, 0.0337]
+b = [-0.0416, 0.0090, 0.0337]
+radius = 0.0083
+
+[[lower_arm_link.capsules]]
+a = [-0.0836, 0.0077, 0.0450]
+b = [-0.0425, 0.0077, 0.0450]
+radius = 0.0077
+
+[[lower_arm_link.capsules]]
+a = [-0.1402, -0.0096, -0.0048]
+b = [-0.0934, -0.0096, -0.0048]
+radius = 0.0077
+
+[[lower_arm_link.capsules]]
+a = [-0.1403, -0.0104, 0.0071]
+b = [-0.0952, -0.0104, 0.0071]
+radius = 0.0079
+
+[[lower_arm_link.capsules]]
+a = [-0.1404, -0.0099, 0.0195]
+b = [-0.0947, -0.0099, 0.0195]
+radius = 0.0084
+
+[[lower_arm_link.capsules]]
+a = [-0.1398, -0.0103, 0.0324]
+b = [-0.0939, -0.0103, 0.0324]
+radius = 0.0078
+
+[[lower_arm_link.capsules]]
+a = [-0.1398, -0.0103, 0.0448]
+b = [-0.0937, -0.0103, 0.0448]
+radius = 0.0074
+
+[[lower_arm_link.capsules]]
+a = [-0.1408, 0.0029, -0.0042]
+b = [-0.0946, 0.0029, -0.0042]
+radius = 0.0078
+
+[[lower_arm_link.capsules]]
+a = [-0.1396, 0.0030, 0.0075]
+b = [-0.0984, 0.0030, 0.0075]
+radius = 0.0089
+
+[[lower_arm_link.capsules]]
+a = [-0.1398, 0.0032, 0.0199]
+b = [-0.0958, 0.0032, 0.0199]
+radius = 0.0097
+
+[[lower_arm_link.capsules]]
+a = [-0.1399, 0.0031, 0.0323]
+b = [-0.1017, 0.0031, 0.0323]
+radius = 0.0088
+
+[[lower_arm_link.capsules]]
+a = [-0.1398, 0.0030, 0.0448]
+b = [-0.0947, 0.0030, 0.0448]
+radius = 0.0076
+
+[[lower_arm_link.capsules]]
+a = [-0.1396, 0.0154, -0.0048]
+b = [-0.0944, 0.0154, -0.0048]
+radius = 0.0077
+
+[[lower_arm_link.capsules]]
+a = [-0.1398, 0.0163, 0.0076]
+b = [-0.0955, 0.0163, 0.0076]
+radius = 0.0085
+
+[[lower_arm_link.capsules]]
+a = [-0.1398, 0.0158, 0.0203]
+b = [-0.0936, 0.0158, 0.0203]
+radius = 0.0082
+
+[[lower_arm_link.capsules]]
+a = [-0.1398, 0.0163, 0.0325]
+b = [-0.0933, 0.0163, 0.0325]
+radius = 0.0082
+
+[[lower_arm_link.capsules]]
+a = [-0.1401, 0.0160, 0.0415]
+b = [-0.0891, 0.0160, 0.0415]
+radius = 0.0065
+
+[[wrist_link.capsules]]
+a = [-0.0129, -0.0626, -0.0054]
+b = [-0.0129, -0.0242, -0.0054]
+radius = 0.0077
+
+[[wrist_link.capsules]]
+a = [-0.0160, -0.0653, 0.0085]
+b = [-0.0160, -0.0264, 0.0085]
+radius = 0.0077
+
+[[wrist_link.capsules]]
+a = [-0.0163, -0.0644, 0.0220]
+b = [-0.0163, -0.0282, 0.0220]
+radius = 0.0082
+
+[[wrist_link.capsules]]
+a = [-0.0162, -0.0642, 0.0346]
+b = [-0.0162, -0.0262, 0.0346]
+radius = 0.0082
+
+[[wrist_link.capsules]]
+a = [-0.0159, -0.0650, 0.0489]
+b = [-0.0159, -0.0252, 0.0489]
+radius = 0.0076
+
+[[wrist_link.capsules]]
+a = [-0.0030, -0.0644, -0.0044]
+b = [-0.0030, -0.0230, -0.0044]
+radius = 0.0086
+
+[[wrist_link.capsules]]
+a = [-0.0030, -0.0644, 0.0088]
+b = [-0.0030, -0.0247, 0.0088]
+radius = 0.0087
+
+[[wrist_link.capsules]]
+a = [-0.0030, -0.0644, 0.0220]
+b = [-0.0030, -0.0248, 0.0220]
+radius = 0.0084
+
+[[wrist_link.capsules]]
+a = [-0.0031, -0.0643, 0.0353]
+b = [-0.0031, -0.0264, 0.0353]
+radius = 0.0085
+
+[[wrist_link.capsules]]
+a = [-0.0030, -0.0644, 0.0484]
+b = [-0.0030, -0.0246, 0.0484]
+radius = 0.0084
+
+[[wrist_link.capsules]]
+a = [0.0103, -0.0644, -0.0044]
+b = [0.0103, -0.0233, -0.0044]
+radius = 0.0077
+
+[[wrist_link.capsules]]
+a = [0.0101, -0.0642, 0.0089]
+b = [0.0101, -0.0247, 0.0089]
+radius = 0.0081
+
+[[wrist_link.capsules]]
+a = [0.0103, -0.0644, 0.0220]
+b = [0.0103, -0.0273, 0.0220]
+radius = 0.0083
+
+[[wrist_link.capsules]]
+a = [0.0103, -0.0644, 0.0352]
+b = [0.0103, -0.0261, 0.0352]
+radius = 0.0081
+
+[[wrist_link.capsules]]
+a = [0.0103, -0.0644, 0.0484]
+b = [0.0103, -0.0259, 0.0484]
+radius = 0.0079
+
+[[gripper_link.capsules]]
+a = [-0.0312, -0.0187, -0.0327]
+b = [0.0283, -0.0187, -0.0327]
+radius = 0.0069
+
+[[gripper_link.capsules]]
+a = [-0.0294, -0.0192, -0.0202]
+b = [0.0255, -0.0192, -0.0202]
+radius = 0.0078
+
+[[gripper_link.capsules]]
+a = [-0.0292, -0.0207, -0.0075]
+b = [0.0245, -0.0207, -0.0075]
+radius = 0.0079
+
+[[gripper_link.capsules]]
+a = [-0.0303, -0.0080, -0.0333]
+b = [0.0260, -0.0080, -0.0333]
+radius = 0.0093
+
+[[gripper_link.capsules]]
+a = [-0.0305, -0.0082, -0.0200]
+b = [0.0276, -0.0082, -0.0200]
+radius = 0.0091
+
+[[gripper_link.capsules]]
+a = [-0.0303, -0.0080, -0.0067]
+b = [0.0242, -0.0080, -0.0067]
+radius = 0.0092
+
+[[gripper_link.capsules]]
+a = [-0.0303, 0.0060, -0.0333]
+b = [0.0249, 0.0060, -0.0333]
+radius = 0.0098
+
+[[gripper_link.capsules]]
+a = [-0.0303, 0.0060, -0.0200]
+b = [0.0282, 0.0060, -0.0200]
+radius = 0.0096
+
+[[gripper_link.capsules]]
+a = [-0.0309, 0.0060, -0.0065]
+b = [0.0273, 0.0060, -0.0065]
+radius = 0.0089
+
+[[gripper_link.capsules]]
+a = [-0.0303, 0.0201, -0.0334]
+b = [0.0246, 0.0201, -0.0334]
+radius = 0.0089
+
+[[gripper_link.capsules]]
+a = [-0.0298, 0.0190, -0.0198]
+b = [0.0242, 0.0190, -0.0198]
+radius = 0.0082
+
+[[gripper_link.capsules]]
+a = [-0.0309, 0.0192, -0.0065]
+b = [0.0244, 0.0192, -0.0065]
+radius = 0.0082
+
+[[gripper_link.capsules]]
+a = [-0.0246, -0.0074, -0.0434]
+b = [-0.0199, -0.0058, -0.0657]
+radius = 0.0123
+
+[[gripper_link.capsules]]
+a = [-0.0250, 0.0066, -0.0433]
+b = [-0.0201, 0.0049, -0.0663]
+radius = 0.0120
+
+[[gripper_link.capsules]]
+a = [-0.0160, 0.0000, -0.0760]
+b = [-0.0129, 0.0000, -0.0914]
+radius = 0.0090
+
+[[gripper_link.spheres]]
+center = [-0.0110, 0.0000, -0.1000]
+radius = 0.0061
+
+[[moving_jaw_so101_v1_link.capsules]]
+a = [-0.0057, -0.0250, -0.0019]
+b = [-0.0057, -0.0250, 0.0374]
+radius = 0.0066
+
+[[moving_jaw_so101_v1_link.capsules]]
+a = [-0.0055, -0.0145, -0.0015]
+b = [-0.0055, -0.0145, 0.0391]
+radius = 0.0071
+
+[[moving_jaw_so101_v1_link.capsules]]
+a = [0.0053, -0.0253, -0.0018]
+b = [0.0053, -0.0253, 0.0362]
+radius = 0.0063
+
+[[moving_jaw_so101_v1_link.capsules]]
+a = [0.0055, -0.0145, -0.0015]
+b = [0.0055, -0.0145, 0.0400]
+radius = 0.0066
+
+[[moving_jaw_so101_v1_link.capsules]]
+a = [-0.0012, -0.0349, 0.0146]
+b = [-0.0044, -0.0692, 0.0157]
+radius = 0.0088
+
+[[moving_jaw_so101_v1_link.capsules]]
+a = [-0.0010, -0.0360, 0.0240]
+b = [-0.0040, -0.0683, 0.0230]
+radius = 0.0092
+
+[[moving_jaw_so101_v1_link.spheres]]
+center = [-0.0100, -0.0780, 0.0180]
+radius = 0.0089
