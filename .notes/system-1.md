@@ -2,9 +2,33 @@
 
 The goal is a policy that makes progress on a task while retaining control over the parts of the environment that matter. Consider picking up a mug beside a bottle. The reach clips the bottle and it starts to tip. A person might leave the mug, steady the bottle, then finish picking up the mug. The goal held throughout. What changed was which object needed attention and how little time was left to act.
 
-Record people doing this with their own hands. Keep the lead-up, the accidental contact, the save and the return to the original task in the same demonstration. A trimmed clip of the catch loses the reason for acting and what the person did once the bottle was stable. Matched pickups where the bottle wobbles and settles on its own could help teach when continuing the reach is appropriate.
-
 Object stabilization is the first skill to study on the SO-101. Can a lightweight policy learn it at 30 Hz and acquire other skills with additional training data? [Adaptive control](system-1-adaptive-control.md) explores learning from contact during a maneuver. [Earlier research](reactive-control.md) covers prior work, prototypes and rig timing.
+
+## Research directions under consideration
+
+| Direction | Question |
+| --- | --- |
+| Language-free visuomotor policy | How much can a small recurrent actor learn from motion, proprioception and a standing objective? When does it need a nonverbal goal from System 2? |
+| Direct-action video model or LatentWAM | Does training on the visual consequences of actions improve split-second control? A Fast-WAM-style policy can emit actions directly. RealtimeWAM contributes inference optimizations. Our LatentWAM variant would also learn a reusable transition model for training. |
+| Asynchronous latent plan and inverse model | Can a fast action head read a compact visual future alongside fresh observations while the next plan is being generated? [Latent video-action project](latent-video-action.md) |
+| Object-relative contact selection | Can predicting a reachable contact location and time, then learning how to execute it, improve interception or bracing? [Full-arm control notes](reactive-control.md) |
+
+**Questions across architectures.** How should human demonstrations, optional robot teleop and RL contribute to learning the repertoire? Can SuperMimic-style policy training through short imagined rollouts reduce training cost? Does adapting to recent contact outcomes help within a maneuver? Does a learned router buy more reaction time than an always-running fast actor? These are open choices. [Adaptive control experiment](system-1-adaptive-control.md)
+
+## Human demonstrations, robot teleop and RL
+
+**Nick’s hypothesis:** a human demonstration shows one viable way to do something. RL can discover a better way for this particular robot. The bet on people using their own hands is strongest for highly dynamic actions. A person trying to save a tipping object can reveal when to start moving, where to meet it and how to yield after contact. The SO-101 might achieve a better outcome by getting ahead of it and bracing it against the table. Judge “better” by whether the bottle stays upright and the mug reaches its destination in time.
+
+Keep the lead-up, accidental contact, save and return to the original task in the same human demonstration. Include harmless wobbles, misses and clean pickups. Expected catches can teach interception mechanics. The whole two-object episode also shows when another object deserves attention.
+
+Use supervised learning on robot video, state and executed commands to ground the inverse model. Existing robot teleoperation datasets are an option where their timing and action conventions fit; SO-101 demonstrations or simulated SO-101 trajectories can supply arm-specific labels. Use human hand and object motion as visual supervision or to seed exploration. In simulation, branch from the same bump and let RL score the consequences of continuing, withdrawing or making contact. Compare supervised imitation alone, RL from scratch, and demonstration-initialized RL with matched interaction budgets for the RL variants. With the same robot data, compare initialization with and without human demonstrations to isolate their contribution.
+
+### Data and papers to investigate
+
+- **EgoScale** pretrained on 20,854 hours of action-labeled egocentric human video, then used aligned human–robot play to transfer the representation. Its shared wrist-motion representation and embodiment-specific hand adapters are worth examining for a gripper. The reported evaluations include shirt rolling and card sorting. Transfer to fast catches is our hypothesis. Access to the full pretraining corpus remains unverified. [EgoScale project and paper](https://research.nvidia.com/labs/gear/egoscale/)
+- **H²TC** contains 15,000 human throw-and-catch recordings across 52 objects. It labels first touch and stable catch separately. Start here for human approach timing and what happens after contact. [Project and download](https://h2tc-roboticsx.github.io/) · [Annotation guide](https://h2tc-roboticsx.github.io/dataset/)
+- **DexHOI** includes high-speed human toss-and-catch sequences with balls of different sizes and weights. Investigate contact dynamics across those conditions. Download access remains unverified. [DexHOI paper](https://arxiv.org/abs/2611.39826)
+- **RoboCOIN Catch the Ball** provides 98 Cobot Magic episodes at 50 Hz with three camera views, joint state and action commands for intercepting a ball rolling down a slope. It could support a first latent-readout comparison on that gripper before fitting the SO-101 action head. [Dataset and schema](https://huggingface.co/datasets/RoboCOIN/Cobot_Magic_catch_the_ball)
 
 ## GPT6.2 Astra’s recommendation
 
