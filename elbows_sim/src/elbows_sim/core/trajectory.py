@@ -26,7 +26,7 @@ def minimum_jerk_feedforward(
     response_damping: ArrayLike,
     samples: int = 64,
 ) -> JointTrajectory:
-    """Sample a synchronized quintic and invert SetpointProfile's continuous-time response stage.
+    """Sample a minimum-jerk trajectory. Feedforward assumes a second-order position response for each joint.
 
     For desired position q, the required absolute position input is
     u = q + 2*zeta*q_dot/omega + q_ddot/omega². Frequency is in rad/s and damping is
