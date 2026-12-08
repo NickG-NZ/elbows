@@ -16,6 +16,10 @@ Part of the [System 1 investigation](system-1.md). Can a lightweight SO-101 poli
 
 Start offline with synchronized SO-101 camera frames, measured joint state and executed commands, from simulation or recordings. At time (t), supply the live observation and joint state plus a representation of the recorded future. Train the head to predict the command that was applied. The realized future is deliberately privileged here. It isolates what the representation can convey before planner errors enter the experiment.
 
+1. **Generate actions directly from video latents.** Train the action head to read the planner’s VAE latents before RGB decoding.
+2. **Learn a more compact plan representation.** Compress those latent maps into fewer tokens while preserving the motion and contact timing the arm needs.
+3. **Run control asynchronously using the latest observations.** On each tick, combine fresh camera and joint observations with the latest available plan while the planner computes its successor.
+
 | Variant | Future supplied to the head | What gets trained |
 | --- | --- | --- |
 | 1. Decoded video | Encode the recorded clip with a frozen VAE and decode it back to frames. This adapts Mirror’s action-decoding stage to the SO-101. | An SO-101 inverse dynamics head that reads the decoded frames. |
