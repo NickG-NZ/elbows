@@ -38,7 +38,9 @@ Safety in robotd (`[robotd.safety]`, `[robotd.collision]`):
   Fault, hold; still lagging: torque off). `stop` works during a fault; clearing it needs a restart.
 - The collision check hasn't run on the arm yet.
 
-The rig (`hardware/setups/so101/setup.toml`): 200 Hz (the default), command speed limit 3 rad/s,
+The rig (`hardware/setups/so101/setup.toml`): 200 Hz (the default; measured: robotlog's state is 5.0 ms
+apart with the cycle counter +1 each, 2026-12-07 and -08; lessons.md's 2026-12-01 runs were at 100 Hz),
+command speed limit 3 rad/s,
 servo torque_limit 600, max_speed 2000 steps/s, acceleration 50 (the servos cap it), P gain 16
 (driver default, in EEPROM; factory 32 is shakier). Estimator differentiates positions (40 Hz
 low-pass) rather than reading Present_Speed (lags ~20 ms).
@@ -63,8 +65,7 @@ Known issue: `setup::tests::each_setup_is_its_own_file` is flaky (~1 in 4 runs),
   the exact meshes to set the margin; the wrist camera's shape; whether the 5 mm desk margin stops
   low grasps.
 - **Stall detection from servo load:** a collision the shapes miss shows as load, not position.
-- **Loop rate:** the 2026-12-01 recordings ran at 100 Hz; check missed cycles at 200 Hz on the
-  rig (`robotctl status`).
+- **Sim at robotd's rate:** `chunk_sim.py` steps plans at 100 Hz (`decimation=2`); robotd runs at 200.
 - **Policies on the SO-101:** rerun the no-penalty pose policy recorded with the new loop; A/B the
   loop-latency and velocity-lag fixes; train with the measured loop (latency model below).
 - **Servo model:** a gravity term needs recordings at varied poses; contact tasks need compliance.
