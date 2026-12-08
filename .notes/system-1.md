@@ -50,6 +50,12 @@ The distinction is an experimental choice. Both candidates can have the same inf
 
 Hold the camera inputs, proprioception, actor capacity, simulation interactions and command limits fixed. Report training compute separately. Sweep object speed and disturbance onset during an ongoing reach. Measure retained stabilization versus time remaining to act, clean-trial performance, and p95 fresh-frame-to-applied-command age at 30 Hz. Use a privileged-state actor to estimate the gap attributable to perception. After stabilization, give each model the same additional data and a nonverbal goal for a second task, such as directing the cylinder into a tray. Measure examples to matched success and retest stabilization. That tests whether the learned representation carries over to an outcome that sometimes requires letting the object move.
 
+## Asynchronous inference for the video-action model
+
+Let the video predictor generate a short latent plan in the background. On each 30 Hz tick the action head reads the latest available plan, a fresh observation and measured arm state, and issues the next full-arm command. It can respond to a tipping bottle while the predictor is still computing a new future. Timestamp each plan from the observation that produced it so the head can identify the portion still ahead at execution time. Train with the range of plan ages the controller will actually encounter.
+
+An independent question is whether to feed the previous plan back into the predictor when generating its successor. Compare fresh prediction from the current scene and task intent with two alternatives: supply the whole previous plan, or supply only its time-aligned, unexecuted portion. The whole plan may preserve context about how the robot reached this point. The remaining portion may give enough continuity at lower cost. Test both smooth execution on undisturbed trials and the ability to abandon an obsolete reach after a bump.
+
 ## Papers to investigate
 
 ### 1. CADRE — which catch lets the original task continue?
