@@ -6,6 +6,7 @@ requires-python = ">=3.11"
 dependencies = ["tomli-w>=1.0", "pyserial>=3.5", "numpy>=1.26"]
 
 [project.scripts]
+robot-launch = "hardware.launch:main"
 so101-calibrate = "hardware.so101.calibrate:main"
 so101-move = "hardware.so101.motion:main"
 so101-joint-speed = "hardware.so101.joint_speed:main"

@@ -7,7 +7,20 @@ serialization, Zstd compression, indexing and file I/O. Robotd and policies neve
 Hardware runs of `so101-joint-speed --execute` launch this recorder with the move's
 setup and print the MCAP path before publishing the plan.
 
-Start robotd, then launch the recorder separately with the same setup directory:
+To start a local SO-101 session from the repository root, run
+
+```sh
+uv run robot-launch --setup hardware/setups/so101
+```
+
+The launcher waits for robotd to start disabled, then starts robotlog and robotview. Ctrl-C
+stops all three and lets robotlog finish the MCAP file. If a process exits, the launcher stops
+the others. It uses binaries from `elbows_rt/target/release` or the shell's PATH. Build them with
+`cargo build --release --manifest-path elbows_rt/Cargo.toml` and install the viewer with
+`uv tool install rerun-sdk==0.43.2`. The viewer uses the setup's collision URDF by default.
+Pass `--urdf PATH` to select a model explicitly.
+
+To record from an already running robotd, launch the recorder separately with the same setup directory.
 
 ```sh
 cargo run --release --manifest-path elbows_rt/Cargo.toml -p robotlog -- \
