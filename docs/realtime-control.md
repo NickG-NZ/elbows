@@ -68,7 +68,8 @@ slew-limited position command serves as the reference. Each state sample include
 - **End of plan.** The controller holds the final command and reference. The operator's `hold`
   interrupts an explicit-reference plan at the measured pose, dropping its feedforward lead.
   A sustained tracking error latches a fault and holds the measured pose. Continued error can
-  disable torque.
+  disable torque. An operator can issue `stop` during any latched fault to request drive disable.
+  The fault stays latched and enabling again requires a robotd restart.
 
 ## Decision: how plans cross into the real-time thread
 

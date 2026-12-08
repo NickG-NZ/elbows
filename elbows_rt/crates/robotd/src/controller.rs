@@ -180,6 +180,10 @@ impl Controller {
         now_ns: u64,
     ) -> Result<(), &'static str> {
         match (cmd, self.mode) {
+            (ModeCommand::Stop, Mode::Fault) => {
+                self.enabled = false;
+                Ok(())
+            }
             (_, Mode::Fault) => Err("fault latched; restart robotd"),
             (ModeCommand::Enable, Mode::Disabled) if self.no_enable.is_some() => {
                 Err(self.no_enable.unwrap_or_default())
@@ -486,7 +490,13 @@ mod tests {
         assert_eq!(c.mode(), Mode::Fault);
         assert_eq!(c.step(105 * MS), ZERO);
         assert!(c.command(ModeCommand::Enable, &ZERO, 0).is_err());
-        assert!(c.command(ModeCommand::Stop, &ZERO, 0).is_err());
+        assert!(c.commanding());
+        for _ in 0..2 {
+            c.command(ModeCommand::Stop, &ZERO, 0).unwrap();
+            assert!(!c.commanding());
+            assert_eq!(c.mode(), Mode::Fault);
+            assert!(c.command(ModeCommand::Enable, &ZERO, 0).is_err());
+        }
     }
 
     fn safe(safety: Safety) -> Controller {

@@ -648,8 +648,9 @@ impl CyclicDevice for FeetechBus {
         match (commanding, self.torque) {
             (false, false) => return Ok(()),
             (false, true) => {
+                self.io.write_all(&self.torque_off)?;
                 self.torque = false;
-                return Ok(self.io.write_all(&self.torque_off)?);
+                return Ok(());
             }
             (true, false) => {
                 // Goal = present before torque on, so no servo moves toward a stale goal.

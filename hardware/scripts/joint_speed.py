@@ -1,17 +1,45 @@
 """Measure SO-101 joint speeds during a relative move or a move to a hand-taught pose."""
 
 import argparse
-import csv
 import math
+import select
+import shutil
+import subprocess
 import time
 import tomllib
+from contextlib import contextmanager
 from dataclasses import replace
-from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 
 from elbows_rt import MAX_WAYPOINTS, JointState, Node, Plan, StateSubscriber
+
+
+@contextmanager
+def record_move(setup: Path):
+    """Wait for robotlog's subscriptions and MCAP writer before publishing a plan."""
+    binary = Path(__file__).resolve().parents[2] / "elbows_rt/target/release/robotlog"
+    executable = binary if binary.is_file() else shutil.which("robotlog")
+    if not executable:
+        raise SystemExit("Build robotlog with cargo build --release --manifest-path elbows_rt/Cargo.toml -p robotlog")
+    with subprocess.Popen(
+        [executable, "--setup", setup], stdout=subprocess.PIPE, text=True, start_new_session=True
+    ) as recorder:
+        try:
+            if not select.select([recorder.stdout], [], [], 10)[0]:
+                raise SystemExit("Timed out waiting for robotlog. Check robotd and rebuild robotlog.")
+            ready = recorder.stdout.readline().rstrip()
+            if not ready.startswith("robotlog: recording "):
+                raise SystemExit("robotlog failed to start recording")
+            print(ready, flush=True)
+            yield recorder
+        finally:
+            if recorder.poll() is None:
+                recorder.terminate()
+            code = recorder.wait()
+        if code:
+            raise SystemExit(f"robotlog exited with status {code}. Check its recording diagnostics.")
 
 
 def fresh_state(states: StateSubscriber, n_joints: int) -> JointState:
@@ -203,7 +231,7 @@ def simulate(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--teach", action="store_true", help="capture a whole-arm target with torque disabled")
+    mode.add_argument("--teach", action="store_true", help="capture a pose and fit a one-second minimum-jerk move")
     mode.add_argument("--joint", help="joint name in setup.toml")
     parser.add_argument("--delta-deg", type=float, help="signed displacement in degrees")
     parser.add_argument("--speed-deg-s", type=float, help="commanded speed (default: setup speed limit)")
@@ -212,8 +240,7 @@ def main() -> None:
     profile.add_argument(
         "--ramp-seconds",
         type=float,
-        default=0.5,
-        help="time to accelerate from rest to the requested speed (default: 0.5 s)",
+        help="use a ramp with this acceleration time (single-joint default: 0.5 s)",
     )
     parser.add_argument(
         "--fit-duration",
@@ -226,6 +253,9 @@ def main() -> None:
     parser.add_argument("--video", type=Path, default=Path("hardware/outputs/joint_speed_sim.mp4"))
     action.add_argument("--execute", action="store_true", help="send the move to an enabled robot in Hold")
     args = parser.parse_args()
+    if args.teach and args.minimum_jerk_seconds is None and args.ramp_seconds is None:
+        args.minimum_jerk_seconds = 1.0
+        args.fit_duration = True
     with (args.setup / "setup.toml").open("rb") as config:
         rig = tomllib.load(config)["robotd"]
     joints = rig["joints"]
@@ -239,7 +269,7 @@ def main() -> None:
     speed = limit if args.speed_deg_s is None else args.speed_deg_s
     if not 0 < speed <= limit:
         parser.error(f"provide a speed in (0, {limit:.4f}] deg/s")
-    if not math.isfinite(args.ramp_seconds) or args.ramp_seconds <= 0:
+    if args.ramp_seconds is not None and not 0 < args.ramp_seconds < math.inf:
         parser.error("--ramp-seconds must be finite and positive")
     if args.fit_duration and args.minimum_jerk_seconds is None:
         parser.error("--fit-duration requires --minimum-jerk-seconds")
@@ -267,7 +297,7 @@ def main() -> None:
     state_targets = None
     try:
         if args.minimum_jerk_seconds is None:
-            waypoints, dt_ns = ramped_waypoints(start, end, math.radians(speed), args.ramp_seconds)
+            waypoints, dt_ns = ramped_waypoints(start, end, math.radians(speed), args.ramp_seconds or 0.5)
         else:
             waypoints, state_targets, dt_ns = minimum_jerk_waypoints(
                 joints,
@@ -291,47 +321,23 @@ def main() -> None:
     if publisher is None:
         return
 
-    seq = state.plan_seq + 1
-    if state_targets is not None:
-        # Planning may take time. Reconfirm the held command from a fresh measurement
-        # before anchoring the first waypoint to the robot clock.
+    with record_move(args.setup) as recorder:
         latest = fresh_state(states, len(joints))
         if latest.mode != "hold" or latest.plan_seq != state.plan_seq or not np.array_equal(latest.q_cmd, start):
-            raise SystemExit("Starting hold changed during planning. Capture the move again.")
+            raise SystemExit("Starting hold changed during preparation. Capture the move again.")
         state = latest
-    plan = Plan(seq, state.stamp_ns, state.stamp_ns, dt_ns, waypoints, state_targets=state_targets)
-    log = args.setup / "recordings" / f"joint_speed_{datetime.now():%Y%m%d_%H%M%S_%f}.csv"
-    log.parent.mkdir(parents=True, exist_ok=True)
-    peak = np.zeros(len(joints))
-    seen = False
-    finish_ns = state.stamp_ns + (len(waypoints) - 1) * dt_ns + 500_000_000
-    rejected = state.plans_rejected
-    with log.open("x", newline="") as stream:
-        writer = csv.writer(stream)
-        writer.writerow(
-            [
-                "stamp_ns",
-                "mode",
-                "plan_seq",
-                *[f"{j}_{key}" for key in ("cmd_rad", "meas_rad", "velocity_rad_s", "ref_rad") for j in joints],
-            ]
-        )
-        print(f"Recording {log}", flush=True)
+        seq = state.plan_seq + 1
+        plan = Plan(seq, state.stamp_ns, state.stamp_ns, dt_ns, waypoints, state_targets=state_targets)
+        peak = np.zeros(len(joints))
+        seen = False
+        finish_ns = state.stamp_ns + (len(waypoints) - 1) * dt_ns + 500_000_000
+        rejected = state.plans_rejected
         deadline = time.monotonic() + duration + 2
         try:
             publisher.publish(plan)
             while True:
-                writer.writerow(
-                    [
-                        state.stamp_ns,
-                        state.mode,
-                        state.plan_seq,
-                        *state.q_cmd,
-                        *state.q_meas,
-                        *state.qd_meas,
-                        *state.q_ref,
-                    ]
-                )
+                if recorder.poll() is not None:
+                    raise SystemExit("robotlog stopped during the move.")
                 if state.plans_rejected != rejected or state.mode not in ("running", "hold"):
                     raise SystemExit(f"Run interrupted, robotd mode {state.mode}.")
                 if state.plan_seq == seq:
@@ -345,9 +351,10 @@ def main() -> None:
                 if state is None or time.monotonic() > deadline:
                     raise SystemExit("Timed out waiting for robotd telemetry.")
         except BaseException:
-            reply = node.call("hold")
-            if not reply["ok"]:
-                print(f"Hold request failed: {reply}")
+            if state is None or state.mode in ("running", "hold"):
+                reply = node.call("hold")
+                if not reply["ok"]:
+                    print(f"Hold request failed: {reply}")
             raise
     if not seen:
         raise SystemExit("No telemetry acknowledged the plan.")

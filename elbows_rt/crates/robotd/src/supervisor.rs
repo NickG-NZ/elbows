@@ -239,6 +239,13 @@ impl Core {
                         s.last.mode = out.mode as u32; // don't wait for the next status to show it
                     }
                     return match out.result {
+                        Ok(()) if matches!(cmd, ModeCommand::Stop) && out.mode == Mode::Fault => {
+                            self.reply(
+                                true,
+                                "stop accepted: drive disable requested; fault remains latched"
+                                    .into(),
+                            )
+                        }
                         Ok(()) => self.reply(true, format!("{name}: now {}", out.mode.name())),
                         Err(why) => self.reply(false, format!("{name} refused: {why}")),
                     };

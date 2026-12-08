@@ -121,7 +121,7 @@ fn run() -> Result<(), String> {
         "Recording started",
         serde_json::Map::new(),
     );
-    eprintln!(
+    println!(
         "robotlog: recording {robot} to {} (Ctrl-C to finish)",
         path.display()
     );
@@ -133,6 +133,7 @@ fn run() -> Result<(), String> {
             recorder.poll()?;
             std::thread::sleep(config.poll_interval());
         }
+        recorder.poll()?; // Collect samples queued just before a graceful stop.
         Ok::<_, String>(())
     })();
     let (stats, written) = recorder.finish()?;

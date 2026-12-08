@@ -112,7 +112,7 @@ impl FaultEvent {
             ),
             FaultCause::Safety(Trip::Tracking { joint: j, error }) => format!(
                 "{} is {:.1}° from its target (collision, too little torque, or ignoring its \
-                 goal); holding where it is",
+                 goal); entered protective hold",
                 joint(j),
                 deg(error)
             ),

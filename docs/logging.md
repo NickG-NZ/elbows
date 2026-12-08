@@ -4,6 +4,9 @@
 It runs on the robot host as a separate `rt-node` process; its background writer performs JSON
 serialization, Zstd compression, indexing and file I/O. Robotd and policies never wait for its disk.
 
+Hardware runs of `hardware/scripts/joint_speed.py --execute` launch this recorder with the move's
+setup and print the MCAP path before publishing the plan.
+
 Start robotd, then launch the recorder separately with the same setup directory:
 
 ```sh
