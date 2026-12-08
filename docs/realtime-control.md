@@ -40,27 +40,35 @@ last one, and nothing when none waits (see `middleware.md`, Messaging).
 ```c
 struct Plan {             // fixed size, no pointers
   uint64_t seq;           // increases with each plan
-  int64_t  t0_ns;         // robot-clock time at which waypoint 0 applies
+  uint64_t t0_ns;         // robot-clock time at which waypoint 0 applies
+  uint64_t obs_stamp_ns;  // robot timestamp of the observation the plan was computed from
   uint32_t dt_ns;         // waypoint spacing
   uint32_t n;             // valid waypoints (≤ MAX_WAYPOINTS)
   uint32_t n_joints;      // joints the robot has (≤ MAX_JOINTS); slots beyond are zero
-  uint64_t obs_stamp_ns;  // robot timestamp of the observation the plan was computed from
-  float    q[MAX_WAYPOINTS][MAX_JOINTS]; // joint position targets, in the robot's joint order
+  uint32_t has_reference; // 1 when an independent state target is supplied
+  float    q[MAX_WAYPOINTS][MAX_JOINTS]; // actuator position commands
+  float    q_ref[MAX_WAYPOINTS][MAX_JOINTS]; // desired joint positions on the same clock
 };
 ```
+
+An explicit state reference describes the motion the controller expects to measure. Tracking supervision
+compares joint position against this reference. The current position-command backend applies its own
+joint bounds and slew limit to the actuator commands. For a plan without a separate reference, the
+slew-limited position command serves as the reference. Each state sample includes `q_ref`, `q_cmd` and
+`q_meas`. Device command modes and the control law are independent of the position tracking error.
 
 - **Plans are tied to time, not a queue position.** Waypoint *k* applies at `t0 + k·dt`, and the
   controller samples the plan at the current time. Waypoints that have already passed when a plan
   arrives are skipped, so a late plan costs responsiveness, not correctness.
 - **Clocks are not synchronized across machines.** The robot stamps each observation with its own
   clock, and the policy echoes that stamp back in `obs_stamp_ns`. Only the robot's clock is used.
-- **The controller validates each plan.** It checks for finite values, joint/velocity/workspace
-  limits, and a bounded jump from the current target. It rejects bad plans and keeps the old one
-  running. It blends to a new plan over about 50–100 ms, unless the policy already guarantees
-  continuity (real-time chunking).
-- **The controller has a watchdog.** Near the end of the active plan, it slows to a hold. Past a
-  timeout, it triggers a protective stop. The hardware safety circuit (e-stop) is separate and is
-  the main protection.
+- **Plan validation.** Both trajectories share one clock and waypoint count. Each must have finite
+  joint positions within the configured bounds and a bounded initial jump from its corresponding
+  active target. A rejected plan leaves the active plan in place.
+- **End of plan.** The controller holds the final command and reference. The operator's `hold`
+  interrupts an explicit-reference plan at the measured pose, dropping its feedforward lead.
+  A sustained tracking error latches a fault and holds the measured pose. Continued error can
+  disable torque.
 
 ## Decision: how plans cross into the real-time thread
 

@@ -282,6 +282,11 @@ fn log_joint_states(
         if s.mode != Mode::Disabled as u32 {
             log(
                 rec,
+                &format!("joints/{name}/reference"),
+                &Scalars::single(deg(s.q_ref[j])),
+            )?;
+            log(
+                rec,
                 &format!("joints/{name}/commanded"),
                 &Scalars::single(deg(s.q_cmd[j])),
             )?;

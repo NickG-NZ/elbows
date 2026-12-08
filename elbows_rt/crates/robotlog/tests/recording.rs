@@ -291,7 +291,7 @@ fn policy_prediction_records_fixed_arrays_and_dry_run_plan_without_command_publi
         assert_eq!(message.channel.topic, "policy_prediction");
         assert_eq!(
             message.channel.schema.as_ref().unwrap().name,
-            "elbows.PolicyPrediction/1"
+            "elbows.PolicyPrediction/2"
         );
         let value: serde_json::Value = serde_json::from_slice(&message.data).unwrap();
         assert_eq!(value["actions"][0][0], 0.5);

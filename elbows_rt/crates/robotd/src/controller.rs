@@ -18,7 +18,7 @@
 //!   they are and plans are refused. A joint that drifts more than `hold_check_drift` is chasing
 //!   something other than its goal (seen on STS servos holding a stale internal target): torque off
 //!   and Fault. Power-cycle the servos to clear it.
-//! - **Tracking error.** A joint more than `max_tracking_error` from its target for
+//! - **Tracking error.** A joint more than `max_tracking_error` from its state reference for
 //!   `tracking_error_time` (a collision, too little torque, a servo ignoring its goal) latches Fault
 //!   holding where the robot is. If it still doesn't follow for as long again, torque off.
 //!
@@ -75,10 +75,10 @@ pub struct Controller {
     safety: Safety,
     mode: Mode,
     plan: Option<Plan>,
-    /// Where the plan (or a hold) says the joints should be.
-    goal: Joints,
-    /// What is commanded: moves toward `goal` within the speed limit.
-    target: Joints,
+    /// Desired actuator command before slew limiting.
+    command_goal: Joints,
+    /// What is commanded: moves toward `command_goal` within the speed limit.
+    command_position: Joints,
     last_step_ns: Option<u64>,
     /// While enabling: the pose to hold, and until when.
     hold_check: Option<(Joints, u64)>,
@@ -98,8 +98,8 @@ impl Controller {
             safety,
             mode: Mode::Disabled,
             plan: None,
-            goal: initial,
-            target: initial,
+            command_goal: initial,
+            command_position: initial,
             last_step_ns: None,
             hold_check: None,
             lagging_since: None,
@@ -124,8 +124,8 @@ impl Controller {
     }
 
     fn hold_at(&mut self, q: &Joints) {
-        self.goal = *q;
-        self.target = *q;
+        self.command_goal = *q;
+        self.command_position = *q;
     }
 
     /// The safety checks, every cycle, on the measured pose at `now_ns`. A trip latches Fault (and
@@ -152,7 +152,7 @@ impl Controller {
             }
             return None;
         }
-        let (joint, error) = worst(measured, &self.target);
+        let (joint, error) = worst(measured, &self.reference_at(now_ns));
         if error <= self.safety.max_tracking_error {
             self.lagging_since = None;
             return None;
@@ -196,8 +196,12 @@ impl Controller {
             (ModeCommand::Enable, _) => Ok(()),
             (ModeCommand::Hold, Mode::Disabled) => Err("disabled; enable first"),
             (ModeCommand::Hold, _) => {
+                if self.plan.as_ref().is_some_and(|p| p.has_reference == 1) {
+                    self.hold_at(measured);
+                } else {
+                    self.command_goal = self.command_position;
+                }
                 self.plan = None;
-                self.goal = self.target; // stop where the commanded pose is now
                 self.mode = Mode::Hold;
                 Ok(())
             }
@@ -225,7 +229,12 @@ impl Controller {
             self.reject();
             return Err(PlanError::Settling);
         }
-        if let Err(e) = plan.validate(now_ns, &self.target, &self.limits) {
+        if let Err(e) = plan.validate(
+            now_ns,
+            &self.command_position,
+            &self.reference_at(now_ns),
+            &self.limits,
+        ) {
             self.reject();
             return Err(e);
         }
@@ -246,7 +255,7 @@ impl Controller {
         if self.mode == Mode::Running
             && let Some(plan) = &self.plan
         {
-            self.goal = plan.sample(now_ns);
+            self.command_goal = plan.sample(now_ns);
             if now_ns >= plan.end_ns() {
                 self.mode = Mode::Hold;
             }
@@ -256,22 +265,32 @@ impl Controller {
             .map_or(0.0, |t| now_ns.saturating_sub(t) as f32 * 1e-9);
         self.last_step_ns = Some(now_ns);
         let max_step = self.safety.max_speed * dt_s;
-        for (t, g) in self.target.iter_mut().zip(&self.goal) {
+        for (t, g) in self.command_position.iter_mut().zip(&self.command_goal) {
             if max_step.is_finite() {
                 *t += (g - *t).clamp(-max_step, max_step);
             } else {
                 *t = *g;
             }
         }
-        self.target
+        self.command_position
+    }
+
+    /// Sample the expected state on the measurement clock. A position-only plan tracks
+    /// the applied (slew-limited) command, including while catching up at the end.
+    pub fn reference_at(&self, now_ns: u64) -> Joints {
+        self.plan
+            .as_ref()
+            .and_then(|p| p.sample_reference(now_ns))
+            .unwrap_or(self.command_position)
     }
 
     /// Latch Fault: hold the current target and ignore plans and commands until restart.
     pub fn fault(&mut self) {
+        let hold = self.reference_at(self.last_step_ns.unwrap_or(0));
+        self.hold_at(&hold);
         self.mode = Mode::Fault;
         self.plan = None;
         self.hold_check = None;
-        self.goal = self.target;
     }
 
     pub fn mode(&self) -> Mode {
@@ -335,6 +354,39 @@ mod tests {
         let mut c = Controller::new(limits(), Safety::NONE, ZERO);
         c.command(ModeCommand::Enable, &ZERO, 0).unwrap();
         c
+    }
+
+    #[test]
+    fn feedforward_lead_is_independent_of_tracking_and_command_slew() {
+        let mut c = Controller::new(
+            limits(),
+            Safety {
+                max_speed: 1.0,
+                max_tracking_error: 0.1,
+                tracking_error_ns: 100 * MS,
+                ..Safety::NONE
+            },
+            ZERO,
+        );
+        c.command(ModeCommand::Enable, &ZERO, 0).unwrap();
+        c.step(0);
+        let mut p = plan(1, 0, 0.5);
+        p.has_reference = 1;
+        p.q_ref[1] = joints(0.2);
+        c.offer(&p, 0).unwrap();
+        c.step(100 * MS);
+        assert_eq!(c.reference_at(100 * MS), joints(0.2));
+        assert!((c.step(500 * MS)[0] - 0.5).abs() < 1e-6);
+        for now in [500, 700] {
+            assert_eq!(c.supervise(&joints(0.2), now * MS), None);
+        }
+        assert_eq!(c.supervise(&ZERO, 800 * MS), None);
+        assert!(matches!(
+            c.supervise(&ZERO, 900 * MS),
+            Some(Trip::Tracking { .. })
+        ));
+        assert_eq!(c.reference_at(900 * MS), ZERO);
+        assert_eq!(c.step(901 * MS), ZERO);
     }
 
     #[test]

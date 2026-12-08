@@ -294,6 +294,7 @@ impl RtLoop {
             }
             // 4. Low-level control: position targets straight through for now.
             let q_cmd = self.controller.step(now);
+            let q_ref = self.controller.reference_at(now);
             q_prev = q_cmd;
 
             // 5. Bus I/O: position targets while enabled (every joint accepts that mode, or enable
@@ -348,6 +349,7 @@ impl RtLoop {
                 n_joints: self.controller.n_joints() as u32,
                 _reserved: 0,
                 q_cmd,
+                q_ref,
                 q_meas,
                 qd_meas: estimate.velocities,
             };

@@ -66,7 +66,8 @@ trait Trigger {
 3. **Sample the plan** at the tick time (`t0 + k·dt` interpolation, blending, expiry).
 4. **Low-level control**, then limits, then the safety checks: the plan watchdog, joint limits, a
    speed limit on the commanded target, a hold check at `enable` (joints told to stay put must not
-   drift) and a tracking-error fault (holds where the robot is, then torque off if it still lags).
+   drift), and tracking supervision against the desired joint state. A sustained error holds the
+   measured pose, then disables torque if it persists.
 5. **Cyclic bus I/O:** write commands and read servo state.
 6. **Publish** state, commands and cycle timing (start, end, overrun) without blocking.
 

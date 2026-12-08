@@ -18,7 +18,7 @@ frictionloss = 0.052
 # Torque_Limit 600 (60 % of rated torque).
 torque_limit = 0.6
 # robotd's commanded speed limit is below the servo's Goal_Speed cap, so it sets the setpoint's speed.
-max_speed = 1.0
+max_speed = 3.0
 # The servos' measured response to robotd's commands, as configured (P gain 16, Torque_Limit 600,
 # Acceleration 50): underdamped, ~1-1.5 Hz. It includes the servo's own acceleration profile, so there is no
 # separate max_acceleration. [default] is the fit shared by all joints; joints with enough motion in the

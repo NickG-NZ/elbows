@@ -5,9 +5,24 @@ import tomllib
 from pathlib import Path
 
 import numpy as np
-from elbows_sim.core.trajectory import minimum_jerk_feedforward
+from elbows_sim.core.trajectory import JointTrajectory, minimum_jerk_feedforward
 from elbows_sim.formats.actuators import load_actuators
 from elbows_sim.robots.so101 import HERE
+
+
+def so101_feedforward(
+    joints: list[str], start: np.ndarray, end: np.ndarray, duration: float, samples: int
+) -> JointTrajectory:
+    """Use the fitted response in the rig's joint order, with positions in radians."""
+    servos = load_actuators(HERE / "actuators_robotd.toml", joints)
+    return minimum_jerk_feedforward(
+        start,
+        end,
+        duration=duration,
+        samples=samples,
+        response_frequency=[servos[j].response_frequency for j in joints],
+        response_damping=[servos[j].response_damping for j in joints],
+    )
 
 
 def main() -> None:
@@ -24,15 +39,9 @@ def main() -> None:
     joints = rig["joints"]
     if len(args.start_deg) != len(joints) or len(args.end_deg) != len(joints):
         parser.error(f"provide one angle per joint, in order: {', '.join(joints)}")
-    servos = load_actuators(HERE / "actuators_robotd.toml", joints)
     try:
-        path = minimum_jerk_feedforward(
-            np.radians(args.start_deg),
-            np.radians(args.end_deg),
-            duration=args.duration,
-            samples=args.samples,
-            response_frequency=[servos[j].response_frequency for j in joints],
-            response_damping=[servos[j].response_damping for j in joints],
+        path = so101_feedforward(
+            joints, np.radians(args.start_deg), np.radians(args.end_deg), args.duration, args.samples
         )
     except ValueError as error:
         parser.error(str(error))
@@ -47,10 +56,6 @@ def main() -> None:
     for issue, mask in (
         ("Outside plan position limits", outside.any(axis=0)),
         ("Above robotd command speed limit", speed > rig["safety"]["max_speed_rad_s"]),
-        (
-            "Peak modeled command lead above tracking threshold",
-            np.degrees(lead) > rig["safety"]["max_tracking_error_deg"],
-        ),
     ):
         if mask.any():
             print(f"{issue}: {', '.join(np.asarray(joints)[mask])}")

@@ -9,7 +9,7 @@ pub const MAX_PREDICTION_CAMERAS: usize = 8;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable, ZeroCopySend)]
-#[type_name("elbows.PolicyPrediction/1")]
+#[type_name("elbows.PolicyPrediction/2")]
 pub struct PolicyPrediction {
     pub run_id: u64,
     pub seq: u64,
@@ -46,6 +46,7 @@ impl PolicyPrediction {
             "targets":self.targets.iter().map(|r|r.to_vec()).collect::<Vec<_>>(),
             "plan":{"seq":self.plan.seq,"t0_ns":self.plan.t0_ns,"obs_stamp_ns":self.plan.obs_stamp_ns,
                 "dt_ns":self.plan.dt_ns,"n":self.plan.n,"n_joints":self.plan.n_joints,
+                "q_ref":self.plan.reference_waypoints().map(|rows| rows.iter().map(|q|q.to_vec()).collect::<Vec<_>>()),
                 "q":self.plan.q.iter().map(|r|r.to_vec()).collect::<Vec<_>>()}})
     }
 }
@@ -61,8 +62,8 @@ pub fn policy_prediction_schema() -> Value {
         "camera_stamps":{"type":"array","items":integer,"minItems":MAX_PREDICTION_CAMERAS,"maxItems":MAX_PREDICTION_CAMERAS},
         "q_meas":joints,"q_cmd":joints,"actions":chunk,"targets":chunk,
         "plan":{"type":"object","required":["seq","t0_ns","obs_stamp_ns","dt_ns","n","n_joints","q"],
-            "properties":{"seq":integer,"t0_ns":integer,"obs_stamp_ns":integer,"dt_ns":integer,"n":integer,"n_joints":integer,"q":chunk}}});
-    json!({"$schema":"http://json-schema.org/draft-07/schema#","title":"elbows.PolicyPrediction/1",
+            "properties":{"seq":integer,"t0_ns":integer,"obs_stamp_ns":integer,"dt_ns":integer,"n":integer,"n_joints":integer,"q":chunk,"q_ref":{"type":["array","null"],"items":joints}}}});
+    json!({"$schema":"http://json-schema.org/draft-07/schema#","title":"elbows.PolicyPrediction/2",
         "type":"object","required":props.as_object().unwrap().keys().collect::<Vec<_>>(),"properties":props})
 }
 
@@ -74,7 +75,7 @@ mod tests {
         use std::mem::offset_of;
         assert_eq!(
             crate::type_name::<PolicyPrediction>(),
-            "elbows.PolicyPrediction/1"
+            "elbows.PolicyPrediction/2"
         );
         assert_eq!(
             (
@@ -83,7 +84,7 @@ mod tests {
                 offset_of!(PolicyPrediction, targets),
                 offset_of!(PolicyPrediction, plan)
             ),
-            (49832, 640, 17024, 33408)
+            (66216, 640, 17024, 33408)
         );
     }
 }

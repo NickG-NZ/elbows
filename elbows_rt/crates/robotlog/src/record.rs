@@ -46,6 +46,7 @@ impl Payload {
                 "seq": p.seq, "t0_ns": p.t0_ns, "obs_stamp_ns": p.obs_stamp_ns,
                 "dt_ns": p.dt_ns, "n": p.n, "n_joints": p.n_joints,
                 // Keep all slots, including malformed/unused entries, for diagnosis.
+                "q_ref":p.reference_waypoints().map(|rows|rows.iter().map(|q|q.to_vec()).collect::<Vec<_>>()),
                 "q": p.q.iter().map(|q| q.to_vec()).collect::<Vec<_>>()
             }),
             Self::Status(s) => json!({
@@ -61,18 +62,19 @@ impl Payload {
         let integer = || json!({"type": "integer", "minimum": 0});
         let numbers = || json!({"type": "array", "items": {"type": ["number", "null"]}});
         match self {
-            Self::PolicyPrediction(_) => ("elbows.PolicyPrediction/1", policy_prediction_schema()),
-            Self::State(_) => ("elbows.recording.JointState/1", state_schema()),
+            Self::PolicyPrediction(_) => ("elbows.PolicyPrediction/2", policy_prediction_schema()),
+            Self::State(_) => ("elbows.recording.JointState/2", state_schema()),
             Self::Plan(_) => (
-                "elbows.recording.Plan/1",
+                "elbows.recording.Plan/2",
                 object_schema(json!({
                     "seq": integer(), "t0_ns": integer(), "obs_stamp_ns": integer(),
                     "dt_ns": integer(), "n": integer(), "n_joints": integer(),
+                    "q_ref": {"type":["array","null"],"items":numbers()},
                     "q": {"type": "array", "items": numbers()}
                 })),
             ),
             Self::Status(_) => (
-                "elbows.recording.Status/1",
+                "elbows.recording.Status/2",
                 object_schema(json!({
                     "last": state_schema(), "cycles": integer(), "missed": integer(),
                     "latency": {"type": "array", "items": integer()},
@@ -88,7 +90,7 @@ fn state_value(s: &JointState) -> Value {
     json!({
         "stamp_ns": s.stamp_ns, "cycle": s.cycle, "plan_seq": s.plan_seq,
         "mode": s.mode, "plans_rejected": s.plans_rejected, "n_joints": s.n_joints,
-        "q_cmd": s.q_cmd.to_vec(), "q_meas": s.q_meas.to_vec(), "qd_meas": s.qd_meas.to_vec()
+        "q_ref": s.q_ref.to_vec(), "q_cmd": s.q_cmd.to_vec(), "q_meas": s.q_meas.to_vec(), "qd_meas": s.qd_meas.to_vec()
     })
 }
 
@@ -98,7 +100,7 @@ fn state_schema() -> Value {
     object_schema(json!({
         "stamp_ns": integer(), "cycle": integer(), "plan_seq": integer(),
         "mode": integer(), "plans_rejected": integer(), "n_joints": integer(),
-        "q_cmd": numbers(), "q_meas": numbers(), "qd_meas": numbers()
+        "q_ref": numbers(), "q_cmd": numbers(), "q_meas": numbers(), "qd_meas": numbers()
     }))
 }
 

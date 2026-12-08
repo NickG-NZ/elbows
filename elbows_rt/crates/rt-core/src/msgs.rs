@@ -29,7 +29,7 @@ pub type Joints = [f32; MAX_JOINTS];
 /// `CLOCK_MONOTONIC`. Plans are sampled at the current time, never consumed as a queue.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable, ZeroCopySend)]
-#[type_name("elbows.Plan/3")]
+#[type_name("elbows.Plan/4")]
 pub struct Plan {
     /// Set by the policy; increases with each plan.
     pub seq: u64,
@@ -41,8 +41,11 @@ pub struct Plan {
     pub n: u32,
     /// Joints this plan commands; must match the robot. Slots beyond it must be zero.
     pub n_joints: u32,
-    pub _reserved: u32,
+    /// 1 when q_ref contains an independent desired state trajectory, otherwise 0.
+    pub has_reference: u32,
+    /// Position actuator commands.
     pub q: [Joints; MAX_WAYPOINTS],
+    pub q_ref: [Joints; MAX_WAYPOINTS],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -63,6 +66,8 @@ pub enum PlanError {
     Length,
     #[error("wrong joint count for this robot (or unused joint slots not zero)")]
     Joints,
+    #[error("invalid state reference flag")]
+    Reference,
     #[error("dt must be positive")]
     Dt,
     #[error("non-finite waypoint")]
@@ -88,7 +93,8 @@ impl Plan {
 
     /// Time of the last waypoint.
     pub fn end_ns(&self) -> u64 {
-        self.t0_ns + self.n.saturating_sub(1) as u64 * self.dt_ns as u64
+        self.t0_ns
+            .saturating_add(self.n.saturating_sub(1) as u64 * self.dt_ns as u64)
     }
 
     /// Everything the controller checks before accepting a plan from another process.
@@ -96,6 +102,7 @@ impl Plan {
         &self,
         now_ns: u64,
         current: &Joints,
+        current_ref: &Joints,
         lim: &PlanLimits,
     ) -> Result<(), PlanError> {
         if self.n == 0 || self.n as usize > MAX_WAYPOINTS {
@@ -108,7 +115,31 @@ impl Plan {
         if self.dt_ns == 0 {
             return Err(PlanError::Dt);
         }
-        for q in self.waypoints() {
+        if self.obs_stamp_ns > now_ns || now_ns - self.obs_stamp_ns > lim.max_obs_age_ns {
+            return Err(PlanError::Stale);
+        }
+        if self.n > 1 && now_ns > self.end_ns() {
+            return Err(PlanError::Expired);
+        }
+        if self.has_reference > 1 {
+            return Err(PlanError::Reference);
+        }
+        self.validate_positions(self.waypoints(), current, now_ns, lim)?;
+        if let Some(points) = self.reference_waypoints() {
+            self.validate_positions(points, current_ref, now_ns, lim)?;
+        }
+        Ok(())
+    }
+
+    fn validate_positions(
+        &self,
+        points: &[Joints],
+        current: &Joints,
+        now_ns: u64,
+        lim: &PlanLimits,
+    ) -> Result<(), PlanError> {
+        let nj = lim.n_joints;
+        for q in points {
             if q[nj..].iter().any(|&x| x != 0.0) {
                 return Err(PlanError::Joints);
             }
@@ -127,13 +158,7 @@ impl Plan {
                 return Err(PlanError::Limits);
             }
         }
-        if self.obs_stamp_ns > now_ns || now_ns - self.obs_stamp_ns > lim.max_obs_age_ns {
-            return Err(PlanError::Stale);
-        }
-        if self.n > 1 && now_ns > self.end_ns() {
-            return Err(PlanError::Expired);
-        }
-        let target = self.sample(now_ns);
+        let target = self.interpolate(points, now_ns);
         if (0..nj).any(|j| (target[j] - current[j]).abs() > lim.max_jump) {
             return Err(PlanError::Jump);
         }
@@ -142,7 +167,19 @@ impl Plan {
 
     /// Target at time `t_ns`: linear between waypoints, held at the ends. Call only after `validate`.
     pub fn sample(&self, t_ns: u64) -> Joints {
-        let w = self.waypoints();
+        self.interpolate(self.waypoints(), t_ns)
+    }
+
+    pub fn reference_waypoints(&self) -> Option<&[Joints]> {
+        (self.has_reference == 1).then(|| &self.q_ref[..self.waypoints().len()])
+    }
+
+    pub fn sample_reference(&self, t_ns: u64) -> Option<Joints> {
+        self.reference_waypoints()
+            .map(|points| self.interpolate(points, t_ns))
+    }
+
+    fn interpolate(&self, w: &[Joints], t_ns: u64) -> Joints {
         if t_ns <= self.t0_ns || w.len() == 1 {
             return w[0];
         }
@@ -190,7 +227,7 @@ impl Mode {
 /// Published by the RT thread every cycle.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable, ZeroCopySend)]
-#[type_name("elbows.JointState/3")]
+#[type_name("elbows.JointState/4")]
 pub struct JointState {
     /// `CLOCK_MONOTONIC` time of the cycle this state was measured in. Policies echo it as
     /// `Plan::obs_stamp_ns`.
@@ -210,12 +247,14 @@ pub struct JointState {
     pub q_meas: Joints,
     /// Joint velocities (rad/s): measured by the device where it can, else estimated by robotd.
     pub qd_meas: Joints,
+    /// Desired joint positions used by tracking supervision.
+    pub q_ref: Joints,
 }
 
 /// What the RT thread reports about itself, ~10 Hz.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable, ZeroCopySend)]
-#[type_name("elbows.Status/4")]
+#[type_name("elbows.Status/5")]
 pub struct Status {
     pub stats: CycleStats,
     pub last: JointState,
@@ -317,11 +356,11 @@ mod tests {
     fn validates() {
         let now = 1000 * MS;
         let cur = joints(0.0);
-        assert_eq!(ramp(now).validate(now, &cur, &limits()), Ok(()));
+        assert_eq!(ramp(now).validate(now, &cur, &cur, &limits()), Ok(()));
         let check = |f: fn(&mut Plan)| {
             let mut p = ramp(now);
             f(&mut p);
-            p.validate(now, &cur, &limits())
+            p.validate(now, &cur, &cur, &limits())
         };
         assert_eq!(check(|p| p.n = 0), Err(PlanError::Length));
         assert_eq!(
@@ -341,17 +380,44 @@ mod tests {
         back.q[0][0] = 3.2;
         back.q[1][0] = 3.0;
         back.q[2][0] = 2.9;
-        assert_eq!(back.validate(now, &beyond, &limits()), Ok(()));
+        assert_eq!(back.validate(now, &beyond, &beyond, &limits()), Ok(()));
         back.q[2][0] = 3.3;
         assert_eq!(
-            back.validate(now, &beyond, &limits()),
+            back.validate(now, &beyond, &beyond, &limits()),
             Err(PlanError::Limits)
         );
         assert_eq!(check(|p| p.obs_stamp_ns = 0), Err(PlanError::Stale));
         assert_eq!(check(|p| p.q[0] = joints(0.9)), Err(PlanError::Jump));
         assert_eq!(
-            ramp(now).validate(now + 100 * MS, &cur, &limits()),
+            ramp(now).validate(now + 100 * MS, &cur, &cur, &limits()),
             Err(PlanError::Expired)
+        );
+    }
+
+    #[test]
+    fn validates_reference_independently() {
+        let now = 1000 * MS;
+        let cur = joints(0.0);
+        let cur_ref = joints(1.0);
+        let mut plan = ramp(now);
+        plan.has_reference = 1;
+        plan.q_ref[0] = cur_ref;
+        plan.q_ref[1] = joints(1.2);
+        assert_eq!(plan.validate(now, &cur, &cur_ref, &limits()), Ok(()));
+        assert!((plan.sample_reference(now + 5 * MS).unwrap()[0] - 1.1).abs() < 1e-6);
+        assert_eq!(
+            plan.validate(now, &cur, &cur, &limits()),
+            Err(PlanError::Jump)
+        );
+        plan.q_ref[1][0] = f32::NAN;
+        assert_eq!(
+            plan.validate(now, &cur, &cur_ref, &limits()),
+            Err(PlanError::NonFinite)
+        );
+        plan.q_ref[1][0] = 5.0;
+        assert_eq!(
+            plan.validate(now, &cur, &cur_ref, &limits()),
+            Err(PlanError::Limits)
         );
     }
 
@@ -365,7 +431,7 @@ mod tests {
         use std::mem::offset_of;
 
         assert_eq!((MAX_JOINTS, MAX_WAYPOINTS), (64, 64));
-        assert_eq!(type_name::<Plan>(), "elbows.Plan/3");
+        assert_eq!(type_name::<Plan>(), "elbows.Plan/4");
         assert_eq!(
             (
                 size_of::<Plan>(),
@@ -373,7 +439,7 @@ mod tests {
                 offset_of!(Plan, obs_stamp_ns),
                 offset_of!(Plan, dt_ns),
             ),
-            (16424, 8, 16, 24)
+            (32808, 8, 16, 24)
         );
         assert_eq!(
             (
@@ -384,7 +450,7 @@ mod tests {
             (28, 32, 40)
         );
 
-        assert_eq!(type_name::<JointState>(), "elbows.JointState/3");
+        assert_eq!(type_name::<JointState>(), "elbows.JointState/4");
         assert_eq!(
             (
                 size_of::<JointState>(),
@@ -392,7 +458,7 @@ mod tests {
                 offset_of!(JointState, plans_rejected),
                 offset_of!(JointState, n_joints),
             ),
-            (808, 24, 28, 32)
+            (1064, 24, 28, 32)
         );
         assert_eq!(
             (
@@ -412,8 +478,8 @@ mod tests {
             ),
             (32 + MAX_IMAGE_BYTES, 28, 32)
         );
-        assert_eq!(type_name::<Status>(), "elbows.Status/4");
-        assert_eq!((size_of::<Status>(), offset_of!(Status, last)), (1224, 416));
+        assert_eq!(type_name::<Status>(), "elbows.Status/5");
+        assert_eq!((size_of::<Status>(), offset_of!(Status, last)), (1480, 416));
         assert_eq!(type_name::<CycleStats>(), "elbows.CycleStats/1");
         assert_eq!(
             (size_of::<CycleStats>(), offset_of!(CycleStats, exec)),

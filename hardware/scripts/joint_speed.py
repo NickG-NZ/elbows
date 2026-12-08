@@ -71,7 +71,14 @@ def ramped_waypoints(start: np.ndarray, end: np.ndarray, speed: float, ramp_seco
     return waypoints.astype(np.float32), dt_ns
 
 
-def simulate(joints: list[str], waypoints: np.ndarray, dt_ns: int, safety: dict, video: Path) -> None:
+def simulate(
+    joints: list[str],
+    waypoints: np.ndarray,
+    dt_ns: int,
+    safety: dict,
+    video: Path,
+    state_targets: np.ndarray | None = None,
+) -> None:
     """Replay robotd's piecewise-linear interpolation, then hold the target for 0.5 s."""
     import imageio.v2 as imageio
     import torch
@@ -95,7 +102,8 @@ def simulate(joints: list[str], waypoints: np.ndarray, dt_ns: int, safety: dict,
     sim = MujocoSim(scene, num_envs=1)
     env = torch.tensor([0])
     samples = torch.from_numpy(waypoints)
-    q0 = samples[:1]
+    references = samples if state_targets is None else torch.from_numpy(state_targets)
+    q0 = references[:1]
     dt = dt_ns * 1e-9
     duration = (len(samples) - 1) * dt
     longest_lag = lag = 0.0
@@ -113,7 +121,8 @@ def simulate(joints: list[str], waypoints: np.ndarray, dt_ns: int, safety: dict,
                 target = torch.lerp(samples[left], samples[left + 1], pos - left)[None]
                 sim.set_action(sim.action_of(target))
                 sim.step()
-                error = (sim.joint_pos() - target).abs()
+                reference = torch.lerp(references[left], references[left + 1], pos - left)[None]
+                error = (sim.joint_pos() - reference).abs()
                 worst = torch.maximum(worst, error)
                 lag = lag + sim.control_dt if error.max().rad2deg() > safety["max_tracking_error_deg"] else 0.0
                 longest_lag = max(longest_lag, lag)
@@ -139,7 +148,9 @@ def main() -> None:
     mode.add_argument("--joint", help="joint name in setup.toml")
     parser.add_argument("--delta-deg", type=float, help="signed displacement in degrees")
     parser.add_argument("--speed-deg-s", type=float, help="commanded speed (default: setup speed limit)")
-    parser.add_argument(
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument("--minimum-jerk-seconds", type=float, help="total move time using fitted servo feedforward")
+    profile.add_argument(
         "--ramp-seconds",
         type=float,
         default=0.5,
@@ -166,6 +177,11 @@ def main() -> None:
         parser.error(f"provide a speed in (0, {limit:.4f}] deg/s")
     if not math.isfinite(args.ramp_seconds) or args.ramp_seconds <= 0:
         parser.error("--ramp-seconds must be finite and positive")
+    if args.minimum_jerk_seconds is not None:
+        from plan_minimum_jerk import so101_feedforward
+
+        if not 0 < args.minimum_jerk_seconds <= (MAX_WAYPOINTS - 1) * (2**32 - 1) * 1e-9:
+            parser.error("minimum-jerk duration must be positive and fit one plan")
     node = Node(rig["name"], "joint_speed")
     states = node.subscriber("state")
     publisher = node.publisher("plan") if args.execute else None
@@ -182,23 +198,37 @@ def main() -> None:
             parser.error("endpoint exceeds the configured joint range")
     else:
         end = target
+    state_targets = None
     try:
-        waypoints, dt_ns = ramped_waypoints(start, end, math.radians(speed), args.ramp_seconds)
+        if args.minimum_jerk_seconds is None:
+            waypoints, dt_ns = ramped_waypoints(start, end, math.radians(speed), args.ramp_seconds)
+        else:
+            path = so101_feedforward(joints, start, end, args.minimum_jerk_seconds, MAX_WAYPOINTS)
+            waypoints = path.command.astype(np.float32)
+            state_targets = path.position.astype(np.float32)
+            dt_ns = max(1, math.ceil(args.minimum_jerk_seconds * 1e9 / (MAX_WAYPOINTS - 1)))
+            if np.any(waypoints < np.minimum(start, rig["plan"]["q_min"])) or np.any(
+                waypoints > np.maximum(start, rig["plan"]["q_max"])
+            ):
+                parser.error("feedforward command exceeds joint position limits")
+
     except ValueError as error:
         parser.error(str(error))
     duration = (len(waypoints) - 1) * dt_ns * 1e-9
     peak_speed = np.max(np.abs(np.diff(waypoints, axis=0))) / (dt_ns * 1e-9)
-    print(f"Ramped move over {duration:.3f} s, peak command {math.degrees(peak_speed):.1f} deg/s:")
+    if state_targets is not None and peak_speed > math.radians(speed) + 1e-6:
+        parser.error(f"feedforward requires {math.degrees(peak_speed):.1f} deg/s; increase the move duration")
+    print(f"Move over {duration:.3f} s, peak command {math.degrees(peak_speed):.1f} deg/s:")
     report_indices = range(len(joints)) if args.teach else [joints.index(args.joint)]
     for i in report_indices:
         print(f"  {joints[i]}: {math.degrees(start[i]):.1f} to {math.degrees(end[i]):.1f} deg")
     if args.sim:
-        simulate(joints, waypoints, dt_ns, rig["safety"], args.video)
+        simulate(joints, waypoints, dt_ns, rig["safety"], args.video, state_targets)
     if publisher is None:
         return
 
     seq = state.plan_seq + 1
-    plan = Plan(seq, state.stamp_ns, state.stamp_ns, dt_ns, waypoints)
+    plan = Plan(seq, state.stamp_ns, state.stamp_ns, dt_ns, waypoints, state_targets=state_targets)
     log = args.setup / "recordings" / f"joint_speed_{datetime.now():%Y%m%d_%H%M%S_%f}.csv"
     log.parent.mkdir(parents=True, exist_ok=True)
     peak = np.zeros(len(joints))
@@ -212,7 +242,7 @@ def main() -> None:
                 "stamp_ns",
                 "mode",
                 "plan_seq",
-                *[f"{j}_{key}" for key in ("cmd_rad", "meas_rad", "velocity_rad_s") for j in joints],
+                *[f"{j}_{key}" for key in ("cmd_rad", "meas_rad", "velocity_rad_s", "ref_rad") for j in joints],
             ]
         )
         print(f"Recording {log}", flush=True)
@@ -221,7 +251,15 @@ def main() -> None:
             publisher.publish(plan)
             while True:
                 writer.writerow(
-                    [state.stamp_ns, state.mode, state.plan_seq, *state.q_cmd, *state.q_meas, *state.qd_meas]
+                    [
+                        state.stamp_ns,
+                        state.mode,
+                        state.plan_seq,
+                        *state.q_cmd,
+                        *state.q_meas,
+                        *state.qd_meas,
+                        *state.q_ref,
+                    ]
                 )
                 if state.plans_rejected != rejected or state.mode not in ("running", "hold"):
                     raise SystemExit(f"Run interrupted, robotd mode {state.mode}.")

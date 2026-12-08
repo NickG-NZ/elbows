@@ -34,6 +34,7 @@ struct PlanInput {
     obs_stamp_ns: u64,
     dt_ns: u32,
     waypoints: Vec<Vec<f32>>,
+    state_targets: Option<Vec<Vec<f32>>>,
 }
 fn chunk(rows: &[Vec<f32>], out: &mut [Joints; MAX_WAYPOINTS]) -> PyResult<usize> {
     if rows.is_empty() || rows.len() > MAX_WAYPOINTS {
@@ -113,6 +114,14 @@ fn decode(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Box<PolicyPredic
     if let Some(plan) = c.plan {
         if chunk(&plan.waypoints, &mut out.plan.q)? != nj || plan.dt_ns == 0 {
             return Err(PyValueError::new_err("invalid prediction plan"));
+        }
+        if let Some(reference) = plan.state_targets {
+            if reference.len() != plan.waypoints.len()
+                || chunk(&reference, &mut out.plan.q_ref)? != nj
+            {
+                return Err(PyValueError::new_err("invalid prediction state targets"));
+            }
+            out.plan.has_reference = 1;
         }
         out.plan.seq = plan.seq;
         out.plan.t0_ns = plan.t0_ns;

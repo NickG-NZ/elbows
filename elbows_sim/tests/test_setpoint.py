@@ -70,7 +70,7 @@ def test_so101_robotd_actuators_slew_the_joints():
         env.sim.step()
         positions.append(env.sim.joint_pos()[0, 0].item())
     moved = np.array(positions) - start[0, 0].item()
-    assert moved[4] < 0.1  # after 0.1 s: < 0.1 rad (1 rad/s at most, and the slow response)
+    assert moved[4] < 0.1  # after 0.1 s: < 0.1 rad (slow fitted servo response)
     assert moved.max() > 0.52  # the fitted response is underdamped: it overshoots
     assert moved[-1] == pytest.approx(0.5, abs=0.03)
     env.close()

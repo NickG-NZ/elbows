@@ -380,6 +380,12 @@ impl JointState {
         self.joints(py, &self.inner.q_cmd)
     }
 
+    /// Desired state used by tracking supervision (rad).
+    #[getter]
+    fn q_ref<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f32>> {
+        self.joints(py, &self.inner.q_ref)
+    }
+
     /// Measured positions (rad), one per joint.
     #[getter]
     fn q_meas<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f32>> {
@@ -416,13 +422,14 @@ impl Plan {
     /// `waypoints` is [n, joints] positions (rad) in the robot's joint order, n from 1 to
     /// MAX_WAYPOINTS; its width sets `n_joints`.
     #[new]
-    #[pyo3(signature = (seq, t0_ns, obs_stamp_ns, dt_ns, waypoints))]
+    #[pyo3(signature = (seq, t0_ns, obs_stamp_ns, dt_ns, waypoints, *, state_targets=None))]
     fn new(
         seq: u64,
         t0_ns: u64,
         obs_stamp_ns: u64,
         dt_ns: u32,
         waypoints: PyArrayLike2<'_, f32, AllowTypeChange>,
+        state_targets: Option<PyArrayLike2<'_, f32, AllowTypeChange>>,
     ) -> PyResult<Self> {
         let n = waypoints.shape()[0];
         let joints = waypoints.shape()[1];
@@ -442,6 +449,19 @@ impl Plan {
         for (k, row) in values.rows().into_iter().enumerate() {
             for (j, value) in row.iter().enumerate() {
                 plan.q[k][j] = *value;
+            }
+        }
+        if let Some(reference) = state_targets {
+            if reference.shape() != waypoints.shape() {
+                return Err(PyValueError::new_err(
+                    "state_targets must have the same shape as waypoints",
+                ));
+            }
+            plan.has_reference = 1;
+            for (k, row) in reference.as_array().rows().into_iter().enumerate() {
+                for (j, value) in row.iter().enumerate() {
+                    plan.q_ref[k][j] = *value;
+                }
             }
         }
         Ok(Self { inner: plan })
@@ -470,14 +490,15 @@ impl Plan {
     /// [n, n_joints] positions (rad).
     #[getter]
     fn waypoints<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f32>>> {
-        let joints = self.inner.n_joints as usize;
-        let rows: Vec<Vec<f32>> = self
-            .inner
-            .waypoints()
-            .iter()
-            .map(|q| q[..joints].to_vec())
-            .collect();
-        PyArray2::from_vec2(py, &rows).map_err(|e| PyValueError::new_err(e.to_string()))
+        self.array(py, self.inner.waypoints())
+    }
+
+    #[getter]
+    fn state_targets<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyArray2<f32>>>> {
+        self.inner
+            .reference_waypoints()
+            .map(|rows| self.array(py, rows))
+            .transpose()
     }
 
     fn __repr__(&self) -> String {
@@ -485,6 +506,18 @@ impl Plan {
             "Plan(seq={}, t0_ns={}, n={}, n_joints={})",
             self.inner.seq, self.inner.t0_ns, self.inner.n, self.inner.n_joints
         )
+    }
+}
+
+impl Plan {
+    fn array<'py>(
+        &self,
+        py: Python<'py>,
+        points: &[msgs::Joints],
+    ) -> PyResult<Bound<'py, PyArray2<f32>>> {
+        let joints = (self.inner.n_joints as usize).min(MAX_JOINTS);
+        let rows: Vec<_> = points.iter().map(|q| q[..joints].to_vec()).collect();
+        PyArray2::from_vec2(py, &rows).map_err(|e| PyValueError::new_err(e.to_string()))
     }
 }
 

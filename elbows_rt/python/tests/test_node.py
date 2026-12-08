@@ -13,6 +13,7 @@ from elbows_rt import MAX_WAYPOINTS, ImageSubscriber, Node, Plan
 def test_plan_from_waypoints():
     waypoints = np.arange(12, dtype=np.float64).reshape(2, 6) / 10
     plan = Plan(7, t0_ns=1_000, obs_stamp_ns=900, dt_ns=20_000_000, waypoints=waypoints)
+    assert plan.state_targets is None
     assert plan.seq == 7
     assert plan.t0_ns == 1_000
     assert plan.dt_ns == 20_000_000
@@ -20,6 +21,8 @@ def test_plan_from_waypoints():
 
 
 def test_plan_shape_checked():
+    with pytest.raises(ValueError, match="state_targets"):
+        Plan(1, 0, 0, 1, np.ones((2, 3)), state_targets=np.zeros((3, 2)))
     with pytest.raises(ValueError):
         Plan(1, 0, 0, 1, np.zeros((0, 6)))
     with pytest.raises(ValueError):
@@ -30,7 +33,8 @@ def test_local_nodes_exchange_plans():
     robot = f"pytest{os.getpid()}"
     publisher = Node(robot, "policy").publisher("plan")
     subscriber = Node(robot, "listener").subscriber("plan")
-    plan = Plan(3, t0_ns=5, obs_stamp_ns=5, dt_ns=10, waypoints=np.ones((2, 4)))
+    reference = np.full((2, 4), 0.6)
+    plan = Plan(3, t0_ns=5, obs_stamp_ns=5, dt_ns=10, waypoints=np.ones((2, 4)), state_targets=reference)
     publisher.publish(plan)
     deadline = time.monotonic() + 2
     received = subscriber.latest()
@@ -38,6 +42,7 @@ def test_local_nodes_exchange_plans():
         time.sleep(0.01)
         received = subscriber.latest()
     assert received is not None
+    np.testing.assert_allclose(received.state_targets, reference)
     assert received.seq == 3
     np.testing.assert_array_equal(received.waypoints, np.ones((2, 4)))
 
