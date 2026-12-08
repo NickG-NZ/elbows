@@ -236,7 +236,11 @@ def main() -> None:
     parser.add_argument("--delta-deg", type=float, help="signed displacement in degrees")
     parser.add_argument("--speed-deg-s", type=float, help="commanded speed (default: setup speed limit)")
     profile = parser.add_mutually_exclusive_group()
-    profile.add_argument("--minimum-jerk-seconds", type=float, help="total move time using fitted servo feedforward")
+    profile.add_argument(
+        "--minimum-jerk-seconds",
+        type=float,
+        help="move duration in seconds. Feedforward assumes a second-order servo response",
+    )
     profile.add_argument(
         "--ramp-seconds",
         type=float,

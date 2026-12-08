@@ -1,4 +1,4 @@
-"""Generate a minimum-jerk SO-101 trajectory offline using fitted per-joint servo dynamics."""
+"""Generate a minimum-jerk SO-101 trajectory. Feedforward assumes a second-order position response for each servo."""
 
 import argparse
 import tomllib
