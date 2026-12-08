@@ -5686,6 +5686,7 @@ dependencies = [
 name = "rt-collision"
 version = "0.1.0"
 dependencies = [
+ "glam",
  "serde",
  "toml 0.8.23",
  "urdf-rs",

@@ -15,6 +15,7 @@ rt-ipc = { path = "crates/rt-ipc" }
 rt-devices = { path = "crates/rt-devices" }
 rt-net = { path = "crates/rt-net" }
 rt-node = { path = "crates/rt-node" }
+glam = "0.33"
 bytemuck = { version = "1.16", features = ["derive", "min_const_generics", "extern_crate_alloc"] }
 iceoryx2 = "0.10.1"
 iceoryx2-bb-derive-macros = "0.10.1"

@@ -11,10 +11,10 @@
 //!
 //! Hardware-agnostic: the robot is described by its URDF and shapes file only.
 
-mod geometry;
+mod distance;
 mod model;
 
-pub use geometry::{Pose, Vec3};
+pub use distance::segment_distance;
 pub use model::{Capsule, Check, Checker, Model, bounding_capsule};
 
 /// A pose the guard refuses: check `check` (an index into `Model::checks`) would be at

@@ -5,43 +5,43 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::geometry::{Pose, Vec3, add, dot, norm, scale, sub};
+use glam::{DAffine3, DMat3, DVec3, EulerRot};
+
+use crate::distance::segment_distance;
 
 /// Every point within `radius` of the segment `a`-`b` (a sphere when a == b), in metres.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Capsule {
-    pub a: Vec3,
-    pub b: Vec3,
+    pub a: DVec3,
+    pub b: DVec3,
     pub radius: f64,
 }
 
 impl Capsule {
-    pub fn placed(&self, pose: &Pose) -> Self {
+    pub fn placed(&self, pose: &DAffine3) -> Self {
         Self {
-            a: pose.apply(self.a),
-            b: pose.apply(self.b),
+            a: pose.transform_point3(self.a),
+            b: pose.transform_point3(self.b),
             radius: self.radius,
         }
     }
 
     /// Signed distance between surfaces: negative when they overlap.
     pub fn distance(&self, other: &Self) -> f64 {
-        crate::geometry::segment_distance(self.a, self.b, other.a, other.b)
-            - self.radius
-            - other.radius
+        segment_distance(self.a, self.b, other.a, other.b) - self.radius - other.radius
     }
 
     /// Signed distance to the horizontal plane z = `height` (the lowest point is at a core end).
     pub fn height_above(&self, height: f64) -> f64 {
-        self.a[2].min(self.b[2]) - self.radius - height
+        self.a.z.min(self.b.z) - self.radius - height
     }
 }
 
 #[derive(Debug, Clone, Copy)]
 enum Motion {
     Fixed,
-    Revolute { joint: usize, axis: Vec3 },
-    Prismatic { joint: usize, axis: Vec3 },
+    Revolute { joint: usize, axis: DVec3 },
+    Prismatic { joint: usize, axis: DVec3 },
 }
 
 #[derive(Debug, Clone)]
@@ -50,7 +50,7 @@ struct Link {
     /// Index into `Model::links`; parents come before their children.
     parent: Option<usize>,
     /// The joint's origin in the parent's frame.
-    origin: Pose,
+    origin: DAffine3,
     motion: Motion,
 }
 
@@ -89,15 +89,15 @@ struct ShapesEntry {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CapsuleEntry {
-    a: Vec3,
-    b: Vec3,
+    a: [f64; 3],
+    b: [f64; 3],
     radius: f64,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SphereEntry {
-    center: Vec3,
+    center: [f64; 3],
     radius: f64,
 }
 
@@ -141,22 +141,23 @@ impl Model {
         let mut links = vec![Link {
             name: root.to_string(),
             parent: None,
-            origin: Pose::IDENTITY,
+            origin: DAffine3::IDENTITY,
             motion: Motion::Fixed,
         }];
         let mut next = 0;
         while next < links.len() {
             let parent_name = links[next].name.clone();
             for joint in robot.joints.iter().filter(|j| j.parent.link == parent_name) {
-                let origin = Pose::from_xyz_rpy(*joint.origin.xyz, *joint.origin.rpy);
-                let axis = *joint.axis.xyz;
+                let [roll, pitch, yaw] = *joint.origin.rpy;
+                // URDF: rotation Rz(yaw) Ry(pitch) Rx(roll), then the translation.
+                let origin = DAffine3::from_mat3_translation(
+                    DMat3::from_euler(EulerRot::ZYX, yaw, pitch, roll),
+                    DVec3::from_array(*joint.origin.xyz),
+                );
+                let axis = DVec3::from_array(*joint.axis.xyz);
                 let unit = || {
-                    let length = norm(axis);
-                    if length > 0.0 {
-                        Ok(scale(axis, 1.0 / length))
-                    } else {
-                        Err(format!("joint {:?} has no axis", joint.name))
-                    }
+                    axis.try_normalize()
+                        .ok_or(format!("joint {:?} has no axis", joint.name))
                 };
                 let index = || {
                     joints.iter().position(|j| *j == joint.name).ok_or(format!(
@@ -206,15 +207,15 @@ impl Model {
             let start = shapes.len();
             for c in &entry.capsules {
                 shapes.push(Capsule {
-                    a: c.a,
-                    b: c.b,
+                    a: DVec3::from_array(c.a),
+                    b: DVec3::from_array(c.b),
                     radius: c.radius,
                 });
             }
             for s in &entry.spheres {
                 shapes.push(Capsule {
-                    a: s.center,
-                    b: s.center,
+                    a: DVec3::from_array(s.center),
+                    b: DVec3::from_array(s.center),
                     radius: s.radius,
                 });
             }
@@ -284,21 +285,21 @@ impl Model {
 
     /// Each link's pose in the root's frame for joint positions `q` (the robot's joint order).
     /// Writes `poses`, one per link (resized only if it is the wrong length).
-    pub fn link_poses(&self, q: &[f32], poses: &mut Vec<Pose>) {
-        poses.resize(self.links.len(), Pose::IDENTITY);
+    pub fn link_poses(&self, q: &[f32], poses: &mut Vec<DAffine3>) {
+        poses.resize(self.links.len(), DAffine3::IDENTITY);
         for (index, link) in self.links.iter().enumerate() {
-            let parent = link.parent.map_or(Pose::IDENTITY, |p| poses[p]);
-            let joint = match link.motion {
-                Motion::Fixed => Pose::IDENTITY,
+            let parent = link.parent.map_or(DAffine3::IDENTITY, |p| poses[p]);
+            let position = |joint: usize| f64::from(q.get(joint).copied().unwrap_or(0.0));
+            let motion = match link.motion {
+                Motion::Fixed => DAffine3::IDENTITY,
                 Motion::Revolute { joint, axis } => {
-                    Pose::rotation_about(axis, f64::from(q.get(joint).copied().unwrap_or(0.0)))
+                    DAffine3::from_axis_angle(axis, position(joint))
                 }
-                Motion::Prismatic { joint, axis } => Pose::translation_by(scale(
-                    axis,
-                    f64::from(q.get(joint).copied().unwrap_or(0.0)),
-                )),
+                Motion::Prismatic { joint, axis } => {
+                    DAffine3::from_translation(axis * position(joint))
+                }
             };
-            poses[index] = parent.then(&link.origin).then(&joint);
+            poses[index] = parent * link.origin * motion;
         }
     }
 }
@@ -308,40 +309,27 @@ impl Model {
 /// to a segment is convex along another, so reaching each shape's ends (plus its radius) encloses
 /// the whole shape.
 pub fn bounding_capsule(shapes: &[Capsule]) -> Capsule {
-    let ends: Vec<(Vec3, f64)> = shapes
+    let ends: Vec<(DVec3, f64)> = shapes
         .iter()
         .flat_map(|c| [(c.a, c.radius), (c.b, c.radius)])
         .collect();
-    let count = ends.len() as f64;
-    let mean = scale(
-        ends.iter().fold([0.0; 3], |sum, (p, _)| add(sum, *p)),
-        1.0 / count,
-    );
-    let mut covariance = [[0.0; 3]; 3];
-    for (p, _) in &ends {
-        let d = sub(*p, mean);
-        for i in 0..3 {
-            for j in 0..3 {
-                covariance[i][j] += d[i] * d[j];
+    let mean = ends.iter().map(|(p, _)| *p).sum::<DVec3>() / ends.len() as f64;
+    let covariance = ends.iter().fold(DMat3::ZERO, |sum, (p, _)| {
+        let d = *p - mean;
+        sum + DMat3::from_cols(d * d.x, d * d.y, d * d.z)
+    });
+    // Principal axis by power iteration (a 3x3 symmetric matrix: converges quickly).
+    let mut axis = DVec3::ONE.normalize();
+    for _ in 0..100 {
+        match (covariance * axis).try_normalize() {
+            Some(next) => axis = next,
+            None => {
+                axis = DVec3::X; // all ends at one point: any axis
+                break;
             }
         }
     }
-    // Principal axis by power iteration (a 3x3 symmetric matrix: converges quickly).
-    let mut axis = [0.577, 0.577, 0.577];
-    for _ in 0..100 {
-        let next = [
-            dot(covariance[0], axis),
-            dot(covariance[1], axis),
-            dot(covariance[2], axis),
-        ];
-        let length = norm(next);
-        if length < 1e-15 {
-            axis = [1.0, 0.0, 0.0]; // all ends at one point: any axis
-            break;
-        }
-        axis = scale(next, 1.0 / length);
-    }
-    let along: Vec<f64> = ends.iter().map(|(p, _)| dot(sub(*p, mean), axis)).collect();
+    let along: Vec<f64> = ends.iter().map(|(p, _)| (*p - mean).dot(axis)).collect();
     let low = along.iter().copied().fold(f64::INFINITY, f64::min);
     let high = along.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     const STEPS: usize = 24;
@@ -353,14 +341,14 @@ pub fn bounding_capsule(shapes: &[Capsule]) -> Capsule {
             let radius = ends
                 .iter()
                 .zip(&along)
-                .map(|((p, r), t)| norm(sub(*p, add(mean, scale(axis, t.clamp(start, end))))) + r)
+                .map(|((p, r), t)| p.distance(mean + axis * t.clamp(start, end)) + r)
                 .fold(0.0, f64::max);
             let volume = std::f64::consts::PI * radius * radius * (end - start)
                 + 4.0 / 3.0 * std::f64::consts::PI * radius.powi(3);
             if best.is_none_or(|(v, _)| volume < v) {
                 let capsule = Capsule {
-                    a: add(mean, scale(axis, start)),
-                    b: add(mean, scale(axis, end)),
+                    a: mean + axis * start,
+                    b: mean + axis * end,
                     radius,
                 };
                 best = Some((volume, capsule));
@@ -379,7 +367,7 @@ pub fn bounding_capsule(shapes: &[Capsule]) -> Capsule {
 #[derive(Debug, Clone)]
 pub struct Checker {
     model: Model,
-    poses: Vec<Pose>,
+    poses: Vec<DAffine3>,
     /// Shapes and bounds placed in the root's frame.
     pub(crate) shapes: Vec<Capsule>,
     pub(crate) bounds: Vec<Capsule>,
