@@ -4,6 +4,16 @@ The goal is a policy that makes progress on a task while retaining control over 
 
 Object stabilization is the first skill to study on the SO-101. Can a lightweight policy learn it at 30 Hz and acquire other skills with additional training data? [Adaptive control](system-1-adaptive-control.md) explores learning from contact during a maneuver. [Earlier research](reactive-control.md) covers prior work, prototypes and rig timing.
 
+## Nick’s hypotheses
+
+Five capabilities will matter most for making robots useful:
+
+1. **Better simulation and sim-to-real transfer.** Skills learned in simulation should carry over to physical robots.
+2. **Reinforcement learning in better simulators.** Robots can try different actions, learn from the outcomes and discover better strategies.
+3. **Learning from direct human demonstrations.** Robots can learn by watching people perform tasks with their own hands, without requiring robot teleoperation.
+4. **Few-shot task learning.** A robot should be able to learn a new task from a handful of examples.
+5. **Reactive System 1 models.** A robot should be able to steady a falling object as it pursues its original goal.
+
 ## Research directions under consideration
 
 | Direction | Question |
