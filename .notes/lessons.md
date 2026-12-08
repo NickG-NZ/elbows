@@ -300,3 +300,9 @@ unchanged. A hardware-free two-chunk test checks post-settle observation stamps.
 ## 2026-12-07: sanitize credentials before an HTTP access check
 
 A trailing newline in a Doppler credential caused the HTTP library's invalid-header exception to include the raw authorization value. Strip the credential before constructing the header and report only the response status or exception type. A readable SO-101 FLUX policy does not establish access to its separately gated base encoders. Check the two pinned weight files independently.
+
+## 2026-12-08: check release binaries when launching from a checkout
+
+A prebuilt release robotd rejected the SO-101 setup's `[robotd.collision]` after the schema changed.
+The launch recipe now lets Cargo check all three binaries on startup. The device-free example alone
+cannot catch this mismatch because it omits the collision section.

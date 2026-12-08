@@ -15,8 +15,8 @@ uv run robot-launch --setup hardware/setups/so101
 
 The launcher waits for robotd to start disabled, then starts robotlog and robotview. Ctrl-C
 stops all three and lets robotlog finish the MCAP file. If a process exits, the launcher stops
-the others. It uses binaries from `elbows_rt/target/release` or the shell's PATH. Build them with
-`cargo build --release --manifest-path elbows_rt/Cargo.toml` and install the viewer with
+the others. In a checkout, the launcher builds the three release binaries before startup. Cargo
+reuses up-to-date builds. Outside a checkout it uses the shell's PATH. Install the viewer with
 `uv tool install rerun-sdk==0.43.2`. The viewer uses the setup's collision URDF by default.
 Pass `--urdf PATH` to select a model explicitly.
 

@@ -1,6 +1,7 @@
 """Start robotd, robotlog and robotview for one local setup."""
 
 import argparse
+import json
 import shutil
 import signal
 import subprocess
@@ -10,16 +11,40 @@ import time
 import tomllib
 from pathlib import Path
 
-RELEASE = Path(__file__).resolve().parents[3] / "elbows_rt/target/release"
+RUNTIME = Path(__file__).resolve().parents[3] / "elbows_rt"
 
 
-def executable(name: str) -> str:
-    local = RELEASE / name
-    if local.is_file():
-        return str(local)
-    if path := shutil.which(name):
-        return path
-    raise ValueError(f"Missing {name}. Run cargo build --release --manifest-path elbows_rt/Cargo.toml")
+def runtime_binaries() -> dict[str, str]:
+    names = ("robotd", "robotlog", "robotview")
+    if (RUNTIME / "Cargo.toml").is_file():
+        # Cargo reports the actual paths, including for artifacts already up to date.
+        build = subprocess.run(
+            [
+                "cargo",
+                "build",
+                "--release",
+                "--locked",
+                "--message-format=json-render-diagnostics",
+                *(arg for name in names for arg in ("-p", name)),
+            ],
+            cwd=RUNTIME,
+            stdout=subprocess.PIPE,
+            text=True,
+            check=True,
+        )
+        artifacts = (json.loads(line) for line in build.stdout.splitlines())
+        return {
+            artifact["target"]["name"]: artifact["executable"]
+            for artifact in artifacts
+            if artifact.get("executable") and artifact["target"]["name"] in names
+        }
+
+    binaries = {}
+    for name in names:
+        if not (path := shutil.which(name)):
+            raise ValueError(f"Missing runtime binary on PATH: {name}")
+        binaries[name] = path
+    return binaries
 
 
 def main() -> int:
@@ -39,7 +64,10 @@ def main() -> int:
             model = setup.parent / urdf
         if not model.is_file():
             parser.error(f"viewer model does not exist: {model}")
-        robotd, robotlog, robotview = map(executable, ("robotd", "robotlog", "robotview"))
+        binaries = runtime_binaries()
+        robotd, robotlog, robotview = (binaries[name] for name in ("robotd", "robotlog", "robotview"))
+    except subprocess.CalledProcessError as error:
+        return error.returncode
     except (OSError, KeyError, ValueError) as error:
         parser.error(str(error))
 
