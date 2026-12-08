@@ -19,7 +19,7 @@ from elbows_rt import MAX_WAYPOINTS, JointState, Node, Plan, StateSubscriber
 @contextmanager
 def record_move(setup: Path):
     """Wait for robotlog's subscriptions and MCAP writer before publishing a plan."""
-    binary = Path(__file__).resolve().parents[2] / "elbows_rt/target/release/robotlog"
+    binary = Path(__file__).resolve().parents[4] / "elbows_rt/target/release/robotlog"
     executable = binary if binary.is_file() else shutil.which("robotlog")
     if not executable:
         raise SystemExit("Build robotlog with cargo build --release --manifest-path elbows_rt/Cargo.toml -p robotlog")
@@ -109,7 +109,7 @@ def minimum_jerk_waypoints(
     fit_duration: bool,
 ) -> tuple[np.ndarray, np.ndarray, int]:
     """For fitted moves, add 15% to the feasible duration and recompute the servo inverse."""
-    from plan_minimum_jerk import so101_feedforward
+    from .plan_minimum_jerk import so101_feedforward
 
     intervals = MAX_WAYPOINTS - 1
     max_dt = 2**32 - 1
@@ -247,7 +247,12 @@ def main() -> None:
         action="store_true",
         help="fit the move to speed and position limits, then add a 15%% time buffer",
     )
-    parser.add_argument("--setup", type=Path, default=Path("hardware/setups/so101"))
+    parser.add_argument(
+        "--setup",
+        type=Path,
+        default=Path("hardware/setups/so101"),
+        help="SO-101 setup directory (default: %(default)s)",
+    )
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--sim", action="store_true", help="run the move in tabletop physics and save a video")
     parser.add_argument("--video", type=Path, default=Path("hardware/outputs/joint_speed_sim.mp4"))
