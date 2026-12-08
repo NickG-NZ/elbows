@@ -44,6 +44,51 @@ def capture_target(states: StateSubscriber, rig: dict, execute: bool) -> np.ndar
     return target
 
 
+def simulate(joints: list[str], start: np.ndarray, end: np.ndarray, duration: float, video: Path) -> None:
+    """Replay the linear joint plan, then hold the target for 0.5 s."""
+    import imageio.v2 as imageio
+    import torch
+    from elbows_sim.backends.mujoco_cpu import MujocoSim
+    from elbows_sim.core.spec import SceneSpec
+    from elbows_sim.robots import so101_robot
+    from elbows_sim.scenes import ARM_TABLETOP
+
+    scene = SceneSpec(
+        "speed_test",
+        {"mjcf": ARM_TABLETOP},
+        tuple(joints),
+        cameras=("front",),
+        robot=so101_robot(actuators="actuators_robotd.toml"),
+        decimation=1,
+    )
+    sim = MujocoSim(scene, num_envs=1)
+    env = torch.tensor([0])
+    q0 = torch.tensor(start, dtype=torch.float32)[None]
+    delta = torch.tensor(end - start, dtype=torch.float32)[None]
+    try:
+        sim.set_joint_state(env, q0, torch.zeros_like(q0))
+        contacts = (sim.robot_contacts()[0] > 0).int()
+        worst = torch.zeros_like(q0)
+        video.parent.mkdir(parents=True, exist_ok=True)
+        with imageio.get_writer(video, fps=25) as writer:
+            for step in range(math.ceil((duration + 0.5) / sim.control_dt)):
+                if step % round(1 / (25 * sim.control_dt)) == 0:
+                    writer.append_data(sim.render("front", env, width=640, height=480)[0].numpy())
+                target = q0 + delta * min(step * sim.control_dt / duration, 1)
+                sim.set_action(sim.action_of(target))
+                sim.step()
+                worst = torch.maximum(worst, (sim.joint_pos() - target).abs())
+                contacts += (sim.robot_contacts()[0] > 0).int()
+        print(f"Simulated contact samples: self {contacts[0]}, table {contacts[1]}.")
+        print(
+            "Peak simulated tracking error (deg): "
+            + ", ".join(f"{j} {v:.1f}" for j, v in zip(joints, worst[0].rad2deg(), strict=True))
+        )
+        print(f"Simulation video: {video}")
+    finally:
+        sim.close()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -52,7 +97,10 @@ def main() -> None:
     parser.add_argument("--delta-deg", type=float, help="signed displacement in degrees")
     parser.add_argument("--speed-deg-s", type=float, help="commanded speed (default: setup speed limit)")
     parser.add_argument("--setup", type=Path, default=Path("hardware/setups/so101"))
-    parser.add_argument("--execute", action="store_true", help="send the move to an enabled robot in Hold")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--sim", action="store_true", help="run the move in tabletop physics and save a video")
+    parser.add_argument("--video", type=Path, default=Path("hardware/outputs/joint_speed_sim.mp4"))
+    action.add_argument("--execute", action="store_true", help="send the move to an enabled robot in Hold")
     args = parser.parse_args()
     with (args.setup / "setup.toml").open("rb") as config:
         rig = tomllib.load(config)["robotd"]
@@ -90,6 +138,8 @@ def main() -> None:
     report_indices = range(len(joints)) if args.teach else [joints.index(args.joint)]
     for i in report_indices:
         print(f"  {joints[i]}: {math.degrees(start[i]):.1f} to {math.degrees(end[i]):.1f} deg")
+    if args.sim:
+        simulate(joints, start, end, duration, args.video)
     if publisher is None:
         return
 
