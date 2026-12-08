@@ -5,6 +5,7 @@ import csv
 import math
 import time
 import tomllib
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -44,8 +45,34 @@ def capture_target(states: StateSubscriber, rig: dict, execute: bool) -> np.ndar
     return target
 
 
-def simulate(joints: list[str], start: np.ndarray, end: np.ndarray, duration: float, video: Path) -> None:
-    """Replay the linear joint plan, then hold the target for 0.5 s."""
+def ramped_waypoints(start: np.ndarray, end: np.ndarray, speed: float, ramp_seconds: float) -> tuple[np.ndarray, int]:
+    """Sample a shared trapezoidal velocity profile. Angles are radians, speed is rad/s."""
+    travel = float(np.max(np.abs(end.astype(float) - start)))
+    cruise_time = travel / speed  # time the move would take at constant full speed
+    if not 0 < cruise_time <= 4 * (MAX_WAYPOINTS - 1):
+        raise ValueError("move has zero displacement or exceeds the duration of one robotd plan")
+    # Even on long moves, reserve at least four waypoint intervals for each ramp.
+    intervals = MAX_WAYPOINTS - 1
+    full_speed_ramp = max(ramp_seconds, 4 * cruise_time / (intervals - 4))
+    rise = min(full_speed_ramp, math.sqrt(cruise_time * full_speed_ramp))
+    flat = max(0.0, cruise_time - full_speed_ramp)
+    duration = 2 * rise + flat
+    if not duration <= np.iinfo(np.uint32).max * 1e-9 * intervals:
+        raise ValueError("ramped move exceeds the duration of one robotd plan")
+    dt_ns = max(1, math.ceil(duration * 1e9 / intervals))
+
+    # Integrate the first half of the velocity profile, then mirror it to brake.
+    t = np.linspace(0, duration, intervals + 1)
+    half = np.minimum(t, duration - t)
+    area = np.minimum(half, rise) ** 2 / (2 * rise) + np.maximum(half - rise, 0)
+    progress = area / (rise + flat)
+    progress = np.where(t <= duration / 2, progress, 1 - progress)
+    waypoints = start + progress[:, None] * (end.astype(float) - start)
+    return waypoints.astype(np.float32), dt_ns
+
+
+def simulate(joints: list[str], waypoints: np.ndarray, dt_ns: int, safety: dict, video: Path) -> None:
+    """Replay robotd's piecewise-linear interpolation, then hold the target for 0.5 s."""
     import imageio.v2 as imageio
     import torch
     from elbows_sim.backends.mujoco_cpu import MujocoSim
@@ -53,18 +80,25 @@ def simulate(joints: list[str], start: np.ndarray, end: np.ndarray, duration: fl
     from elbows_sim.robots import so101_robot
     from elbows_sim.scenes import ARM_TABLETOP
 
+    robot = so101_robot(actuators="actuators_robotd.toml")
+    robot = replace(
+        robot, actuators={j: replace(a, max_speed=safety["max_speed_rad_s"]) for j, a in robot.actuators.items()}
+    )
     scene = SceneSpec(
         "speed_test",
         {"mjcf": ARM_TABLETOP},
         tuple(joints),
         cameras=("front",),
-        robot=so101_robot(actuators="actuators_robotd.toml"),
+        robot=robot,
         decimation=1,
     )
     sim = MujocoSim(scene, num_envs=1)
     env = torch.tensor([0])
-    q0 = torch.tensor(start, dtype=torch.float32)[None]
-    delta = torch.tensor(end - start, dtype=torch.float32)[None]
+    samples = torch.from_numpy(waypoints)
+    q0 = samples[:1]
+    dt = dt_ns * 1e-9
+    duration = (len(samples) - 1) * dt
+    longest_lag = lag = 0.0
     try:
         sim.set_joint_state(env, q0, torch.zeros_like(q0))
         contacts = (sim.robot_contacts()[0] > 0).int()
@@ -74,15 +108,24 @@ def simulate(joints: list[str], start: np.ndarray, end: np.ndarray, duration: fl
             for step in range(math.ceil((duration + 0.5) / sim.control_dt)):
                 if step % round(1 / (25 * sim.control_dt)) == 0:
                     writer.append_data(sim.render("front", env, width=640, height=480)[0].numpy())
-                target = q0 + delta * min(step * sim.control_dt / duration, 1)
+                pos = min(step * sim.control_dt / dt, len(samples) - 1)
+                left = min(int(pos), len(samples) - 2)
+                target = torch.lerp(samples[left], samples[left + 1], pos - left)[None]
                 sim.set_action(sim.action_of(target))
                 sim.step()
-                worst = torch.maximum(worst, (sim.joint_pos() - target).abs())
+                error = (sim.joint_pos() - target).abs()
+                worst = torch.maximum(worst, error)
+                lag = lag + sim.control_dt if error.max().rad2deg() > safety["max_tracking_error_deg"] else 0.0
+                longest_lag = max(longest_lag, lag)
                 contacts += (sim.robot_contacts()[0] > 0).int()
         print(f"Simulated contact samples: self {contacts[0]}, table {contacts[1]}.")
         print(
             "Peak simulated tracking error (deg): "
             + ", ".join(f"{j} {v:.1f}" for j, v in zip(joints, worst[0].rad2deg(), strict=True))
+        )
+        print(
+            f"Longest continuous tracking error above {safety['max_tracking_error_deg']:g} deg: "
+            f"{longest_lag:.3f} s (fault threshold {safety['tracking_error_s']:g} s)."
         )
         print(f"Simulation video: {video}")
     finally:
@@ -96,6 +139,12 @@ def main() -> None:
     mode.add_argument("--joint", help="joint name in setup.toml")
     parser.add_argument("--delta-deg", type=float, help="signed displacement in degrees")
     parser.add_argument("--speed-deg-s", type=float, help="commanded speed (default: setup speed limit)")
+    parser.add_argument(
+        "--ramp-seconds",
+        type=float,
+        default=0.5,
+        help="time to accelerate from rest to the requested speed (default: 0.5 s)",
+    )
     parser.add_argument("--setup", type=Path, default=Path("hardware/setups/so101"))
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--sim", action="store_true", help="run the move in tabletop physics and save a video")
@@ -115,6 +164,8 @@ def main() -> None:
     speed = limit if args.speed_deg_s is None else args.speed_deg_s
     if not 0 < speed <= limit:
         parser.error(f"provide a speed in (0, {limit:.4f}] deg/s")
+    if not math.isfinite(args.ramp_seconds) or args.ramp_seconds <= 0:
+        parser.error("--ramp-seconds must be finite and positive")
     node = Node(rig["name"], "joint_speed")
     states = node.subscriber("state")
     publisher = node.publisher("plan") if args.execute else None
@@ -131,27 +182,28 @@ def main() -> None:
             parser.error("endpoint exceeds the configured joint range")
     else:
         end = target
-    duration = float(np.max(np.abs(np.degrees(end - start)))) / speed
-    if not 0 < duration <= 4 * (MAX_WAYPOINTS - 1):
-        parser.error("move has zero displacement or exceeds the duration of one robotd plan")
-    print(f"Move over {duration:.3f} s at up to {speed:.1f} deg/s:")
+    try:
+        waypoints, dt_ns = ramped_waypoints(start, end, math.radians(speed), args.ramp_seconds)
+    except ValueError as error:
+        parser.error(str(error))
+    duration = (len(waypoints) - 1) * dt_ns * 1e-9
+    peak_speed = np.max(np.abs(np.diff(waypoints, axis=0))) / (dt_ns * 1e-9)
+    print(f"Ramped move over {duration:.3f} s, peak command {math.degrees(peak_speed):.1f} deg/s:")
     report_indices = range(len(joints)) if args.teach else [joints.index(args.joint)]
     for i in report_indices:
         print(f"  {joints[i]}: {math.degrees(start[i]):.1f} to {math.degrees(end[i]):.1f} deg")
     if args.sim:
-        simulate(joints, start, end, duration, args.video)
+        simulate(joints, waypoints, dt_ns, rig["safety"], args.video)
     if publisher is None:
         return
 
-    steps = max(1, math.ceil(duration / 4))
-    dt_ns = max(1, round(duration * 1e9 / steps))
     seq = state.plan_seq + 1
-    plan = Plan(seq, state.stamp_ns, state.stamp_ns, dt_ns, np.linspace(start, end, steps + 1))
+    plan = Plan(seq, state.stamp_ns, state.stamp_ns, dt_ns, waypoints)
     log = args.setup / "recordings" / f"joint_speed_{datetime.now():%Y%m%d_%H%M%S_%f}.csv"
     log.parent.mkdir(parents=True, exist_ok=True)
     peak = np.zeros(len(joints))
     seen = False
-    finish_ns = state.stamp_ns + steps * dt_ns + 500_000_000
+    finish_ns = state.stamp_ns + (len(waypoints) - 1) * dt_ns + 500_000_000
     rejected = state.plans_rejected
     with log.open("x", newline="") as stream:
         writer = csv.writer(stream)
