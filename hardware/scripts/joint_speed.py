@@ -71,6 +71,57 @@ def ramped_waypoints(start: np.ndarray, end: np.ndarray, speed: float, ramp_seco
     return waypoints.astype(np.float32), dt_ns
 
 
+def minimum_jerk_waypoints(
+    joints: list[str],
+    start: np.ndarray,
+    end: np.ndarray,
+    seconds: float,
+    speed: float,
+    plan_limits: dict,
+    fit_duration: bool,
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """Find a feasible plan within 1 ms of the first bracketed duration boundary."""
+    from plan_minimum_jerk import so101_feedforward
+
+    intervals = MAX_WAYPOINTS - 1
+    max_dt = 2**32 - 1
+    lower = np.minimum(start, plan_limits["q_min"])
+    upper = np.maximum(start, plan_limits["q_max"])
+
+    def candidate(dt_ns: int):
+        path = so101_feedforward(joints, start, end, intervals * dt_ns * 1e-9, MAX_WAYPOINTS)
+        commands = path.command.astype(np.float32)
+        peak = np.max(np.abs(np.diff(commands.astype(float), axis=0))) / (dt_ns * 1e-9)
+        issue = ""
+        if not np.all((commands >= lower) & (commands <= upper)):
+            issue = "feedforward command exceeds joint position limits"
+        elif peak > speed:
+            issue = f"feedforward requires {math.degrees(peak):.1f} deg/s"
+        return (commands, path.position.astype(np.float32), dt_ns), issue
+
+    high = max(1, math.ceil(seconds * 1e9 / intervals))
+    result, issue = candidate(high)
+    if not issue:
+        return result
+    if not fit_duration:
+        raise ValueError(f"{issue}; increase the move duration or use --fit-duration")
+
+    while issue:
+        low = high
+        if high == max_dt:
+            raise ValueError(f"no feasible move found within one robotd plan: {issue}")
+        high = min(2 * high, max_dt)
+        result, issue = candidate(high)
+    while (high - low) * intervals > 1_000_000:
+        mid = (high + low) // 2
+        trial, issue = candidate(mid)
+        if issue:
+            low = mid
+        else:
+            high, result = mid, trial
+    return result
+
+
 def simulate(
     joints: list[str],
     waypoints: np.ndarray,
@@ -156,6 +207,9 @@ def main() -> None:
         default=0.5,
         help="time to accelerate from rest to the requested speed (default: 0.5 s)",
     )
+    parser.add_argument(
+        "--fit-duration", action="store_true", help="lengthen a minimum-jerk move to fit its speed and position limits"
+    )
     parser.add_argument("--setup", type=Path, default=Path("hardware/setups/so101"))
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--sim", action="store_true", help="run the move in tabletop physics and save a video")
@@ -177,11 +231,13 @@ def main() -> None:
         parser.error(f"provide a speed in (0, {limit:.4f}] deg/s")
     if not math.isfinite(args.ramp_seconds) or args.ramp_seconds <= 0:
         parser.error("--ramp-seconds must be finite and positive")
-    if args.minimum_jerk_seconds is not None:
-        from plan_minimum_jerk import so101_feedforward
-
-        if not 0 < args.minimum_jerk_seconds <= (MAX_WAYPOINTS - 1) * (2**32 - 1) * 1e-9:
-            parser.error("minimum-jerk duration must be positive and fit one plan")
+    if args.fit_duration and args.minimum_jerk_seconds is None:
+        parser.error("--fit-duration requires --minimum-jerk-seconds")
+    if (
+        args.minimum_jerk_seconds is not None
+        and not 0 < args.minimum_jerk_seconds <= (MAX_WAYPOINTS - 1) * (2**32 - 1) * 1e-9
+    ):
+        parser.error("minimum-jerk duration must be positive and fit one plan")
     node = Node(rig["name"], "joint_speed")
     states = node.subscriber("state")
     publisher = node.publisher("plan") if args.execute else None
@@ -203,21 +259,19 @@ def main() -> None:
         if args.minimum_jerk_seconds is None:
             waypoints, dt_ns = ramped_waypoints(start, end, math.radians(speed), args.ramp_seconds)
         else:
-            path = so101_feedforward(joints, start, end, args.minimum_jerk_seconds, MAX_WAYPOINTS)
-            waypoints = path.command.astype(np.float32)
-            state_targets = path.position.astype(np.float32)
-            dt_ns = max(1, math.ceil(args.minimum_jerk_seconds * 1e9 / (MAX_WAYPOINTS - 1)))
-            if np.any(waypoints < np.minimum(start, rig["plan"]["q_min"])) or np.any(
-                waypoints > np.maximum(start, rig["plan"]["q_max"])
-            ):
-                parser.error("feedforward command exceeds joint position limits")
-
+            waypoints, state_targets, dt_ns = minimum_jerk_waypoints(
+                joints,
+                start,
+                end,
+                args.minimum_jerk_seconds,
+                math.radians(speed),
+                rig["plan"],
+                args.fit_duration,
+            )
     except ValueError as error:
         parser.error(str(error))
     duration = (len(waypoints) - 1) * dt_ns * 1e-9
     peak_speed = np.max(np.abs(np.diff(waypoints, axis=0))) / (dt_ns * 1e-9)
-    if state_targets is not None and peak_speed > math.radians(speed) + 1e-6:
-        parser.error(f"feedforward requires {math.degrees(peak_speed):.1f} deg/s; increase the move duration")
     print(f"Move over {duration:.3f} s, peak command {math.degrees(peak_speed):.1f} deg/s:")
     report_indices = range(len(joints)) if args.teach else [joints.index(args.joint)]
     for i in report_indices:
@@ -228,6 +282,13 @@ def main() -> None:
         return
 
     seq = state.plan_seq + 1
+    if state_targets is not None:
+        # Planning may take time. Reconfirm the held command from a fresh measurement
+        # before anchoring the first waypoint to the robot clock.
+        latest = fresh_state(states, len(joints))
+        if latest.mode != "hold" or latest.plan_seq != state.plan_seq or not np.array_equal(latest.q_cmd, start):
+            raise SystemExit("Starting hold changed during planning. Capture the move again.")
+        state = latest
     plan = Plan(seq, state.stamp_ns, state.stamp_ns, dt_ns, waypoints, state_targets=state_targets)
     log = args.setup / "recordings" / f"joint_speed_{datetime.now():%Y%m%d_%H%M%S_%f}.csv"
     log.parent.mkdir(parents=True, exist_ok=True)
