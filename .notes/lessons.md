@@ -314,3 +314,15 @@ arm-motion threshold fitted on the training data. Check motion coverage when int
 uniformly spaced samples, and report a separately labeled motion-stratified diagnostic.
 For Modal GPU runs, leave the `nonpreemptible` option unset. The service rejected it before
 the first H100 pilot could start.
+
+## 2026-12-09: shoulder-lift backlash affects SO-101 fingertip height
+
+During a FLUX run, the operator observed the gripper touching the table at a pose where rigid
+forward kinematics from the measured joint angles predicted about 13 mm of clearance. Lifting
+the arm by hand produced noticeable movement at shoulder lift before the operator could feel the
+servo turn. The operator attributed most of the play to servo backlash, with a smaller contribution
+from link flex. The later camera and encoder sample was taken after the arm had moved.
+
+At long reach, a small amount of shoulder play can produce a large vertical error at the fingertips.
+When comparing a rollout with hardware, capture the image and encoder pose together under the same
+load. Treat the 13 mm as an observation at that pose. Backlash angle and contact force were not measured.
