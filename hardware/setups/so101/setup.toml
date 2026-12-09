@@ -120,7 +120,7 @@ offset = [3.96, 88.285714286, 97.076923077, -0.175824176, -3.516483516, 9.665955
 [policies.flux]
 frequency = 30
 execution_mode = "stop_start"
-actions_per_chunk = 32
+actions_per_chunk = 6
 settle_seconds = 0.5
 
 [policies.flux.cameras]
