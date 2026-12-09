@@ -306,3 +306,11 @@ A trailing newline in a Doppler credential caused the HTTP library's invalid-hea
 A prebuilt release robotd rejected the SO-101 setup's `[robotd.collision]` after the schema changed.
 The launch recipe now lets Cargo check all three binaries on startup. The device-free example alone
 cannot catch this mismatch because it omits the collision section.
+
+## 2026-12-09: sample movement explicitly when evaluating a short forecast
+
+Four equally spaced forecast checks per held-out LEGO episode gave 16 samples, all below the
+arm-motion threshold fitted on the training data. Check motion coverage when interpreting
+uniformly spaced samples, and report a separately labeled motion-stratified diagnostic.
+For Modal GPU runs, leave the `nonpreemptible` option unset. The service rejected it before
+the first H100 pilot could start.

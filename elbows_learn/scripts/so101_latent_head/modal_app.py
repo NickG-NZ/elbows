@@ -51,7 +51,6 @@ def prepare():
     cpu=4,
     timeout=26 * 60,
     startup_timeout=120,
-    nonpreemptible=True,
     retries=0,
     max_containers=1,
     scaledown_window=2,

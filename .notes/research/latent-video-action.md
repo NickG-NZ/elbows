@@ -94,4 +94,21 @@ At the last completed tick, each head sees the FLUX video VAE’s spatial maps f
 
 Compare the two heads with holding the last command and continuing its recent velocity. Report per-joint error in the dataset’s native units, arm and gripper separately, and the same metrics for the moving subset. The movement threshold is set from training episodes. On 16 prespecified held-out windows, also compare the future-conditioned head with an actual FLUX forecast and FLUX’s native action prediction. The pretrained FLUX corpus includes this dataset, so these episodes test generalization of the new heads within a familiar setup. Closed-loop success, perturbation recovery and transfer to our hardware require separate evaluations.
 
-Once training is authorized, run `uv run modal run elbows_learn/scripts/so101_latent_head/modal_app.py --output runs/so101-lego-head`. The recipe stages the public data on CPU, then runs one H100 worker with a 26-minute execution timeout. The output contains both head checkpoints and the evaluation metrics.
+The implemented [action head](../../elbows_learn/src/elbows_learn/reactive/latent_head.py) applies a shared 1×1 convolution (96 to 16 channels), GELU and 3×3 spatial average pooling to each 8×8 latent map. Each of the five temporal slots occupies a fixed position in the input vector. Three zero slots represent an absent future in the observation-only baseline. Concatenating the 720 visual features and 24 normalized robot values gives 744 inputs. A 128-unit hidden layer with LayerNorm and GELU feeds six linear outputs. Adding the predicted change to the last issued target gives the next full-arm and gripper target. The head learns the fixed LEGO task; the frozen FLUX planner receives its text instruction when generating a forecast.
+
+### Single-camera run, 2026-12-09
+
+Both heads trained for 35 epochs on the higher-angle external view. The table reports mean absolute command errors on the four held-out demonstrations in the dataset's native units. Each arm value averages the five arm joints. The moving subset contains the 59 windows above the training set's 75th-percentile normalized arm movement.
+
+| Input or baseline | Arm (300 windows) | Gripper (300 windows) | Arm while moving (59 windows) |
+| --- | ---: | ---: | ---: |
+| Repeat the last command | 0.563 | 0.490 | 1.466 |
+| Continue recent velocity | 0.316 | 0.557 | 0.657 |
+| Observation-only head | 0.415 | 0.612 | 0.640 |
+| Head with recorded future | 0.383 | 0.674 | 0.635 |
+
+The recorded future improved aggregate arm error and increased gripper error. Continuing recent velocity had the lowest overall arm error. The 16 equally spaced forecast checks included zero windows above the motion threshold. On those 16, supplying the FLUX forecast gave 0.402 arm error, compared with 0.371 for observations alone and 0.190 for recent velocity. These are offline next-command comparisons on ordinary pickups.
+
+For a post-hoc forecast check, keep the original weights and threshold. Within each held-out episode, select four evenly spaced indices among the windows above that threshold. Across these 16 distinct moving windows, arm/gripper errors were 0.607/0.550 for observations alone, 0.553/0.567 with a generated FLUX future and 0.522/0.705 with the recorded future. Continuing recent velocity scored 0.719/0.469. FLUX's native action head scored 0.230/0.460. The generated future helped the small head match arm motion on this subset, while the gripper metric favored the observation-only head. The selected episode and frame indices and per-joint errors are in `moving_forecasts.json` alongside the checkpoints.
+
+The [Modal recipe](../../elbows_learn/scripts/so101_latent_head/modal_app.py) stages the public data on CPU and trains on one H100. The completed run wrote `observed_only.pt`, `future_readout.pt`, and `metrics.json` under `runs/so101-lego-head/`.
