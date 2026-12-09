@@ -1,0 +1,103 @@
+"""so101_catch_roll and the free-body support it needs in the MuJoCo backend."""
+
+import math
+
+import torch
+from elbows_sim.tasks.so101_catch_roll import OBJECT, So101CatchRoll, body_z_axis, horizontal_axis_quaternion
+
+from elbows_sim import TaskEnv, make_sim
+
+N = 8
+
+
+def make_env(**task_kwargs) -> TaskEnv:
+    task = So101CatchRoll(**task_kwargs)
+    return TaskEnv(task, make_sim("mujoco", task.scene, num_envs=N), seed=0)
+
+
+def test_horizontal_axis_quaternion_turns_z_onto_the_axis():
+    heading = torch.linspace(-math.pi, math.pi, 9)
+    axis = torch.stack([heading.cos(), heading.sin(), torch.zeros(9)], dim=-1)
+    torch.testing.assert_close(body_z_axis(horizontal_axis_quaternion(axis)), axis, atol=1e-6, rtol=0)
+
+
+def test_body_state_roundtrip():
+    env = make_env()
+    env.reset(seed=0)
+    ids = torch.arange(N)
+    axis = torch.tensor([[0.0, 1.0, 0.0]]).repeat(N, 1)
+    state = torch.cat(
+        [
+            torch.tensor([0.2, 0.05, 0.03]).repeat(N, 1),
+            horizontal_axis_quaternion(axis),
+            torch.tensor([0.1, -0.2, 0.0]).repeat(N, 1),
+            torch.tensor([1.0, 2.0, -3.0]).repeat(N, 1),
+        ],
+        dim=-1,
+    )
+    env.sim.set_body_state(OBJECT, ids, state)
+    torch.testing.assert_close(env.sim.body_state(OBJECT), state, atol=1e-5, rtol=0)
+    env.close()
+
+
+def test_size_and_mass_differ_per_env_and_change_the_physics():
+    """Two envs with the same roll but different radii: the larger cylinder rests higher."""
+    env = make_env()
+    env.reset(seed=0)
+    ids = torch.tensor([0, 1])
+    size = torch.tensor([[0.02, 0.05, 0.0], [0.04, 0.05, 0.0]])
+    env.sim.set_body_size_and_mass(OBJECT, ids, size, torch.tensor([0.05, 0.3]))
+    axis = torch.tensor([[0.0, 1.0, 0.0]]).repeat(2, 1)
+    state = torch.cat([torch.tensor([[0.3, 0.2, 0.06]] * 2), horizontal_axis_quaternion(axis), torch.zeros(2, 6)], -1)
+    env.sim.set_body_state(OBJECT, ids, state)
+    for _ in range(50):
+        env.sim.step()
+    height = env.sim.body_state(OBJECT)[:2, 2]
+    torch.testing.assert_close(height, size[:, 0], atol=2e-3, rtol=0)
+    env.close()
+
+
+def test_resets_roll_the_object_towards_the_edge_and_untouched_rolls_can_fall():
+    env = make_env(start_noise=0.0)
+    obs = env.reset(seed=0)
+    assert obs["policy"].shape == (N, env.spec.observations["policy"].shape[0])
+    state = env.sim.body_state(OBJECT)
+    assert torch.all(state[:, 7:10].norm(dim=-1) > 0.02)
+    radius = env.task.object_shape[:, 0]
+    torch.testing.assert_close(state[:, 2], radius, atol=1e-5, rtol=0)
+    # Rolling without slipping: the contact point is at rest.
+    contact_velocity = state[:, 7:10] + torch.linalg.cross(
+        state[:, 10:13], torch.tensor([0.0, 0.0, -1.0]) * radius[:, None]
+    )
+    torch.testing.assert_close(contact_velocity, torch.zeros(N, 3), atol=1e-5, rtol=0)
+
+    hold = env.sim.action_of(env.sim.joint_pos())
+    fell = 0.0
+    for _ in range(env.spec.max_episode_steps):
+        result = env.step(hold)
+        if "episode" in result.info:
+            fell += result.info["episode"]["fell"].sum().item()
+        assert torch.isfinite(result.reward).all()
+    assert fell > 0
+    env.close()
+
+
+def test_resized_body_matches_a_model_compiled_at_that_size():
+    """Every numeric model array a resize touches matches what MuJoCo's compiler gives for that size and mass."""
+    import mujoco
+    import numpy as np
+    from elbows_sim.backends.mujoco_bodies import FreeBody
+    from elbows_sim.scenes import ARM_TABLETOP_ROLL
+
+    xml = ARM_TABLETOP_ROLL.read_text()
+    resized = mujoco.MjModel.from_xml_string(xml)
+    body = FreeBody(resized, OBJECT, num_envs=1)
+    body.set_size_and_mass(0, np.array([0.04, 0.06, 0.0]), 0.25)
+    body.apply(resized, 0)
+    compiled = mujoco.MjModel.from_xml_string(
+        xml.replace('size="0.03 0.05" mass="0.1"', 'size="0.04 0.06" mass="0.25"')
+    )
+    for name in dir(resized):
+        ours, theirs = getattr(resized, name), getattr(compiled, name)
+        if isinstance(ours, np.ndarray) and ours.dtype.kind in "fi" and ours.shape == theirs.shape:
+            np.testing.assert_allclose(ours, theirs, rtol=1e-6, err_msg=name)

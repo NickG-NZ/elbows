@@ -93,6 +93,22 @@ class Sim(ABC):
     def set_marker_pos(self, name: str, env_ids: torch.Tensor, pos: torch.Tensor) -> None:
         """Move a kinematic marker from `scene.markers` to env-local positions [len(env_ids), 3]."""
 
+    # --- free bodies (scene.bodies) ----------------------------------------------------------------
+    def body_state(self, name: str) -> torch.Tensor:
+        """[num_envs, 13]: env-local position, orientation quaternion (w, x, y, z), and linear and angular
+        velocity in world axes."""
+        raise NotImplementedError(f"{type(self).__name__} has no free bodies")
+
+    def set_body_state(self, name: str, env_ids: torch.Tensor, state: torch.Tensor) -> None:
+        """Set free bodies' state [len(env_ids), 13], laid out as in `body_state`."""
+        raise NotImplementedError(f"{type(self).__name__} has no free bodies")
+
+    def set_body_size_and_mass(self, name: str, env_ids: torch.Tensor, size: torch.Tensor, mass: torch.Tensor) -> None:
+        """Give a free body's geom a new size [len(env_ids), 3] (MuJoCo's convention: a sphere uses the radius,
+        a cylinder radius and half-length, a box its half-sizes; unused entries are ignored) and the body a new
+        mass [len(env_ids)], with the inertia of a uniform solid. Holds until set again; `reset` keeps it."""
+        raise NotImplementedError(f"{type(self).__name__} can't vary body size and mass")
+
     # --- sensors ---------------------------------------------------------------------------------
     @abstractmethod
     def render(

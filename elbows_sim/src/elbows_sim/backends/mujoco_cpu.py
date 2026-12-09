@@ -16,6 +16,7 @@ from ..core.setpoint import SetpointProfile
 from ..core.sim import Sim
 from ..core.spec import SceneSpec
 from ..formats.urdf import urdf_links
+from .mujoco_bodies import FreeBody
 from .mujoco_model import load_model
 
 
@@ -80,6 +81,7 @@ class MujocoSim(Sim):
             self._markers[name] = mocap_id
         for cam in scene.cameras:
             self._id(mujoco.mjtObj.mjOBJ_CAMERA, cam)
+        self._bodies = {name: FreeBody(m, name, num_envs) for name in scene.bodies}
 
         self._robot_body = np.zeros(m.nbody, bool)  # bodies that came from the URDF
         if scene.robot is not None:
@@ -111,8 +113,14 @@ class MujocoSim(Sim):
             raise ValueError(f"joint {name!r} needs exactly one actuator, found {len(ids)}")
         return ids[0]
 
+    def _use_env_model(self, i: int) -> None:
+        """Write env `i`'s own body sizes and masses into the shared model before using it for that env."""
+        for body in self._bodies.values():
+            body.apply(self.model, i)
+
     def _sync(self) -> None:
         for i in self._dirty:
+            self._use_env_model(i)
             mujoco.mj_forward(self.model, self.datas[i])
         self._dirty.clear()
 
@@ -143,13 +151,17 @@ class MujocoSim(Sim):
         self._sync()
         m = self.model
         if self._profile.active:
-            for _ in range(self.scene.decimation):
-                setpoints = self._profile.step(self._goal, self.scene.physics_dt)
-                for d, setpoint in zip(self.datas, setpoints):
-                    d.ctrl[self._act_ids] = setpoint
+            # The setpoint profile is open-loop in the goals, so each substep's setpoints can be computed up front
+            # and each env stepped through all its substeps in turn.
+            substeps = [self._profile.step(self._goal, self.scene.physics_dt) for _ in range(self.scene.decimation)]
+            for i, d in enumerate(self.datas):
+                self._use_env_model(i)
+                for setpoints in substeps:
+                    d.ctrl[self._act_ids] = setpoints[i]
                     mujoco.mj_step(m, d)
         else:
-            for d in self.datas:
+            for i, d in enumerate(self.datas):
+                self._use_env_model(i)
                 for _ in range(self.scene.decimation):
                     mujoco.mj_step(m, d)
         for d in self.datas:
@@ -217,6 +229,23 @@ class MujocoSim(Sim):
             self.datas[i].mocap_pos[mocap_id] = pos[k]
             self._dirty.add(i)
 
+    def body_state(self, name: str) -> torch.Tensor:
+        self._sync()
+        body = self._bodies[name]
+        return self._tensor(np.stack([body.state(d) for d in self.datas]))
+
+    def set_body_state(self, name: str, env_ids: torch.Tensor, state: torch.Tensor) -> None:
+        body, state = self._bodies[name], self._np(state)
+        for k, i in enumerate(env_ids.tolist()):
+            body.set_state(self.datas[i], state[k])
+            self._dirty.add(i)
+
+    def set_body_size_and_mass(self, name: str, env_ids: torch.Tensor, size: torch.Tensor, mass: torch.Tensor) -> None:
+        body, size, mass = self._bodies[name], self._np(size), self._np(mass)
+        for k, i in enumerate(env_ids.tolist()):
+            body.set_size_and_mass(i, size[k], float(mass[k]))
+            self._dirty.add(i)
+
     def render(
         self, camera: str, env_ids: torch.Tensor | None = None, width: int = 256, height: int = 256
     ) -> torch.Tensor:
@@ -228,6 +257,7 @@ class MujocoSim(Sim):
         ids = range(self.num_envs) if env_ids is None else env_ids.tolist()
         frames = []
         for i in ids:
+            self._use_env_model(i)
             r.update_scene(self.datas[i], camera=camera)
             frames.append(r.render())
         return torch.as_tensor(np.stack(frames), device=self.device)

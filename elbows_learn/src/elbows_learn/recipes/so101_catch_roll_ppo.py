@@ -1,0 +1,38 @@
+"""PPO on elbows_sim's `so101_catch_roll`: stop a rolling cylinder of random size and mass before it falls off the
+table, from privileged state (exact object pose, velocity, size and mass). A state teacher for later vision
+students; the arm moves as robotd drives it (the task's default actuators).
+
+    uv run elbows-learn train so101_catch_roll_ppo
+"""
+
+from ..rl import PPOConfig
+from .base import Recipe
+
+SO101_CATCH_ROLL_PPO = Recipe(
+    name="so101_catch_roll_ppo",
+    task="so101_catch_roll",
+    description="SO-101 stops a rolling cylinder (random size, mass, speed) from privileged state.",
+    num_envs=128,
+    eval_episodes=128,
+    ppo=PPOConfig(
+        total_steps=30_000_000,
+        rollout_steps=32,
+        epochs=5,
+        minibatches=4,
+        lr=3e-4,
+        gamma=0.99,
+        hidden=(256, 256),
+        init_log_std=-1.0,  # actions are target positions; start with modest exploration
+        eval_every=50,  # ~200k steps
+        patience=15,  # stop after ~3M steps without a better evaluation
+    ),
+)
+
+SO101_CATCH_ROLL_PPO_SMOKE = Recipe(
+    name="so101_catch_roll_ppo_smoke",
+    task="so101_catch_roll",
+    description="Pipeline smoke test: 50k steps. Does not solve the task.",
+    num_envs=16,
+    eval_episodes=8,
+    ppo=PPOConfig(total_steps=50_000, hidden=(64, 64), init_log_std=-1.0, eval_every=40),
+)

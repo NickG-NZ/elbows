@@ -71,6 +71,9 @@ class SceneSpec:
     actuated_joints: tuple[str, ...]  # order defines the action vector
     frames: tuple[str, ...] = ()  # named points tasks read world positions of (MJCF sites/bodies)
     markers: tuple[str, ...] = ()  # kinematic, non-colliding bodies tasks can move (targets, goals)
+    # Free bodies (objects) whose state tasks read and set, and whose size and mass they may vary per env. Each
+    # has a free joint and one primitive geom at its origin, unrotated.
+    bodies: tuple[str, ...] = ()
     cameras: tuple[str, ...] = ()
     physics_dt: float = 0.005
     decimation: int = 4  # physics steps per control step

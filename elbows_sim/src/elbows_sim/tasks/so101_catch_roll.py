@@ -1,0 +1,236 @@
+"""SO-101 catch-roll: stop a cylinder rolling across the table before it falls off the edge.
+
+Each episode places a cylinder on its side somewhere in front of the arm, with a random radius, length and mass,
+and sets it rolling in a random direction. Its speed is chosen so that, left alone, it reaches the table's edge
+after `time_to_edge` seconds. The arm starts near a raised ready pose. It may block, trap, push back or grasp the
+object: any way of leaving it on the table and at rest counts.
+
+Observations are privileged sim state: joint positions, velocities and the previous action; the gripper's
+position; the object's position, velocity, angular velocity, axis direction, size and mass. The reward pays every
+step the object is on the table and at rest, charges for its speed, adds a small term for keeping the gripper near
+it, and costs jerky or fast arm motion. An object falling off ends the episode with a penalty.
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import torch
+
+from ..core.sim import Sim
+from ..core.spec import SceneSpec, TensorSpec
+from ..core.task import Task
+from ..formats.urdf import urdf_joints
+from ..robots.so101 import so101_robot
+from ..scenes import ARM_TABLETOP_ROLL
+from .pose import GRIPPER_FRAME
+
+OBJECT = "object"
+# The table top's extent in the scene (z = 0), metres.
+TABLE_X = (-0.12, 0.40)
+TABLE_Y = (-0.32, 0.32)
+# Joint positions (rad) of the ready pose, in the stock arm's joint order: forearm raised, gripper over the
+# table's middle, pointing down, half open.
+READY_POSE = (0.0, -0.55, 0.26, 1.4, 0.0, 0.6)
+
+
+def horizontal_axis_quaternion(axis: torch.Tensor) -> torch.Tensor:
+    """Quaternions (w, x, y, z) [n, 4] turning the body's z axis onto horizontal unit vectors `axis` [n, 3]: a
+    quarter turn about z × axis."""
+    turn_axis = torch.stack([-axis[:, 1], axis[:, 0], torch.zeros_like(axis[:, 0])], dim=-1)
+    half = math.pi / 4
+    return torch.cat([torch.full_like(axis[:, :1], math.cos(half)), math.sin(half) * turn_axis], dim=-1)
+
+
+def body_z_axis(quaternion: torch.Tensor) -> torch.Tensor:
+    """The body's z axis in world [n, 3] from orientation quaternions (w, x, y, z) [n, 4]."""
+    w, x, y, z = quaternion.unbind(-1)
+    return torch.stack([2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)], dim=-1)
+
+
+def distance_to_table_edge(position: torch.Tensor, direction: torch.Tensor) -> torch.Tensor:
+    """How far points [n, 2] travel along unit directions [n, 2] before leaving the table top."""
+    lower = torch.tensor([TABLE_X[0], TABLE_Y[0]], device=position.device)
+    upper = torch.tensor([TABLE_X[1], TABLE_Y[1]], device=position.device)
+    bound = torch.where(direction > 0, upper, lower)
+    safe_direction = torch.where(direction.abs() < 1e-6, torch.full_like(direction, 1e-6), direction)
+    return ((bound - position) / safe_direction).clamp(min=0).min(dim=-1).values
+
+
+class So101CatchRoll(Task):
+    instruction = "stop the rolling object before it falls off the table"
+
+    def __init__(
+        self,
+        urdf: str | Path | None = None,
+        actuators: str | Path | None = "actuators_robotd.toml",
+        max_episode_steps: int = 150,
+        radius_range: tuple[float, float] = (0.02, 0.04),
+        half_length_range: tuple[float, float] = (0.03, 0.07),
+        mass_range: tuple[float, float] = (0.03, 0.3),
+        spawn_distance: tuple[float, float] = (0.15, 0.30),  # from the arm's base, metres
+        spawn_bearing_deg: float = 60.0,  # either side of straight ahead
+        time_to_edge: tuple[float, float] = (0.7, 2.0),  # seconds an untouched roll takes to reach the edge
+        max_speed: float = 0.5,
+        start_noise: float = 0.15,  # rad, uniform, on each joint of the ready pose
+        rest_speed: float = 0.03,  # m/s: slower than this counts as at rest
+        fall_penalty: float = 5.0,
+        speed_penalty: float = 0.5,
+        proximity_reward: float = 0.1,
+        velocity_penalty: float = 0.001,
+        action_rate_penalty: float = 0.01,
+        self_collision: bool = True,
+    ):
+        robot = so101_robot(urdf, actuators, self_collision=self_collision)
+        joints = urdf_joints(robot.urdf)
+        self.scene = SceneSpec(
+            name=f"so101_roll:{robot.urdf.stem}",
+            assets={"mjcf": ARM_TABLETOP_ROLL},
+            actuated_joints=tuple(j.name for j in joints),
+            frames=(GRIPPER_FRAME,),
+            bodies=(OBJECT,),
+            cameras=("front", "top"),
+            physics_dt=0.005,
+            decimation=4,  # 50 Hz control
+            robot=robot,
+        )
+        if len(joints) != len(READY_POSE):
+            raise ValueError(f"the ready pose is for {len(READY_POSE)} joints; this URDF has {len(joints)}")
+        lower = torch.tensor([j.lower for j in joints])
+        upper = torch.tensor([j.upper for j in joints])
+        self.joint_middle, self.joint_half_range = (upper + lower) / 2, (upper - lower) / 2
+        self.joint_lower, self.joint_upper = lower, upper
+        self.max_episode_steps = max_episode_steps
+        self.radius_range = radius_range
+        self.half_length_range = half_length_range
+        self.mass_range = mass_range
+        self.spawn_distance = spawn_distance
+        self.spawn_bearing = math.radians(spawn_bearing_deg)
+        self.time_to_edge = time_to_edge
+        self.max_speed = max_speed
+        self.start_noise = start_noise
+        self.rest_speed = rest_speed
+        self.fall_penalty = fall_penalty
+        self.speed_penalty = speed_penalty
+        self.proximity_reward = proximity_reward
+        self.velocity_penalty = velocity_penalty
+        self.action_rate_penalty = action_rate_penalty
+
+    @property
+    def num_joints(self) -> int:
+        return len(self.scene.actuated_joints)
+
+    def bind(self, num_envs: int, device: torch.device) -> None:
+        super().bind(num_envs, device)
+        self.joint_middle = self.joint_middle.to(device)
+        self.joint_half_range = self.joint_half_range.to(device)
+        self.previous_action = torch.zeros(num_envs, self.num_joints, device=device)
+        # Each env's object: radius, half-length (m) and mass (kg).
+        self.object_shape = torch.zeros(num_envs, 3, device=device)
+
+    def observation_spec(self) -> dict[str, TensorSpec]:
+        return {"policy": TensorSpec((3 * self.num_joints + 3 + 15 + 3,))}
+
+    # --- reset ---------------------------------------------------------------------------------------------------
+    def reset(self, sim: Sim, env_ids: torch.Tensor, rng: torch.Generator) -> None:
+        n = len(env_ids)
+
+        def uniform(bounds: tuple[float, float], *shape: int) -> torch.Tensor:
+            return bounds[0] + (bounds[1] - bounds[0]) * torch.rand(*shape if shape else (n,), generator=rng)
+
+        sim.reset(env_ids)
+        radius, half_length, mass = (
+            uniform(self.radius_range),
+            uniform(self.half_length_range),
+            uniform(self.mass_range),
+        )
+        size = torch.stack([radius, half_length, torch.zeros(n)], dim=-1)
+        sim.set_body_size_and_mass(OBJECT, env_ids, size.to(sim.device), mass.to(sim.device))
+        self.object_shape[env_ids] = torch.stack([radius, half_length, mass], dim=-1).to(self.device)
+
+        distance = uniform(self.spawn_distance)
+        bearing = uniform((-self.spawn_bearing, self.spawn_bearing))
+        position = torch.stack([distance * bearing.cos(), distance * bearing.sin()], dim=-1)
+        heading = uniform((-math.pi, math.pi))
+        direction = torch.stack([heading.cos(), heading.sin()], dim=-1)
+        speed = (distance_to_table_edge(position, direction) / uniform(self.time_to_edge)).clamp(max=self.max_speed)
+        velocity = torch.cat([direction * speed[:, None], torch.zeros(n, 1)], dim=-1)
+        # On its side, axis across the direction of travel, rolling without slipping: omega = z x v / r.
+        axis = torch.stack([-direction[:, 1], direction[:, 0], torch.zeros(n)], dim=-1)
+        quaternion = horizontal_axis_quaternion(axis)
+        angular_velocity = torch.stack([-velocity[:, 1], velocity[:, 0], torch.zeros(n)], dim=-1) / radius[:, None]
+        centre = torch.cat([position, radius[:, None]], dim=-1)
+        state = torch.cat([centre, quaternion, velocity, angular_velocity], dim=-1)
+        sim.set_body_state(OBJECT, env_ids, state.to(sim.device))
+
+        noise = (torch.rand(n, self.num_joints, generator=rng) * 2 - 1) * self.start_noise
+        start = (torch.tensor(READY_POSE) + noise).clamp(self.joint_lower, self.joint_upper).to(sim.device)
+        sim.set_joint_state(env_ids, start, torch.zeros_like(start))
+        # As if the previous step had held the start pose, so the first step's change isn't arbitrary.
+        self.previous_action[env_ids] = sim.action_of(start)
+
+    # --- observation ---------------------------------------------------------------------------------------------
+    def observe(self, sim: Sim) -> dict[str, torch.Tensor]:
+        positions = (sim.joint_pos() - self.joint_middle) / self.joint_half_range
+        gripper = sim.frame_pos(GRIPPER_FRAME)
+        state = sim.body_state(OBJECT)
+        object_position, quaternion, velocity, angular_velocity = (
+            state[:, :3],
+            state[:, 3:7],
+            state[:, 7:10],
+            state[:, 10:],
+        )
+        shape = self.object_shape * torch.tensor([10.0, 10.0, 1.0], device=self.device)
+        parts = [
+            positions,
+            0.1 * sim.joint_vel(),
+            self.previous_action,
+            gripper,
+            object_position,
+            velocity,
+            0.1 * angular_velocity,
+            body_z_axis(quaternion),
+            shape,
+            object_position - gripper,
+        ]
+        return {"policy": torch.cat(parts, dim=-1)}
+
+    # --- outcome -------------------------------------------------------------------------------------------------
+    def _object(self, sim: Sim) -> tuple[torch.Tensor, torch.Tensor]:
+        """The object's position [n, 3] and speed [n]."""
+        state = sim.body_state(OBJECT)
+        return state[:, :3], state[:, 7:10].norm(dim=-1)
+
+    def _on_table(self, position: torch.Tensor) -> torch.Tensor:
+        """Whether the object hasn't dropped below the table top (it may be held above it)."""
+        return position[:, 2] > -0.02
+
+    def reward(self, sim: Sim, action: torch.Tensor) -> torch.Tensor:
+        position, speed = self._object(sim)
+        on_table = self._on_table(position)
+        at_rest = on_table & (speed < self.rest_speed)
+        gap = (position - sim.frame_pos(GRIPPER_FRAME)).norm(dim=-1)
+        reward = (
+            at_rest.float()
+            - self.speed_penalty * speed.clamp(max=1.0) * on_table.float()
+            + self.proximity_reward * torch.exp(-gap / 0.1)
+            - self.fall_penalty * (~on_table).float()
+            - self.velocity_penalty * (sim.joint_vel() ** 2).sum(-1)
+            - self.action_rate_penalty * ((action - self.previous_action) ** 2).sum(-1)
+        )
+        self.previous_action = action.detach().clone()
+        return reward
+
+    def terminated(self, sim: Sim) -> torch.Tensor:
+        position, _ = self._object(sim)
+        return ~self._on_table(position)
+
+    def metrics(self, sim: Sim) -> dict[str, torch.Tensor]:
+        position, speed = self._object(sim)
+        on_table = self._on_table(position)
+        return {
+            "success": (on_table & (speed < self.rest_speed)).float(),
+            "fell": (~on_table).float(),
+            "final_speed": speed,
+        }
