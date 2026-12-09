@@ -1,6 +1,7 @@
 """Frozen FLUX features, a recorded-future upper-bound probe, and a causal policy baseline."""
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import patch
 
@@ -72,12 +73,20 @@ def collect(vae, source: Path, episodes):
     return {key: torch.cat([p[key] for p in parts]).cuda() for key in parts[0]}
 
 
-def fit(train: dict, with_future: bool):
-    torch.manual_seed(SEED)
+def fit(
+    train: dict,
+    with_future: bool,
+    *,
+    epochs: int = EPOCHS,
+    seed: int = SEED,
+    after_epoch: Callable[[int, LatentActionHead], None] | None = None,
+):
+    torch.manual_seed(seed)
     robot, delta = train["robot"], train["delta"]
     head = LatentActionHead(robot.mean(0), robot.std(0), delta.square().mean(0).sqrt()).cuda()
     optimizer = torch.optim.AdamW(head.parameters(), lr=0.001, weight_decay=0.01)
-    for _ in range(EPOCHS):
+    for epoch in range(1, epochs + 1):
+        head.train()
         for ix in torch.randperm(len(robot), device=robot.device).split(64):
             plan = train["future"][ix].float() if with_future else None
             prediction = head(train["past"][ix].float(), robot[ix], plan)
@@ -87,6 +96,8 @@ def fit(train: dict, with_future: bool):
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             optimizer.step()
+        if after_epoch is not None:
+            after_epoch(epoch, head.eval())
     return head.eval()
 
 

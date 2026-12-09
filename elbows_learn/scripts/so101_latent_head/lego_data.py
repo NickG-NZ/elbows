@@ -14,6 +14,8 @@ GOAL = "Place the lego blocks in the tray"
 # Interleave the split across collection order. Select it before inspecting any futures.
 TRAIN = tuple(range(0, 96, 8))
 TEST = (3, 27, 59, 91)
+# Eight additional episodes spread across acquisition order for the duration study.
+VALIDATION = (4, 18, 29, 42, 54, 67, 81, 96)
 
 
 def prepare_episode(root: Path, episode: int, output: Path) -> None:
@@ -64,10 +66,12 @@ def prepare_episode(root: Path, episode: int, output: Path) -> None:
     tmp.replace(output)
 
 
-def fetch_and_prepare(output: Path) -> None:
+def fetch_and_prepare(output: Path, episodes: tuple[int, ...] = (*TRAIN, *TEST)) -> None:
     from huggingface_hub import snapshot_download
 
-    episodes = (*TRAIN, *TEST)
+    episodes = tuple(ep for ep in episodes if not (output / f"{ep}.npz").exists())
+    if not episodes:
+        return
     patterns = ["meta/info.json", "meta/tasks.jsonl"]
     for ep in episodes:
         name = f"episode_{ep:06d}"

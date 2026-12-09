@@ -25,6 +25,7 @@ gpu = (
     flux_image.add_local_python_source("elbows_learn")
     .add_local_file(HERE / "lego_data.py", "/opt/pilot/lego_data.py")
     .add_local_file(HERE / "experiment.py", "/opt/pilot/experiment.py")
+    .add_local_file(HERE / "adequacy.py", "/opt/pilot/adequacy.py")
     .add_local_file(
         HERE.parent.parent / "src/elbows_learn/reactive/latent_head.py",
         "/opt/elbows/elbows_learn/reactive/latent_head.py",
@@ -33,13 +34,13 @@ gpu = (
 
 
 @app.function(image=cpu, volumes={"/data": data_volume}, timeout=1200, max_containers=1)
-def prepare():
+def prepare(adequacy: bool = False):
     import sys
 
     sys.path.insert(0, "/opt/pilot")
-    from lego_data import fetch_and_prepare
+    from lego_data import TEST, TRAIN, VALIDATION, fetch_and_prepare
 
-    fetch_and_prepare(Path(DATA))
+    fetch_and_prepare(Path(DATA), (*TRAIN, *TEST, *(VALIDATION if adequacy else ())))
     data_volume.commit()
 
 
@@ -55,31 +56,38 @@ def prepare():
     max_containers=1,
     scaledown_window=2,
 )
-def pilot():
+def pilot(adequacy: bool = False):
     data_volume.reload()
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(
-            [f"{FLUX_ROOT}/.venv/bin/python", "/opt/pilot/experiment.py", DATA, tmp],
+            [
+                f"{FLUX_ROOT}/.venv/bin/python",
+                "/opt/pilot/adequacy.py" if adequacy else "/opt/pilot/experiment.py",
+                DATA,
+                tmp,
+            ],
             env={**os.environ, "HF_HUB_OFFLINE": "1"},
             check=True,
         )
-        return {
-            name: (Path(tmp) / name).read_bytes() for name in ("observed_only.pt", "future_readout.pt", "metrics.json")
-        }
+        return {p.name: p.read_bytes() for p in Path(tmp).iterdir() if p.suffix in (".json", ".pt")}
 
 
 @app.local_entrypoint()
-def main(output: str = "runs/so101-lego-head"):
-    dest = Path(output)
+def main(output: str = "", adequacy: bool = False):
+    dest = Path(output or ("runs/so101-lego-adequacy" if adequacy else "runs/so101-lego-head"))
     if dest.exists():
         raise FileExistsError(f"Choose a new output directory: {dest}")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    prepare.remote()
-    outputs = pilot.remote()
+    prepare.remote(adequacy)
+    job = pilot.with_options(timeout=15 * 60) if adequacy else pilot
+    outputs = job.remote(adequacy)
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         staged = Path(tmp) / "outputs"
         staged.mkdir()
         for name, content in outputs.items():
             (staged / name).write_bytes(content)
         staged.rename(dest)
-    print((dest / "metrics.json").read_text())
+    if adequacy:
+        print(f"Saved training curves, metrics, and validation-selected checkpoints to {dest}")
+    else:
+        print((dest / "metrics.json").read_text())

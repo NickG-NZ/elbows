@@ -112,3 +112,18 @@ The recorded future improved aggregate arm error and increased gripper error. Co
 For a post-hoc forecast check, keep the original weights and threshold. Within each held-out episode, select four evenly spaced indices among the windows above that threshold. Across these 16 distinct moving windows, arm/gripper errors were 0.607/0.550 for observations alone, 0.553/0.567 with a generated FLUX future and 0.522/0.705 with the recorded future. Continuing recent velocity scored 0.719/0.469. FLUX's native action head scored 0.230/0.460. The generated future helped the small head match arm motion on this subset, while the gripper metric favored the observation-only head. The selected episode and frame indices and per-joint errors are in `moving_forecasts.json` alongside the checkpoints.
 
 The [Modal recipe](../../elbows_learn/scripts/so101_latent_head/modal_app.py) stages the public data on CPU and trains on one H100. The completed run wrote `observed_only.pt`, `future_readout.pt`, and `metrics.json` under `runs/so101-lego-head/`.
+
+### How long to train the LEGO heads
+
+The original 35 epochs were enough for both heads to start overfitting the 12 demonstrations. To isolate training duration, keep the same camera, frozen encoder, head, 786 training windows, batch size of 64 and AdamW settings. Train each head for 200 epochs (13 optimizer steps per epoch) with seeds 42, 43 and 44. Evaluate after every epoch on eight additional demonstrations (527 windows). Select one epoch per head by minimizing validation Huber loss, scaling the six command deltas by their training-set RMS and weighting each joint, validation episode and seed equally. Score the original four test demonstrations (300 windows) after selecting both epochs. The seed-42 rerun reproduced the original epoch-35 arm and gripper MAEs to six decimal places.
+
+| Head | Selected epoch | Validation loss at selection | At epoch 35 | At epoch 200 | Test arm MAE, epoch 35 → selected | Test gripper MAE, epoch 35 → selected |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Observations alone | 20 | 0.1579 | 0.1661 | 0.2023 | 0.413 → 0.382 | 0.644 → 0.593 |
+| Observations + recorded future | 26 | 0.1532 | 0.1570 | 0.1742 | 0.383 → 0.364 | 0.675 → 0.591 |
+
+Values are means across three seeds. From the selected epoch to epoch 200, training loss fell from 0.0955 to 0.0028 for observations alone and from 0.0623 to 0.0023 with the recorded future. Leaving out any one validation demonstration moved the observation-only choice to epoch 20 or 22 and always selected epoch 26 for the future-conditioned head. Individual seeds favored epochs 16–36 for the latter, so 26 is a choice for this training recipe.
+
+Continuing the recent joint velocity still gave the lowest overall test arm MAE (0.316). On the 59 moving windows, the selected heads scored 0.657 for observations alone and 0.626 with the recorded future, against 0.657 for recent velocity. These runs measure one-step imitation on routine pickups. The future frames come from the demonstrator. The next data-scaling experiment should increase the number of independent training demonstrations while keeping validation and test episodes fixed and selecting the epoch again.
+
+Reproduce with `modal run elbows_learn/scripts/so101_latent_head/modal_app.py --adequacy`. The run directory `runs/so101-lego-adequacy/` contains the per-epoch curves, test metrics and six selected checkpoints. Run `python elbows_learn/scripts/so101_latent_head/plot_adequacy.py runs/so101-lego-adequacy` to render the figure. [Training and selection code](../../elbows_learn/scripts/so101_latent_head/adequacy.py) · [Completed Modal run](https://modal.com/apps/nick-3/main/ap-gCDFavuarbHH6WqY5GtRge)
