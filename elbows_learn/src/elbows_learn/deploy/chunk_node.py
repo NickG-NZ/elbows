@@ -441,7 +441,10 @@ def _run(args: argparse.Namespace, policy: ChunkPolicy, node: Node, logger: logg
     speed_scale = float(config.get("speed_scale", 1.0))
     if not 0 < speed_scale <= 1:
         raise ValueError("speed_scale must be in (0, 1]")
-    max_speed *= speed_scale
+    target_speed = float(config.get("target_speed_rad_s", max_speed * speed_scale))
+    if not np.isfinite(target_speed) or target_speed <= 0:
+        raise ValueError("target_speed_rad_s must be positive and finite")
+    max_speed = min(max_speed * speed_scale, target_speed)
     max_age = float(limits.get("max_observation_age", 0.45))
     max_skew = float(limits.get("max_observation_skew", 0.1))
     stop_start = config.get("execution_mode", "continuous") == "stop_start"
@@ -830,13 +833,10 @@ def _run(args: argparse.Namespace, policy: ChunkPolicy, node: Node, logger: logg
                             lower,
                             upper,
                             max_speed / frequency,
-                            1 if response_filter else ramp_steps,
+                            ramp_steps,
                         )
                         if response_filter is not None:
-                            filtered = filter_chunk(response_filter, waypoints, dt_ns * 1e-9)
-                            waypoints = constrain_actions(
-                                filtered, current.q_cmd, lower, upper, max_speed / frequency, ramp_steps
-                            )
+                            waypoints[1:] = filter_chunk(response_filter, waypoints, dt_ns * 1e-9)
                     except ValueError as error:
                         logger.error(
                             "Prediction rejected: %s",
