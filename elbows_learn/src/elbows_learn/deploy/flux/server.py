@@ -42,7 +42,7 @@ snapshot_download(MODEL, revision=REVISION, allow_patterns=["*.json", "*.safeten
 
 
 @app.function(
-    gpu="H100", memory=65536, volumes={"/models": volume}, timeout=3600, scaledown_window=300, max_containers=1
+    gpu="H100", memory=65536, volumes={"/models": volume}, timeout=3600, scaledown_window=1200, max_containers=1
 )
 @modal.concurrent(max_inputs=1)
 @modal.web_server(8765, startup_timeout=1200, requires_proxy_auth=True)
