@@ -12,6 +12,48 @@ Part of the [System 1 investigation](system-1.md). Can a lightweight SO-101 poli
 
 *Self-Improving Video-to-Action Models* (Mirror) uses a visual planner and an inverse dynamics model. In its Minecraft setup, the Wan VAE represents four subsequent video frames with one 12 × 20 × 48 spatial feature map, which is patchified into 60 planner tokens. The initial frame has its own encoding. Eight **future latent steps** therefore cover 32 future frames and contain 480 planner tokens at that resolution. Eight **compact plan tokens** would be a new, substantially tighter bottleneck. The paper also trains its Minecraft action model on observations passed through a VAE round trip to resemble generated plans. [Mirror, Appendices A.1 and B.1.6](https://arxiv.org/html/2610.24177v1)
 
+## First controller to build
+
+**Working choice.** Keep three recent observations and four planned latent steps individually accessible until the action readout. Spatial features can mix across time so the head can detect motion. The feature at a given location still has a source, a position and a time. This lets the controller compare what the object actually did with what the plan anticipated.
+
+| Path | Initial parameterization |
+| --- | --- |
+| Observed motion | Run the same small IMPALA-style 2D CNN on each camera frame separately. Keep its spatial feature grid. With one 30 Hz camera the three capture times are nominally −67, −33 and 0 ms. Cache the two older grids and encode only the new frame on each tick. |
+| Planned motion | Project each of four consecutive frozen Wan latent maps into the controller width, retaining a spatial grid per step. Cache the projected maps when the plan arrives. With Mirror’s four-frame temporal stride, these four intervals span 16 source frames. Derive their times from the source frame rate. Use that same interval for the decoded-video comparison. |
+| Fusion | Add 2D position, an observed/planned embedding and time relative to the current control tick. For a plan step, encode its interval relative to now and the age of the source observation. Start with two attention blocks, width 128 and four heads. Keep the seven sets of spatial tokens through both blocks. A single action query conditioned on measured joint state and a nonverbal task-goal embedding reads them by cross-attention. |
+| Command | Use an MLP to predict the next five SO-101 arm joint targets and the gripper target in one pass. Train against normalized recorded commands with a Huber loss. A fresh observation can change the entire command, including the direction of travel, while the same plan is still in use. |
+
+Start with the recorded-future experiment below. For closed-loop training, include examples in which the plan still shows a successful mug pickup while the live frames show the neighboring bottle starting to fall. A paired simulation rollout can supply the undisturbed plan and an expert recovery can supply the action target on the disturbed branch. This gives the head examples where following the plan and achieving the task require different immediate actions. In evaluation, generate every plan from information available at its issue time.
+
+### Parameterization questions and ablations
+
+Run the decoded-video versus latent-map readout first. Then change one choice at a time, reusing trajectory splits, disturbance seeds, action labels and task goals. Match head capacity where practical and report latency for each variant.
+
+Two generalist policies motivate the history comparison. Octo groups patch tokens by observation time, then gives its diffusion head a compact readout. π0.7 compresses history sampled one second apart into the token budget of one frame and can take a generated visual subgoal. Our experiment asks which representation preserves enough motion over 67 ms to redirect the arm. [Octo, §III-A](https://arxiv.org/html/2405.12213v2#S3.SS1) · [π0.7, §VI](https://www.pi.website/download/pi07.pdf#page=6)
+
+| Question | Comparison |
+| --- | --- |
+| Do we need direct access to recent motion? | Compare three ordered observations with one current frame, then with a learned summary of the same three frames. Include trials with the cylinder at the same position moving in opposite directions. Vary frame spacing separately from frame count. |
+| How much of the visual plan matters? | Hold observation history fixed. Compare four ordered future steps, the endpoint alone and no visual plan. Then vary the spatial tokens per step at fixed horizon. Check whether contact timing is already lost inside the VAE’s four-frame intervals. |
+| Does the head use timing and source? | Remove relative-time or observed/planned embeddings separately. Vary plan age at fixed scene state. Compare a shared RGB stem for observed and decoded frames with separate stems in the decoded-video variant. |
+| What needs to run at camera rate? | Compare one command per fresh frame with executing a short action chunk before reading the camera again. Keep the actuator command rate fixed. Separately test whether the planner benefits from its time-aligned previous plan. |
+| Does action-aware video training help? | After establishing frozen-latent performance, add a compact learned transition code between adjacent maps and retrain the head. Compare with the same frozen visual features and robot action labels. Test on both arm-induced motion and an object rolling independently. |
+
+Prioritize stabilization **and** original-task completion. Measure disturbance-to-first-appropriate-command delay, p95 capture-to-applied-command age and clean-trial performance. A timely reach in the wrong direction scores as a failed recovery.
+
+## What LingBot-VA 2.0 does
+
+LingBot trains a control-oriented visual tokenizer and a causal diffusion transformer from scratch. The tokenizer is a ViT autoencoder with pixel reconstruction and a frozen pretrained Perception Encoder as a semantic teacher. The initial frame is encoded separately. Later visual tokens cover four frames apiece. The tokenizer retains their temporal order. [LingBot-VA 2.0, §§2.2 and 4.1](https://arxiv.org/html/2607.08639v2#S2.SS2)
+
+**Actions enter twice.**
+
+1. **Unlabeled video.** With the visual tokenizer frozen, an inverse model reads adjacent visual latents and infers a compact transition code. A forward model must recover the second latent from the first and the code, with a reverse consistency loss. This supplies a training target from video alone. A code can describe a bottle tipping under gravity as well as a hand moving it. Executing a save on the SO-101 still requires grounding in robot actions. [LingBot-VA 2.0, §2.2.2](https://arxiv.org/html/2607.08639v2#S2.SS2.SSS2) · [RepWAM tokenizer](https://wdrink.github.io/RepWAM/)
+2. **Labeled human and robot trajectories.** Video and action experts share causal attention. The action expert reads the predicted visual transition and generates its commands. The implementation projects padded 30-dimensional action vectors into 768-dimensional tokens and projects back to command space. Human and robot trajectories have separate input and output projections. Human hand-root poses and finger tracking supply motion and aperture targets. Deployment uses the robot projections. [LingBot-VA 2.0, §2.3.5](https://arxiv.org/html/2607.08639v2#S2.SS3.SSS5) · [Action expert, §4.1.1](https://arxiv.org/html/2607.08639v2#S4.SS1.SSS1)
+
+Their asynchronous policy conditions a forward prediction on the executing action chunk, prepares the next chunk and replaces the imagined outcome with the observed one when feedback arrives. Table 3’s 225 Hz is **32 commands per 142 ms of inference**. Our criterion is whether a distinct camera frame can change the next applied command every 33.3 ms. [LingBot-VA 2.0, §§2.3.7 and 4.4](https://arxiv.org/html/2607.08639v2#S4.SS4) · [Authors’ execution diagram](https://technology.robbyant.com/lingbot-va-v2)
+
+The tokenizer is worth an ablation. In the authors’ matched 1.3B RoboTwin experiment, replacing the Wan tokenizer raised mean easy/hard success from 78.0/76.0% to 86.6/83.1%. That comparison changes the tokenizer as a whole. For our budget, first test whether a small transition module on frozen features improves recovery before investing in a new visual tokenizer or diffusion backbone. [LingBot-VA 2.0, Table 2](https://arxiv.org/html/2607.08639v2#S4.T2) · [RepWAM ablations](https://wdrink.github.io/RepWAM/)
+
 ## First milestone — can the action head read the plan?
 
 Start offline with synchronized SO-101 camera frames, measured joint state and executed commands, from simulation or recordings. At time (t), supply the live observation and joint state plus a representation of the recorded future. Train the head to predict the command that was applied. The realized future is deliberately privileged here. It isolates what the representation can convey before planner errors enter the experiment.
