@@ -2,7 +2,7 @@
 
 from .base import Recipe
 from .reach_ppo import REACH_PPO, REACH_PPO_SMOKE
-from .so101_catch_roll_ppo import SO101_CATCH_ROLL_PPO, SO101_CATCH_ROLL_PPO_SMOKE
+from .so101_catch_roll_ppo import SO101_CATCH_ROLL_PPO, SO101_CATCH_ROLL_PPO_SMOKE, SO101_CATCH_ROLL_PPO_V2
 from .so101_dance_ppo import SO101_DANCE_PPO, SO101_DANCE_PPO_SMOKE
 from .so101_pose_ppo import SO101_POSE_PPO, SO101_POSE_PPO_SMOKE
 
@@ -13,6 +13,7 @@ RECIPES: dict[str, Recipe] = {
         REACH_PPO_SMOKE,
         SO101_CATCH_ROLL_PPO,
         SO101_CATCH_ROLL_PPO_SMOKE,
+        SO101_CATCH_ROLL_PPO_V2,
         SO101_DANCE_PPO,
         SO101_DANCE_PPO_SMOKE,
         SO101_POSE_PPO,

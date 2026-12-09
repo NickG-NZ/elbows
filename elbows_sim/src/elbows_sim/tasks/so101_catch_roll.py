@@ -7,8 +7,9 @@ object: any way of leaving it on the table and at rest counts.
 
 Observations are privileged sim state: joint positions, velocities and the previous action; the gripper's
 position; the object's position, velocity, angular velocity, axis direction, size and mass. The reward pays every
-step the object is on the table and at rest, charges for its speed, adds a small term for keeping the gripper near
-it, and costs jerky or fast arm motion. An object falling off ends the episode with a penalty.
+step the object is on the table and at rest (or, with `smooth_rest_speed`, more the slower it is), charges for its
+speed, adds a small term for keeping the gripper near it, and costs jerky or fast arm motion. An object falling off
+ends the episode with a penalty.
 """
 
 from __future__ import annotations
@@ -75,6 +76,9 @@ class So101CatchRoll(Task):
         max_speed: float = 0.5,
         start_noise: float = 0.15,  # rad, uniform, on each joint of the ready pose
         rest_speed: float = 0.03,  # m/s: slower than this counts as at rest
+        # None: the rest reward is 1 below `rest_speed`, else 0. A speed (m/s): it is exp(-(speed / it)^2) instead,
+        # rising smoothly as the object slows, so nearly stopping pays more than slowing a little.
+        smooth_rest_speed: float | None = None,
         fall_penalty: float = 5.0,
         speed_penalty: float = 0.5,
         proximity_reward: float = 0.1,
@@ -111,6 +115,7 @@ class So101CatchRoll(Task):
         self.max_speed = max_speed
         self.start_noise = start_noise
         self.rest_speed = rest_speed
+        self.smooth_rest_speed = smooth_rest_speed
         self.fall_penalty = fall_penalty
         self.speed_penalty = speed_penalty
         self.proximity_reward = proximity_reward
@@ -209,10 +214,13 @@ class So101CatchRoll(Task):
     def reward(self, sim: Sim, action: torch.Tensor) -> torch.Tensor:
         position, speed = self._object(sim)
         on_table = self._on_table(position)
-        at_rest = on_table & (speed < self.rest_speed)
+        if self.smooth_rest_speed is None:
+            rest = (on_table & (speed < self.rest_speed)).float()
+        else:
+            rest = on_table.float() * torch.exp(-((speed / self.smooth_rest_speed) ** 2))
         gap = (position - sim.frame_pos(GRIPPER_FRAME)).norm(dim=-1)
         reward = (
-            at_rest.float()
+            rest
             - self.speed_penalty * speed.clamp(max=1.0) * on_table.float()
             + self.proximity_reward * torch.exp(-gap / 0.1)
             - self.fall_penalty * (~on_table).float()

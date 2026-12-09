@@ -28,6 +28,18 @@ SO101_CATCH_ROLL_PPO = Recipe(
     ),
 )
 
+# v1 saved objects but often left them moving just above the rest threshold (0.03 m/s) when its 3 s episodes ended.
+# v2 rewards slowing them smoothly and gives them 4 s to settle.
+SO101_CATCH_ROLL_PPO_V2 = Recipe(
+    name="so101_catch_roll_ppo_v2",
+    task="so101_catch_roll",
+    description="so101_catch_roll_ppo with a smooth rest reward and 4 s episodes.",
+    num_envs=128,
+    eval_episodes=128,
+    task_kwargs={"smooth_rest_speed": 0.05, "max_episode_steps": 200},
+    ppo=SO101_CATCH_ROLL_PPO.ppo,
+)
+
 SO101_CATCH_ROLL_PPO_SMOKE = Recipe(
     name="so101_catch_roll_ppo_smoke",
     task="so101_catch_roll",
