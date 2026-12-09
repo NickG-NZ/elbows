@@ -588,8 +588,9 @@ def _run(args: argparse.Namespace, policy: ChunkPolicy, node: Node, logger: logg
             seq = time.time_ns()
             used_frame_stamps: dict[str, int] = {}
             prediction_seq = 0
-            initial_rejections = observations.current_state().plans_rejected
+            known_rejections = observations.current_state().plans_rejected
             pending_plan: tuple[int, int] | None = None
+            prior_plan_seq = observations.current_state().plan_seq
             settling_reported = False
             completed_chunks = 0
             completed_plan_seq: int | None = None
@@ -603,12 +604,26 @@ def _run(args: argparse.Namespace, policy: ChunkPolicy, node: Node, logger: logg
                         "Observation freshness check failed", extra={"fields": {"event": "observations_invalid"}}
                     )
                     raise
-                if publisher and state.plans_rejected != initial_rejections:
-                    logger.error(
-                        "Robotd rejected a plan",
-                        extra={"fields": {"event": "plan_rejected", "plans_rejected": state.plans_rejected}},
+                if publisher and state.plans_rejected != known_rejections:
+                    if (
+                        pending_plan is None
+                        or state.mode != "hold"
+                        or state.plan_seq != prior_plan_seq
+                        or state.plans_rejected != known_rejections + 1
+                    ):
+                        raise ValueError(f"unexpected plan rejection while robotd is {state.mode}; stopping")
+                    logger.warning(
+                        "Robotd rejected plan %d and stayed in Hold; requesting a new prediction",
+                        pending_plan[0],
+                        extra={"fields": {"event": "plan_rejected", "plan_seq": pending_plan[0]}},
                     )
-                    raise ValueError("robotd rejected a plan; inspect status before retrying")
+                    known_rejections = state.plans_rejected
+                    pending_plan = None
+                    completed_plan_seq = None
+                    completed_chunks -= 1
+                    # Both camera frames for the retry must postdate this rejection.
+                    used_frame_stamps = dict.fromkeys(frames, state.stamp_ns)
+                    continue
                 if publisher and state.mode not in ("hold", "running"):
                     logger.error(
                         "Robotd stopped accepting plans",
@@ -853,6 +868,7 @@ def _run(args: argparse.Namespace, policy: ChunkPolicy, node: Node, logger: logg
                     if not stop_start:
                         previous_plan = (plan.t0_ns, dt_ns, np.asarray(waypoints, dtype=np.float64))
                     if stop_start:
+                        prior_plan_seq = current.plan_seq
                         pending_plan = (seq, plan.t0_ns + (len(waypoints) - 1) * dt_ns)
                         settling_reported = False
                         completed_chunks += 1

@@ -19,6 +19,7 @@ def run_policy(
     chunks: int | None = 2,
     duration: float = 2,
     warm_age_s: float = 0.0,
+    reject_first: bool = False,
     **config_overrides,
 ):
     """Run the policy against fake robotd and server (stop-start by default).
@@ -50,8 +51,8 @@ def run_policy(
                     q_meas=np.zeros(6),
                     q_cmd=np.zeros(6),
                     mode="hold",
-                    plan_seq=plans[-1].seq if plans else 0,
-                    plans_rejected=0,
+                    plan_seq=plans[-1].seq if len(plans) > int(reject_first) else 0,
+                    plans_rejected=int(reject_first and bool(plans)),
                 )
 
             return SimpleNamespace(latest=latest)
@@ -212,3 +213,10 @@ def test_continuous_blending_starts_each_plan_on_the_previous_one(monkeypatch):
 def test_blend_steps_is_continuous_only(monkeypatch):
     with pytest.raises(ValueError, match="continuous mode only"):
         run_policy(monkeypatch, blend_steps=2)
+
+
+def test_rejected_stop_start_plan_replans_without_consuming_chunk(monkeypatch):
+    plans, predictions, requests = run_policy(monkeypatch, reject_first=True, chunks=1)
+    assert len(requests) == len(plans) == len(predictions) == 2
+    assert plans[1].seq > plans[0].seq
+    assert min(predictions[1]["context"]["camera_stamps"].values()) > plans[0].t0_ns
