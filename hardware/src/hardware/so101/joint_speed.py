@@ -109,7 +109,7 @@ def minimum_jerk_waypoints(
     fit_duration: bool,
 ) -> tuple[np.ndarray, np.ndarray, int]:
     """For fitted moves, add 15% to the feasible duration and recompute the servo inverse."""
-    from .plan_minimum_jerk import so101_feedforward
+    from hardware.so101.plan_minimum_jerk import so101_feedforward
 
     intervals = MAX_WAYPOINTS - 1
     max_dt = 2**32 - 1
