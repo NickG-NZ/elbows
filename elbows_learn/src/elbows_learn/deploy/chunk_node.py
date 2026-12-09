@@ -224,6 +224,12 @@ class HistoryObservations(Observations):
     def make_request(self, mapping: JointMapping, frames: dict[str, ImageFrame], task: str, frequency: float) -> dict:
         raise NotImplementedError
 
+    def executed_request(
+        self, seq: int, mapping: JointMapping, task: str, frequency: float, max_skew_ns: int
+    ) -> tuple[dict, JointState, dict[str, ImageFrame], int]:
+        """Build conditioning from telemetry for a completed stop-start plan."""
+        raise NotImplementedError
+
 
 def wait_without_motion(future: Future[T], observations: Observations, logger: logging.Logger, phase: str) -> T:
     """Wait for startup work with progress reports and no plan publisher."""
@@ -534,6 +540,7 @@ def _run(args: argparse.Namespace, policy: ChunkPolicy, node: Node, logger: logg
             pending_plan: tuple[int, int] | None = None
             settling_reported = False
             completed_chunks = 0
+            completed_plan_seq: int | None = None
             elapsed_chunks = 0  # consecutive predictions with nothing left to play
             previous_plan: tuple[int, int, np.ndarray] | None = None  # (t0, dt, waypoints) for blending
             while time.monotonic() < end:
@@ -586,6 +593,8 @@ def _run(args: argparse.Namespace, policy: ChunkPolicy, node: Node, logger: logg
                         ):
                             time.sleep(0.005)
                             continue
+                        if publisher:
+                            completed_plan_seq = pending_seq
                         pending_plan = None
                     if publisher and state.mode != "hold":
                         raise ValueError("stop-start inference requires robotd in Hold")
@@ -594,8 +603,16 @@ def _run(args: argparse.Namespace, policy: ChunkPolicy, node: Node, logger: logg
                 if any(frame.stamp_ns <= used_frame_stamps.get(slot, 0) for slot, frame in frames.items()):
                     time.sleep(0.002)
                     continue
+                input_state = state
+                if completed_plan_seq is not None and isinstance(observations, HistoryObservations):
+                    request, input_state, frames, obs_stamp = observations.executed_request(
+                        completed_plan_seq, mapping, args.task, frequency, int(max_skew * 1e9)
+                    )
+                    if (clock_ns() - obs_stamp) / 1e9 > prediction_age_limit:
+                        raise ValueError("executed history already exceeds the prediction age limit")
+                else:
+                    request = make_request(state, frames)
                 used_frame_stamps = {slot: frame.stamp_ns for slot, frame in frames.items()}
-                request = make_request(state, frames)
                 prediction_seq += 1
                 if publisher:
                     logger.info(
@@ -671,9 +688,9 @@ def _run(args: argparse.Namespace, policy: ChunkPolicy, node: Node, logger: logg
                     "dt_ns": dt_ns,
                     "actions": raw_actions.tolist(),
                     "context": {
-                        "state_stamp_ns": state.stamp_ns,
-                        "q_meas": state.q_meas.tolist(),
-                        "q_cmd": state.q_cmd.tolist(),
+                        "state_stamp_ns": input_state.stamp_ns,
+                        "q_meas": input_state.q_meas.tolist(),
+                        "q_cmd": input_state.q_cmd.tolist(),
                         "camera_stamps": used_frame_stamps.copy(),
                         "outcome": "invalid",
                     },
@@ -688,7 +705,7 @@ def _run(args: argparse.Namespace, policy: ChunkPolicy, node: Node, logger: logg
                     prediction_fields = {
                         "prediction_seq": prediction_seq,
                         "obs_stamp_ns": obs_stamp,
-                        "state_stamp_ns": state.stamp_ns,
+                        "state_stamp_ns": input_state.stamp_ns,
                         "camera_stamps": used_frame_stamps.copy(),
                         "inference_ms": (now - inference_started_ns) / 1e6,
                         "observation_age_s": age,

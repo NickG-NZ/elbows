@@ -20,6 +20,7 @@ class FluxObservations(HistoryObservations):
     def __init__(self, node: Node, cameras: dict[str, str]) -> None:
         super().__init__(node, cameras)
         self.samples: deque[Sample] = deque()
+        self.running_samples: deque[Sample] = deque()
 
     def poll(self) -> None:
         super().poll()
@@ -28,16 +29,26 @@ class FluxObservations(HistoryObservations):
         stamp = self.state.stamp_ns
         if self.samples and stamp <= self.samples[-1][0].stamp_ns:
             return
-        self.samples.append((self.state, dict(self.frames)))
-        while self.samples[0][0].stamp_ns < stamp - HISTORY * TICK_NS:
-            self.samples.popleft()
+        sample = (self.state, dict(self.frames))
+        self.append_sample(self.samples, sample)
+        if self.state.mode == "running":
+            if self.running_samples and self.running_samples[-1][0].plan_seq != self.state.plan_seq:
+                self.running_samples.clear()
+            self.append_sample(self.running_samples, sample)
 
-    def window(self) -> list[Sample]:
-        newest = self.samples[-1][0].stamp_ns
+    @staticmethod
+    def append_sample(samples: deque[Sample], sample: Sample) -> None:
+        samples.append(sample)
+        while samples[0][0].stamp_ns < sample[0].stamp_ns - HISTORY * TICK_NS:
+            samples.popleft()
+
+    def window(self, samples: deque[Sample] | None = None) -> list[Sample]:
+        samples = self.samples if samples is None else samples
+        newest = samples[-1][0].stamp_ns
         window = []
         for tick in reversed(range(HISTORY)):
             target = newest - tick * TICK_NS
-            sample = min(self.samples, key=lambda item: abs(item[0].stamp_ns - target))
+            sample = min(samples, key=lambda item: abs(item[0].stamp_ns - target))
             if abs(sample[0].stamp_ns - target) > TICK_NS // 2:
                 return []
             window.append(sample)
@@ -62,11 +73,30 @@ class FluxObservations(HistoryObservations):
             time.sleep(0.004)
 
     def make_request(self, mapping: JointMapping, frames: dict[str, ImageFrame], task: str, frequency: float) -> dict:
+        return self.pack_window(self.window(), mapping, task, frequency)
+
+    def executed_request(
+        self, seq: int, mapping: JointMapping, task: str, frequency: float, max_skew_ns: int
+    ) -> tuple[dict, JointState, dict[str, ImageFrame], int]:
+        if not self.running_samples or self.running_samples[-1][0].plan_seq != seq:
+            raise ValueError(f"missing running telemetry for FLUX plan {seq}")
+        window = self.window(self.running_samples)
+        if not window:
+            raise ValueError(f"FLUX plan {seq} lacks eight running samples at 30 Hz")
+        for state, frames in window:
+            stamps = [state.stamp_ns, *(frame.stamp_ns for frame in frames.values())]
+            if max(stamps) - min(stamps) > max_skew_ns:
+                raise ValueError(f"unsynchronized cameras in FLUX plan {seq}")
+        state, frames = window[-1]
+        stamp = min(state.stamp_ns, *(frame.stamp_ns for frame in frames.values()))
+        return self.pack_window(window, mapping, task, frequency), state, frames, stamp
+
+    @staticmethod
+    def pack_window(window: list[Sample], mapping: JointMapping, task: str, frequency: float) -> dict:
         if frequency != FPS:
             raise ValueError("FLUX SO-101 requires 30 Hz")
-        window = self.window()
         return {
-            "images": {slot: visual_pair(window[0][1][slot].rgb, frames[slot].rgb) for slot in CAMERAS},
+            "images": {slot: visual_pair(window[0][1][slot].rgb, window[-1][1][slot].rgb) for slot in CAMERAS},
             "state": np.stack([mapping.to_model(sample.q_meas) for sample, _ in window]),
             "command_history": np.stack([mapping.to_model(sample.q_cmd) for sample, _ in window]),
             "task": task,

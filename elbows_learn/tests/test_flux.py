@@ -97,3 +97,43 @@ def test_rig_request_keeps_measured_and_commanded_history_separate():
     for camera in CAMERAS:
         pixels = batch[f"images.{camera}"][0, :, 0, 0, 0]
         np.testing.assert_array_equal(pixels[[0, -1]], [0, HISTORY - 1])
+
+
+def test_executed_history_survives_settling_and_is_scoped_to_plan(monkeypatch):
+    pytest.importorskip("elbows_rt")
+    from elbows_learn.deploy.chunk_node import Observations
+    from elbows_learn.deploy.flux.robotd import FLUX, TICK_NS, FluxObservations
+
+    observations = object.__new__(FluxObservations)
+    observations.samples = deque()
+    observations.running_samples = deque()
+    observations.cameras = dict.fromkeys(CAMERAS)
+    monkeypatch.setattr(Observations, "poll", lambda self: None)
+    mapping = FLUX.mapping(np.ones(6), np.zeros(6), FLUX.joints)
+
+    def sample(tick, seq, mode):
+        stamp = tick * TICK_NS
+        observations.state = SimpleNamespace(
+            stamp_ns=stamp, plan_seq=seq, mode=mode, q_meas=np.full(6, tick), q_cmd=np.full(6, tick + 1)
+        )
+        observations.frames = {
+            k: SimpleNamespace(stamp_ns=stamp - 1, rgb=np.full((20, 20, 3), tick, dtype=np.uint8)) for k in CAMERAS
+        }
+        observations.poll()
+
+    for tick in range(16):
+        sample(tick, 7, "running")
+    for tick in range(16, 40):
+        sample(tick, 7, "hold")
+    request, state, frames, stamp = observations.executed_request(7, mapping, "reach", 30, TICK_NS)
+    np.testing.assert_array_equal(request["state"][:, 0], np.arange(8, 16))
+    np.testing.assert_array_equal(request["command_history"][:, 0], np.arange(9, 17))
+    assert state.stamp_ns == 15 * TICK_NS and stamp == frames["scene"].stamp_ns == state.stamp_ns - 1
+    for camera in CAMERAS:
+        pixels = model_batch(request, "cpu")[f"images.{camera}"][0, :, 0, 0, 0]
+        np.testing.assert_array_equal(pixels[[0, -1]], [8, 15])
+    sample(40, 8, "running")
+    with pytest.raises(ValueError, match="missing running telemetry"):
+        observations.executed_request(7, mapping, "reach", 30, TICK_NS)
+    with pytest.raises(ValueError, match="lacks eight"):
+        observations.executed_request(8, mapping, "reach", 30, TICK_NS)
