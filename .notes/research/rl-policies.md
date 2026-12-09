@@ -80,6 +80,26 @@ Run all of them on pixel `reach`, scored by eval success rate and frames to reac
 | Freeze or fine-tune? | Scratch / frozen / fine-tuned for ResNet-18. Frozen / fine-tuned for each DINOv3 backbone. |
 | Does the BC warm start matter? | PPO from scratch vs BC → PPO |
 
+## Results: privileged-state teacher on `so101_catch_roll`
+
+The arm must leave a rolling cylinder (radius 2–4 cm, half-length 3–7 cm, 30–300 g) on the table and at rest. It
+moves as robotd drives it (`actuators_robotd.toml`). Recipe `so101_catch_roll_ppo`; local CPU, about 6k steps/s.
+
+Run 1 (2026-12-09) plateaued at 11.5M steps. Best checkpoint (8.4M), 256 episodes on fixed initial conditions:
+
+| Policy | At rest | Fell off | On the table, still moving |
+|---|---|---|---|
+| Arm held still | 15% | 80% | 5% |
+| PPO run 1 | 30% | 34% | 36% (median 0.06 m/s) |
+
+- It learned to swing round, reach down and pin the cylinder against the table with the gripper.
+- Roll speed dominates: 38% success and 22% falls when an untouched roll takes over 1.4 s to reach the edge; 16% and
+  59% under 1 s, which may be near what the servo model allows. Mass barely matters.
+- Evaluations over 128 episodes swing about ±5 points; compare checkpoints on fixed initial conditions.
+- Main gap: saved objects left moving just above the 0.03 m/s rest threshold. Recipe `so101_catch_roll_ppo_v2`
+  (smooth rest reward, 4 s episodes) targets it; not yet run. Next candidates: a curriculum from slow rolls, and a
+  penalty for hitting the table.
+
 ## Open decisions
 
 - **Renderer.** Accept slow CPU rendering for the first `reach` runs, or build a batch renderer first? Recommendation: CPU first. Build the batch renderer before moving to the SO-101.

@@ -2,6 +2,16 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-09: resizing a MuJoCo geom at runtime needs more than `geom_size`
+
+`so101_catch_roll` gives each env its own cylinder size and mass by writing them into the shared MjModel before
+stepping that env. Setting `geom_size`, `geom_rbound`, `geom_aabb`, mass and inertia wasn't enough: a cylinder
+enlarged from 3 to 4 cm radius rested 1 cm into the table. The body's bounding-volume node (`bvh_aabb`) still held
+the old extent and gated collision. `dof_M0`, `dof_invweight0`, `body_invweight0` and `dof_length` were stale too.
+
+- When changing compiled model fields at runtime, diff every numeric array against a model compiled with the new
+  values. `test_resized_body_matches_a_model_compiled_at_that_size` does this for `FreeBody`.
+
 ## 2026-12-06: bringing up a second VLA (GR00T N1.7) on the SO-101
 
 - **Read the training data before trusting a checkpoint's model card.** robocurve's GR00T card didn't
