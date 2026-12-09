@@ -1,6 +1,6 @@
 # FLUX 3 Action on the SO-101
 
-The GPU server runs the pinned Black Forest Labs SO-101 checkpoint on Modal. The client on the robot host reads measured and commanded positions and both cameras from robotd. At each inference it samples eight ticks at 30 Hz. The model encodes the first and last visual snapshots. The client resizes these to 320 × 240 RGB and sends them as quality-90 JPEGs to limit upload latency. The upstream loader applies the checkpoint's saved normalization and returns 42 absolute six-joint targets. The SO-101 configuration plays the first six per plan (0.20 s), then waits 0.50 s before collecting the next observation.
+The GPU server runs the pinned Black Forest Labs SO-101 checkpoint on Modal. The client on the robot host reads measured and commanded positions and both cameras from robotd. At each inference it samples eight ticks at 30 Hz. The model encodes the first and last visual snapshots. The client resizes these to 320 × 240 RGB and sends them as quality-90 JPEGs to limit upload latency. The upstream loader applies the checkpoint's saved normalization and returns 42 absolute six-joint targets. The SO-101 configuration plays the first 16 per plan (0.53 s), then waits 0.50 s before collecting the next observation.
 
 ## Deploy and test
 
