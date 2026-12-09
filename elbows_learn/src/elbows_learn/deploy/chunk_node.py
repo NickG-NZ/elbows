@@ -15,10 +15,14 @@ import tomllib
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, TypeVar, cast
 
 import numpy as np
+from elbows_sim.core.actuators import PositionServo
+from elbows_sim.core.setpoint import SetpointProfile
+from elbows_sim.formats.actuators import load_actuators
 
 from elbows_learn.deploy.diagnostics import policy_diagnostics
 from elbows_learn.deploy.joints import JointOrder
@@ -182,6 +186,35 @@ def constrain_actions(
         step = max_step * min(k, len(actions) + 1 - k, ramp_steps) / ramp_steps
         waypoints[k] = np.clip(target, previous - step, previous + step)
     return waypoints
+
+
+def load_response_filter(path: Path, joints: list[str]) -> SetpointProfile:
+    servos = load_actuators(path, joints)
+    frequencies, damping = [], []
+    for joint in joints:
+        servo = servos[joint]
+        if not isinstance(servo, PositionServo):
+            raise TypeError(f"{joint} requires a position servo for command filtering")
+        frequencies.append(servo.response_frequency)
+        damping.append(servo.response_damping)
+    parameters = np.array([frequencies, damping])
+    if not np.isfinite(parameters).all() or np.any(parameters <= 0):
+        raise ValueError("command filtering requires positive finite servo frequencies and damping ratios")
+    zeros = np.zeros(len(joints))
+    return SetpointProfile(1, zeros, zeros, parameters[0], parameters[1])
+
+
+def filter_chunk(profile: SetpointProfile, waypoints: np.ndarray, dt: float) -> np.ndarray:
+    """Start at rest in Hold, tracking the bounded plan with the fitted servo response."""
+    profile.reset([0], waypoints[:1])
+    filtered = np.empty_like(waypoints[1:])
+    # Follow robotd's linear interpolation with integration steps of at most 5 ms.
+    steps = int(np.ceil(dt / 0.005))
+    for i, (start, end) in enumerate(pairwise(waypoints)):
+        for tick in range(1, steps + 1):
+            position = profile.step_response(start + (end - start) * (tick / steps), dt / steps)
+        filtered[i] = position[0]
+    return filtered
 
 
 class Observations:
@@ -442,6 +475,13 @@ def _run(args: argparse.Namespace, policy: ChunkPolicy, node: Node, logger: logg
     logger.info("Reading robot description", extra={"fields": {"event": "robot_describe"}})
     description = node.call("describe")
     mapping = policy.mapping(config["mapping"]["scale"], config["mapping"]["offset"], description["joints"])
+
+    response_filter = None
+    if filter_path := config.get("actuator_response_filter"):
+        if not stop_start:
+            raise ValueError("actuator_response_filter requires stop_start execution")
+        setup_dir = args.setup if args.setup.is_dir() else args.setup.parent
+        response_filter = load_response_filter(setup_dir / filter_path, description["joints"])
 
     def make_request(state: JointState, frames: dict[str, ImageFrame]) -> dict:
         """Pack one observation, using the same input shapes for warm-up and execution."""
@@ -785,8 +825,18 @@ def _run(args: argparse.Namespace, policy: ChunkPolicy, node: Node, logger: logg
                     try:
                         actions = crossfade(previous_plan, current.stamp_ns, dt_ns, actions, blend_steps)
                         waypoints = constrain_actions(
-                            actions, current.q_cmd, lower, upper, max_speed / frequency, ramp_steps
+                            actions,
+                            current.q_cmd,
+                            lower,
+                            upper,
+                            max_speed / frequency,
+                            1 if response_filter else ramp_steps,
                         )
+                        if response_filter is not None:
+                            filtered = filter_chunk(response_filter, waypoints, dt_ns * 1e-9)
+                            waypoints = constrain_actions(
+                                filtered, current.q_cmd, lower, upper, max_speed / frequency, ramp_steps
+                            )
                     except ValueError as error:
                         logger.error(
                             "Prediction rejected: %s",
