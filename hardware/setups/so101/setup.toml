@@ -118,6 +118,8 @@ scale = [57.309771156, -57.309771156, 57.309771156, 57.309771156, 57.309771156, 
 offset = [3.96, 88.285714286, 97.076923077, -0.175824176, -3.516483516, 9.665955934613]
 
 [policies.flux]
+speed_scale = 0.5  # fraction of robotd commanded speed limit
+ramp_steps = 4     # taper the step limit at both ends of each chunk
 frequency = 30
 execution_mode = "stop_start"
 actions_per_chunk = 16

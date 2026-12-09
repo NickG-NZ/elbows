@@ -168,6 +168,7 @@ def constrain_actions(
     lower: np.ndarray,
     upper: np.ndarray,
     max_step: float,
+    ramp_steps: int = 1,
 ) -> np.ndarray:
     """Start at the bounded current command and limit each subsequent step toward its bounded target."""
     if actions.ndim != 2 or actions.shape[1:] != commanded.shape or not len(actions) or not np.isfinite(actions).all():
@@ -178,7 +179,8 @@ def constrain_actions(
     waypoints[0] = np.clip(commanded, lower, upper)
     for k, target in enumerate(np.clip(actions, lower, upper), 1):
         previous = waypoints[k - 1]
-        waypoints[k] = np.clip(target, previous - max_step, previous + max_step)
+        step = max_step * min(k, len(actions) + 1 - k, ramp_steps) / ramp_steps
+        waypoints[k] = np.clip(target, previous - step, previous + step)
     return waypoints
 
 
@@ -403,11 +405,18 @@ def _run(args: argparse.Namespace, policy: ChunkPolicy, node: Node, logger: logg
         raise ValueError(f"configure {joint_count} finite joint bounds with lower < upper")
     frequency = float(config.get("frequency", policy.frequency))
     max_speed = float(limits.get("max_speed", 0.5))
+    speed_scale = float(config.get("speed_scale", 1.0))
+    if not 0 < speed_scale <= 1:
+        raise ValueError("speed_scale must be in (0, 1]")
+    max_speed *= speed_scale
     max_age = float(limits.get("max_observation_age", 0.45))
     max_skew = float(limits.get("max_observation_skew", 0.1))
     stop_start = config.get("execution_mode", "continuous") == "stop_start"
     if config.get("execution_mode", "continuous") not in ("continuous", "stop_start"):
         raise ValueError("execution_mode must be continuous or stop_start")
+    ramp_steps = config.get("ramp_steps", 1)
+    if type(ramp_steps) is not int or ramp_steps < 1 or (ramp_steps > 1 and not stop_start):
+        raise ValueError("ramp_steps must be a positive integer and requires stop_start when greater than one")
     if args.chunks is not None and (args.chunks < 1 or not stop_start):
         raise ValueError("--chunks requires stop_start mode and a positive count")
     # A prediction may be as old as robotd's plan-age limit allows. In continuous mode the actions
@@ -775,7 +784,9 @@ def _run(args: argparse.Namespace, policy: ChunkPolicy, node: Node, logger: logg
                         continue
                     try:
                         actions = crossfade(previous_plan, current.stamp_ns, dt_ns, actions, blend_steps)
-                        waypoints = constrain_actions(actions, current.q_cmd, lower, upper, max_speed / frequency)
+                        waypoints = constrain_actions(
+                            actions, current.q_cmd, lower, upper, max_speed / frequency, ramp_steps
+                        )
                     except ValueError as error:
                         logger.error(
                             "Prediction rejected: %s",
