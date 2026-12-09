@@ -12,6 +12,12 @@ A well-executed project demonstrating:
 - Diagnose failures and improve generalisation.
 - Deploy the resulting policy on physical hardware.
 
+## Core ML Skills
+
+- **Ablations.** Isolate the contribution of a design choice through controlled comparisons.
+- **Evaluations.** Measure task success and generalisation on held-out scenarios in simulation and on hardware.
+- **Architectural judgement.** Choose representations, architectures and learning algorithms that fit the task, available data and control latency budget.
+
 ## Nick’s hypotheses
 
 1. Better simulation and sim-to-real transfer will make skills learned in simulation useful on hardware.
