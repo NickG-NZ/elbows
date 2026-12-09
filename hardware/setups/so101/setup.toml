@@ -128,7 +128,7 @@ scene = "scene_camera"
 wrist = "wrist_camera"
 
 [policies.flux.mapping]
-verified = false
+verified = true
 # Current LeRobot degrees relative to each swept range midpoint, gripper 0..100.
 # Derived from this rig's sim_center, direction, min/max ticks, and ticks_per_rev.
 scale = [57.309771156, 57.309771156, 57.309771156, 57.309771156, 57.309771156, 43.722243253]
