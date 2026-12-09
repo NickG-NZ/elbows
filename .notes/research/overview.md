@@ -2,6 +2,16 @@
 
 How can a robot learn useful tasks from limited data and stay in control as the world changes? Picking up a mug while steadying a bottle it accidentally knocks is one test.
 
+## Ideal core outcome
+
+A well-executed project demonstrating:
+
+- Train a modern visuomotor policy using imitation learning.
+- Implement RL fine-tuning or post-training.
+- Design meaningful experiments and evaluate policy performance.
+- Diagnose failures and improve generalisation.
+- Deploy the resulting policy on physical hardware.
+
 ## Nick’s hypotheses
 
 1. Better simulation and sim-to-real transfer will make skills learned in simulation useful on hardware.
