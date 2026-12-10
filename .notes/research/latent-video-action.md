@@ -2,6 +2,8 @@
 
 Part of the [System 1 investigation](system-1.md). Can a lightweight SO-101 policy learn from video what a successful maneuver looks like, then act on a compact representation of that future at 30 Hz? Object stabilization is the first application. The longer-term interest is whether more interaction data can extend the same architecture to other skills.
 
+The [next pickup experiments](#next-pickup-experiments) cover real-camera augmentation and randomized simulation.
+
 ## Motivation
 
 **Nick’s proposal.** Video generation is useful supervision. At execution time, a planner could generate a short sequence of latents and an inverse dynamics model could read them directly to command the full arm and gripper. A still smaller representation might make the future itself cheaper to generate. The action head should keep responding to fresh observations while the planner runs asynchronously. Giving the planner access to its previous plan, or the portion still ahead, is an additional possibility.
@@ -307,3 +309,21 @@ The converter now follows the first established lift until the first loss of two
 **0/102 converted recordings** passed from either start. Six of the earlier 63 selected replays finished settled in the tray despite failing the controlled-release check. Keep the converted set out of the positive carry-and-place training pool. The local per-start outcomes are in `runs/so101-lego-lift/reconstruction/placement-v1/manifest.json`.
 
 **21/26 scripted demonstrations** passed the same contact, release and settling checks (14 train, two validation, five test). The scripted opening phase supplies the intended release time. The complete `train-03` replay shows release over the tray at 7.0 s and withdrawal, with the green brick resting 15 mm from the tray center. The original expert RGB archives stop before opening, so they cover approach and lift only. The full-placement audit for each episode is in `runs/so101-lego-lift/placement-audit-expert-v2/manifest.json`.
+
+## Next pickup experiments
+
+Nick proposes two behavior-cloning experiments. The real-data policy trained on 90 SO-100 demonstrations. The simulated expert produced 21 verified placements, but all 26 attempts came from two layouts with the blocks shifted together by only a few millimetres. That leaves little evidence that a policy could generalize to independently placed objects.
+
+### 1. Real-camera augmentation and a few demonstrations on Nick’s SO-101
+
+Train on the original 90 demonstrations with randomized lighting, exposure, zoom and crop. Apply one sampled transform across each observation sequence so augmentation preserves motion cues. Compare the existing real-data baseline, augmentation alone, and augmentation plus a few successful demonstrations Nick records on his own robot. Record the deployment camera, measured joints and issued commands together, and map both robots’ joint conventions into the policy’s coordinates. Evaluate all three on the same fresh physical layouts. Count completed placements per attempt and record whether failures occurred during approach, grasp, carry or release.
+
+**Horizontal flips are a separate ablation.** Nick suggested inverting the wrist measurement to match the mirrored gripper. Mirroring the camera image alone leaves the physical joint readings and commands unchanged. For a physically mirrored maneuver, derive the mapping for both the measured joint history and action targets, accounting for joint zeros, base rotation and wrist roll. Check representative poses and motion directions with forward kinematics and a simulator render before training on mirrored trajectories.
+
+### 2. Train on more than 200 varied, successful simulated placements
+
+Generate independent scenes with different block counts, target and distractor colors, individual XY positions and orientations, and arm starting poses. As colors vary, use the expert’s existing rule of picking the block closest to the tray. Align the grasp with that block’s orientation. Sample nonoverlapping layouts in the arm’s working region, solve IK for the approach, grasp and carry, and reject candidates whose waypoint errors or joint limits make them infeasible.
+
+Count a trajectory toward the **target of over 200 successes** only after the expert carries the block, opens over the tray and withdraws while the block stays settled. Export every phase, including release and withdrawal. Log attempted layouts, IK rejections and physical failures alongside successes so we can see which positions and angles survived selection. Start with jaw–block sliding friction at 1.15. If secure grasps still slip, test a modest increase on matched scenes and record its effect.
+
+Train a sim-only policy on the verified trajectories. Split by whole scene before training, then score closed-loop placements on held-out layouts across block counts, target positions and orientations.
