@@ -21,6 +21,7 @@ from typing import Any
 import msgpack
 import numpy as np
 import websockets
+from PIL import Image, UnidentifiedImageError
 from transport import ENCODING, decompress_request
 
 JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
@@ -65,8 +66,6 @@ def unpack(payload: bytes) -> dict:
 def decode_image(camera: str, image: Any) -> np.ndarray:
     """RGB uint8 [H, W, 3] from raw pixels or JPEG bytes."""
     if isinstance(image, bytes):
-        from PIL import Image, UnidentifiedImageError
-
         try:
             with Image.open(io.BytesIO(image)) as decoded:
                 if decoded.format != "JPEG" or decoded.width * decoded.height > MAX_IMAGE_PIXELS:

@@ -7,9 +7,15 @@ import xml.etree.ElementTree as ET
 from collections import deque
 from pathlib import Path
 
+import imageio.v2 as imageio
 import numpy as np
 import torch
 from elbows_learn.reactive.latent_head import LatentActionHead
+from elbows_sim.core.spec import SceneSpec
+from elbows_sim.robots.so101.robot import STOCK_URDF, so101_robot
+from elbows_sim.scenes import ARM_TABLETOP_PICK
+
+from elbows_sim import make_sim
 
 FPS = 30
 BRICKS = ("blue", "pink", "green")
@@ -28,8 +34,6 @@ def inside_basket(positions):
 
 
 def scene_file(path):
-    from elbows_sim.scenes import ARM_TABLETOP_PICK
-
     tree = ET.parse(ARM_TABLETOP_PICK)
     world = tree.find("worldbody")
     world.find("site[@name='robot_mount']").set("pos", "-0.035 0 0")
@@ -95,8 +99,6 @@ def scene_file(path):
 
 
 def pickup_robot(work):
-    from elbows_sim.robots.so101.robot import STOCK_URDF, so101_robot
-
     tree = ET.parse(STOCK_URDF)
     tree.find("material[@name='3d_printed']/color").set("rgba", "0.82 0.83 0.80 1")
     for mesh in tree.iter("mesh"):
@@ -107,8 +109,6 @@ def pickup_robot(work):
 
 
 def pickup_scene(work, joints):
-    from elbows_sim.core.spec import SceneSpec
-
     xml = work / "scene.xml"
     scene_file(xml)
     return SceneSpec(
@@ -184,10 +184,6 @@ class Policy:
 
 
 def trial(work, cfg, policy, live):
-    import imageio.v2 as imageio
-
-    from elbows_sim import make_sim
-
     out = work / "out"
     scene = pickup_scene(work, cfg["joints"])
     lo, hi = np.array(cfg["lower"]), np.array(cfg["upper"])

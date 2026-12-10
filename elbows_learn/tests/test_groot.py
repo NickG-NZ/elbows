@@ -14,9 +14,11 @@ import pytest
 pytest.importorskip("msgpack")
 pytest.importorskip("websockets")
 
-from elbows_learn.deploy import chunk_node
+import websockets
+from elbows_learn.deploy import chunk_node, chunk_sim
 from elbows_learn.deploy import protocol as shared_protocol
 from elbows_learn.deploy.groot import robotd as groot
+from PIL import Image
 
 STEPS = 16
 
@@ -106,8 +108,6 @@ def test_server_joins_arm_and_gripper_actions(policy_server):
 @pytest.fixture
 def running_server(policy_server):
     """Serve FakePolicy through the real connection handler on a local port."""
-    import websockets
-
     policy = FakePolicy()
     ready, stop = Event(), Event()
     address = {}
@@ -269,8 +269,6 @@ offset = [0, 0, 0, 0, 0, 0]
 
 def test_sim_plays_chunks_through_the_rig_mapping(tmp_path, monkeypatch):
     pytest.importorskip("mujoco")
-    from elbows_learn.deploy import chunk_sim
-
     (tmp_path / "setup.toml").write_text("""[robotd]
 joints = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
 [robotd.plan]
@@ -308,8 +306,6 @@ offset = [0, 90, 90, 0, 0, 0]
     )  # fmt: skip
     summary = chunk_sim.run(arguments)
     assert len(requests) == 2
-    from PIL import Image
-
     assert Image.open(io.BytesIO(requests[0]["images"]["front"])).size == (64, 48)
     # Model-space state: rest pose through the mapping (shoulder lift negated, +90 offsets).
     np.testing.assert_allclose(

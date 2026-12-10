@@ -1,6 +1,7 @@
 """Single-camera, stride-one LEGO imitation with causal inputs and validation-based stopping."""
 
 import json
+import sys
 from pathlib import Path
 
 import torch
@@ -190,6 +191,4 @@ def run(source, output):
 
 
 if __name__ == "__main__":
-    import sys
-
     run(Path(sys.argv[1]), Path(sys.argv[2]))

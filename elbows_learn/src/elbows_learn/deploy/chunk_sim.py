@@ -32,6 +32,8 @@ from elbows_sim.scenes import ARM_TABLETOP_PICK
 from elbows_sim import make_sim
 
 from .chunk_node import ChunkPolicy, constrain_actions, load_setup, plan_position
+from .g05.robotd import G05
+from .groot.robotd import GROOT
 
 # robotd camera devices in the rig setups, and the sim cameras standing in for them.
 SIM_CAMERAS = {"scene_camera": "front", "wrist_camera": "wrist"}
@@ -42,9 +44,6 @@ VIDEO_FPS = 30
 
 
 def policies() -> dict[str, ChunkPolicy]:
-    from .g05.robotd import G05
-    from .groot.robotd import GROOT
-
     return {policy.name: policy for policy in (G05, GROOT)}
 
 

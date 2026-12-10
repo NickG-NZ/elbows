@@ -23,7 +23,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import torch
-from torch import nn
+from jaxtyping import Float
+from torch import Tensor, nn
 
 from elbows_sim import VecEnv
 
@@ -48,18 +49,18 @@ class TrainResult:
 
 @dataclass
 class Rollout:
-    """One iteration's experience: [rollout_steps, num_envs, ...] per field."""
+    """One iteration's experience."""
 
-    observations: torch.Tensor
-    actions: torch.Tensor
-    log_probs: torch.Tensor
-    rewards: torch.Tensor
-    dones: torch.Tensor
-    values: torch.Tensor
+    observations: Float[Tensor, "rollout_steps num_envs obs_dim"]
+    actions: Float[Tensor, "rollout_steps num_envs act_dim"]
+    log_probs: Float[Tensor, "rollout_steps num_envs"]
+    rewards: Float[Tensor, "rollout_steps num_envs"]
+    dones: Float[Tensor, "rollout_steps num_envs"]
+    values: Float[Tensor, "rollout_steps num_envs"]
 
     @classmethod
     def allocate(cls, steps: int, num_envs: int, obs_dim: int, act_dim: int, device: torch.device) -> Rollout:
-        def zeros(*shape: int) -> torch.Tensor:
+        def zeros(*shape: int) -> Tensor:
             return torch.zeros(steps, num_envs, *shape, device=device)
 
         return cls(zeros(obs_dim), zeros(act_dim), zeros(), zeros(), zeros(), zeros())
@@ -93,10 +94,10 @@ class BestPolicy:
 
 
 def collect(
-    env: VecEnv, model: ActorCritic, rollout: Rollout, observation: torch.Tensor, cfg: PPOConfig
-) -> tuple[torch.Tensor, dict[str, list[torch.Tensor]]]:
+    env: VecEnv, model: ActorCritic, rollout: Rollout, observation: Float[Tensor, "num_envs obs_dim"], cfg: PPOConfig
+) -> tuple[Float[Tensor, "num_envs obs_dim"], dict[str, list[Float[Tensor, " finished"]]]]:
     """Fill `rollout` from `observation` on; the next observation and finished episodes' stats."""
-    episode_stats: dict[str, list[torch.Tensor]] = {}
+    episode_stats: dict[str, list[Float[Tensor, " finished"]]] = {}
     with torch.no_grad():
         for t in range(cfg.rollout_steps):
             model.norm.update(observation)
@@ -118,8 +119,8 @@ def collect(
 
 
 def advantages_and_returns(
-    model: ActorCritic, rollout: Rollout, observation: torch.Tensor, cfg: PPOConfig
-) -> tuple[torch.Tensor, torch.Tensor]:
+    model: ActorCritic, rollout: Rollout, observation: Float[Tensor, "num_envs obs_dim"], cfg: PPOConfig
+) -> tuple[Float[Tensor, "rollout_steps num_envs"], Float[Tensor, "rollout_steps num_envs"]]:
     """Generalised advantage estimates and value targets for the rollout."""
     with torch.no_grad():
         next_value = model.value(model.norm(observation))
@@ -138,8 +139,8 @@ def update(
     model: ActorCritic,
     optimizer: torch.optim.Optimizer,
     rollout: Rollout,
-    advantages: torch.Tensor,
-    returns: torch.Tensor,
+    advantages: Float[Tensor, "rollout_steps num_envs"],
+    returns: Float[Tensor, "rollout_steps num_envs"],
     cfg: PPOConfig,
 ) -> dict[str, float] | None:
     """PPO's clipped update over the rollout. Averages of its diagnostics, or None if a loss was non-finite (the
@@ -192,7 +193,7 @@ def update(
     return diagnostics
 
 
-def explained_variance(values: torch.Tensor, returns: torch.Tensor) -> float:
+def explained_variance(values: Float[Tensor, "*batch"], returns: Float[Tensor, "*batch"]) -> float:
     """How much of the returns' variance the value function explains: 1 is perfect, 0 is no better than a mean."""
     variance = returns.var()
     if variance == 0:

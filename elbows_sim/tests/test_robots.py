@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import math
 import struct
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
+from elbows_sim.backends.mujoco_cpu import MujocoSim
 from elbows_sim.core.actuators import DCMotor, PositionServo
+from elbows_sim.core.spec import BodyCamera, SceneSpec
 from elbows_sim.formats import load_actuators, urdf_joints
 from elbows_sim.robots import SO101_STOCK_URDF, so101_robot
 from elbows_sim.robots.so101 import STOCK_HARD_STOPS
+from elbows_sim.scenes import ARM_TABLETOP, ARM_TABLETOP_PICK
 from elbows_sim.tasks import So101Dance, So101Pose
 
 from elbows_sim import TaskEnv, available_backends, make_sim
@@ -303,10 +307,6 @@ def _make_with_stops(path, clip=False):
 
 
 def _make_with_robot(r):
-    from elbows_sim.backends.mujoco_cpu import MujocoSim
-    from elbows_sim.core.spec import SceneSpec
-    from elbows_sim.scenes import ARM_TABLETOP
-
     return MujocoSim(SceneSpec("x", {"mjcf": ARM_TABLETOP}, STOCK_JOINTS, robot=r), num_envs=1)
 
 
@@ -392,9 +392,6 @@ def test_action_of_inverts_set_action():
 
 
 def test_wrist_camera_rides_on_the_gripper():
-    from elbows_sim.core.spec import SceneSpec
-    from elbows_sim.scenes import ARM_TABLETOP_PICK
-
     robot = so101_robot(wrist_camera=True)
     scene = SceneSpec(
         name="pick", assets={"mjcf": ARM_TABLETOP_PICK}, actuated_joints=STOCK_JOINTS, cameras=("front", "wrist"),
@@ -411,9 +408,5 @@ def test_wrist_camera_rides_on_the_gripper():
     assert torch.equal(sim.render("front", env, width=64, height=48), front) is False  # the arm moved in view
     assert sim.frame_pos("cube")[0, 2] > 0  # the cube rests on the table
     with pytest.raises(KeyError, match="no link"):
-        from dataclasses import replace
-
-        from elbows_sim.core.spec import BodyCamera
-
         bad = replace(robot, cameras=(BodyCamera("c", "no_such_link", (0, 0, 0)),))
         make_sim("mujoco", replace(scene, robot=bad, cameras=("front",)), num_envs=1)

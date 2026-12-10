@@ -11,20 +11,22 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 
 import torch
+from jaxtyping import Bool, Float, Int, UInt8
+from torch import Tensor
 
 from .sim import Sim
 from .spec import EnvSpec
 from .task import Task
 
-Obs = dict[str, torch.Tensor]
+Obs = dict[str, Float[Tensor, "num_envs ..."]]
 
 
 @dataclass
 class StepResult:
     obs: Obs  # for envs that just finished, this is the first obs of their next episode
-    reward: torch.Tensor  # [N]
-    terminated: torch.Tensor  # [N] bool, episode ended by the task (failure/success)
-    truncated: torch.Tensor  # [N] bool, episode ended by the time limit
+    reward: Float[Tensor, " num_envs"]
+    terminated: Bool[Tensor, " num_envs"]  # episode ended by the task (failure/success)
+    truncated: Bool[Tensor, " num_envs"]  # episode ended by the time limit
     info: dict = field(default_factory=dict)  # info["episode"]: stats of envs that finished this step
 
 
@@ -37,10 +39,12 @@ class VecEnv(ABC):
     def reset(self, seed: int | None = None) -> Obs: ...
 
     @abstractmethod
-    def step(self, action: torch.Tensor) -> StepResult: ...
+    def step(self, action: Float[Tensor, "num_envs action_dim"]) -> StepResult: ...
 
     @abstractmethod
-    def render(self, camera: str | None = None, env_ids: torch.Tensor | None = None, **kw) -> torch.Tensor: ...
+    def render(
+        self, camera: str | None = None, env_ids: Int[Tensor, " num_ids"] | None = None, **kw
+    ) -> UInt8[Tensor, "num_ids height width 3"]: ...
 
     def close(self) -> None:
         pass
@@ -71,7 +75,7 @@ class TaskEnv(VecEnv):
         self._reset_envs(torch.arange(self.num_envs, device=self.device))
         return self.task.observe(self.sim)
 
-    def step(self, action: torch.Tensor) -> StepResult:
+    def step(self, action: Float[Tensor, "num_envs action_dim"]) -> StepResult:
         action = action.to(self.device, torch.float32).clamp(-1.0, 1.0)
         self.sim.set_action(action)
         self.sim.step()
@@ -92,14 +96,16 @@ class TaskEnv(VecEnv):
             self._reset_envs(ids)
         return StepResult(self.task.observe(self.sim), reward, terminated, truncated, info)
 
-    def render(self, camera: str | None = None, env_ids: torch.Tensor | None = None, **kw) -> torch.Tensor:
+    def render(
+        self, camera: str | None = None, env_ids: Int[Tensor, " num_ids"] | None = None, **kw
+    ) -> UInt8[Tensor, "num_ids height width 3"]:
         camera = camera or self.task.scene.cameras[0]
         return self.sim.render(camera, env_ids, **kw)
 
     def close(self) -> None:
         self.sim.close()
 
-    def _reset_envs(self, ids: torch.Tensor) -> None:
+    def _reset_envs(self, ids: Int[Tensor, " num_ids"]) -> None:
         self.task.reset(self.sim, ids, self.rng)
         self.episode_len[ids] = 0
         self.episode_return[ids] = 0.0

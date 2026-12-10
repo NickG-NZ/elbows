@@ -17,6 +17,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import torch
+from jaxtyping import Bool, Float, Int
+from torch import Tensor
 
 from ..core.sim import Sim
 from ..core.spec import SceneSpec, TensorSpec
@@ -33,8 +35,8 @@ SHOULDER_JOINT = "shoulder_lift"
 
 class So101Pose(PoseTask, Task):
     instruction = "move the arm to the target pose"
-    # Each env's target joint positions (rad) [num_envs, joints], allocated in `bind`.
-    target: torch.Tensor
+    # Each env's target joint positions (rad), allocated in `bind`.
+    target: Float[Tensor, "num_envs num_joints"]
 
     def __init__(
         self,
@@ -79,13 +81,17 @@ class So101Pose(PoseTask, Task):
     def observation_spec(self) -> dict[str, TensorSpec]:
         return {"policy": TensorSpec((self.observation_size,))}
 
-    def in_goal_cone(self, sim: Sim, env_ids: torch.Tensor, poses: torch.Tensor) -> torch.Tensor:
+    def in_goal_cone(
+        self, sim: Sim, env_ids: Int[Tensor, " num_ids"], poses: Float[Tensor, "num_ids num_joints"]
+    ) -> Bool[Tensor, " num_ids"]:
         return self.contains_goal(poses)
 
-    def sample_goals(self, sim: Sim, env_ids: torch.Tensor, rng: torch.Generator) -> torch.Tensor:
+    def sample_goals(
+        self, sim: Sim, env_ids: Int[Tensor, " num_ids"], rng: torch.Generator
+    ) -> Float[Tensor, "num_ids num_joints"]:
         return self.draw_goals(len(env_ids), rng)
 
-    def reset(self, sim: Sim, env_ids: torch.Tensor, rng: torch.Generator) -> None:
+    def reset(self, sim: Sim, env_ids: Int[Tensor, " num_ids"], rng: torch.Generator) -> None:
         sim.reset(env_ids)
         self.target[env_ids] = self.sample_goals(sim, env_ids, rng)
         start = self.sample_pose(len(env_ids), rng)
@@ -93,13 +99,13 @@ class So101Pose(PoseTask, Task):
         # As if the previous step had held the start pose, so the first step's change isn't arbitrary.
         self.previous_action[env_ids] = sim.action_of(start)
 
-    def observe(self, sim: Sim) -> dict[str, torch.Tensor]:
+    def observe(self, sim: Sim) -> dict[str, Float[Tensor, "num_envs obs_dim"]]:
         return self.observe_joints(sim.joint_pos(), sim.joint_vel(), self.previous_action)
 
-    def _error(self, sim: Sim) -> torch.Tensor:
+    def _error(self, sim: Sim) -> Float[Tensor, " num_envs"]:
         return self.goal_error(sim.joint_pos())
 
-    def reward(self, sim: Sim, action: torch.Tensor) -> torch.Tensor:
+    def reward(self, sim: Sim, action: Float[Tensor, "num_envs num_joints"]) -> Float[Tensor, " num_envs"]:
         # Linear in the error so every distance has a gradient (a tanh alone is flat from ~1 rad, where random
         # poses start), plus a bonus near the target for precision; costs on joint speed and action changes.
         err = torch.linalg.norm(sim.joint_pos() - self.target, dim=-1)
@@ -108,6 +114,6 @@ class So101Pose(PoseTask, Task):
         self.previous_action = action.detach().clone()
         return -err + (1 - torch.tanh(5 * err)) - velocity_cost - action_rate_cost
 
-    def metrics(self, sim: Sim) -> dict[str, torch.Tensor]:
+    def metrics(self, sim: Sim) -> dict[str, Float[Tensor, " num_envs"]]:
         err = self._error(sim)
         return {"max_joint_error": err, "success": (err < self.success_threshold).float()}

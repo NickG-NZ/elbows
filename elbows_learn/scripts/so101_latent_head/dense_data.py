@@ -1,5 +1,6 @@
 """Cache one observed FLUX map per frame and construct overlapping causal examples within each episode."""
 
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -73,7 +74,5 @@ class Windows:
 
 
 if __name__ == "__main__":
-    import sys
-
     source = Path(sys.argv[1])
     encode(source, source / CACHE_NAME)

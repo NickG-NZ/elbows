@@ -1,8 +1,10 @@
+import asyncio
 from collections import deque
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import torch
 
 pytest.importorskip("websockets")
 pytest.importorskip("msgpack")
@@ -24,10 +26,6 @@ def request():
 
 
 def test_wire_history_and_snapshot_indices():
-    import asyncio
-
-    import torch
-
     observation = request()
 
     class Policy:

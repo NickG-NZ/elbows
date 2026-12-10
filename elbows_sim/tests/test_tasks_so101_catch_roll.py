@@ -2,7 +2,11 @@
 
 import math
 
+import mujoco
+import numpy as np
 import torch
+from elbows_sim.backends.mujoco_bodies import FreeBody
+from elbows_sim.scenes import ARM_TABLETOP_ROLL
 from elbows_sim.tasks.so101_catch_roll import OBJECT, So101CatchRoll, body_z_axis, horizontal_axis_quaternion
 
 from elbows_sim import TaskEnv, make_sim
@@ -84,10 +88,6 @@ def test_resets_roll_the_object_towards_the_edge_and_untouched_rolls_can_fall():
 
 def test_resized_body_matches_a_model_compiled_at_that_size():
     """Every numeric model array a resize touches matches what MuJoCo's compiler gives for that size and mass."""
-    import mujoco
-    import numpy as np
-    from elbows_sim.backends.mujoco_bodies import FreeBody
-    from elbows_sim.scenes import ARM_TABLETOP_ROLL
 
     xml = ARM_TABLETOP_ROLL.read_text()
     resized = mujoco.MjModel.from_xml_string(xml)

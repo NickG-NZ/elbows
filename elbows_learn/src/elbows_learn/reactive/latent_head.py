@@ -1,6 +1,7 @@
 """SO-101 imitation head for ordered spatial maps from FLUX's frozen video VAE."""
 
 import torch
+from jaxtyping import Float
 from torch import Tensor, nn
 
 
@@ -12,7 +13,12 @@ class LatentActionHead(nn.Module):
     output horizon predicts six offsets from the latest command, in dataset units.
     """
 
-    def __init__(self, robot_mean: Tensor, robot_scale: Tensor, delta_scale: Tensor):
+    def __init__(
+        self,
+        robot_mean: Float[Tensor, "*ticks robot_features"],
+        robot_scale: Float[Tensor, "*ticks robot_features"],
+        delta_scale: Float[Tensor, "*horizons 6"],
+    ):
         super().__init__()
         robot_mean, robot_scale = robot_mean.flatten(), robot_scale.flatten()
         if delta_scale.numel() == 6:
@@ -32,8 +38,13 @@ class LatentActionHead(nn.Module):
             nn.Linear(128, delta_scale.numel()),
         )
 
-    def forward(self, observed: Tensor, robot: Tensor, future: Tensor | None = None) -> Tensor:
-        """Return full-arm command offsets. Observed and future shapes are B,T,C,H,W."""
+    def forward(
+        self,
+        observed: Float[Tensor, "batch 2 96 height width"],
+        robot: Float[Tensor, "batch robot_dim"],
+        future: Float[Tensor, "batch 3 96 height width"] | None = None,
+    ) -> Float[Tensor, "batch *horizons 6"]:
+        """Return full-arm command offsets."""
         if (
             observed.ndim != 5
             or observed.shape[1:3] != (2, 96)

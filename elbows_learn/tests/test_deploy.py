@@ -1,12 +1,15 @@
 """Deploy controllers: the robot's joints give the sim's observation; goals and steps are checked."""
 
 import dataclasses
+import subprocess
+import sys
 
 import numpy as np
 import pytest
 import torch
 from elbows_learn.deploy.joints import JointObservation, limit_step
 from elbows_learn.deploy.so101_pose import So101PoseController, load_so101_pose
+from elbows_learn.deploy.so101_pose.sim import validate_in_sim
 from elbows_learn.recipes import RECIPES
 from elbows_learn.rl import MLPPolicy
 from elbows_learn.rl.ppo import ActorCritic
@@ -121,8 +124,6 @@ def test_previous_action_observation_matches_the_sims(tmp_path):
 
 def test_hardware_controller_never_imports_a_simulator(tmp_path):
     """Exercise loading, goal sampling and inference in a fresh simulator-free process."""
-    import subprocess
-    import sys
 
     checkpoint = save_checkpoint(tmp_path)
     script = """
@@ -164,8 +165,6 @@ def test_deployment_action_mapping_matches_sim(tmp_path, actuators):
 
 
 def test_deployment_sim_validation(tmp_path):
-    from elbows_learn.deploy.so101_pose.sim import validate_in_sim
-
     controller = load_so101_pose(save_checkpoint(tmp_path))
     result = validate_in_sim(controller, episodes=1, seed=0, max_step=0.02)
     assert 0 <= result["success"] <= 1

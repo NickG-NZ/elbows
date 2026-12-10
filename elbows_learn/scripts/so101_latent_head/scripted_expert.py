@@ -8,6 +8,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+import imageio.v2 as imageio
 import numpy as np
 import torch
 from elbows_sim.core.sim import Sim
@@ -193,8 +194,6 @@ def run(sim: Sim, ik: ArmIK, rig: dict, layout: str, video=None):
 
 
 def main():
-    import imageio.v2 as imageio
-
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--no-video", action="store_true")

@@ -5,6 +5,8 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from jaxtyping import Float
+from torch import Tensor
 
 
 class UrdfKinematics:
@@ -51,7 +53,7 @@ class UrdfKinematics:
             raise ValueError("URDF must have one root link")
         self.root = roots[0]
 
-    def positions(self, poses: torch.Tensor) -> dict[str, torch.Tensor]:
+    def positions(self, poses: Float[Tensor, "batch num_joints"]) -> dict[str, Float[Tensor, "batch 3"]]:
         """Link origins in the robot root frame for a batch of joint positions."""
         identity = torch.eye(4, device=poses.device, dtype=poses.dtype).expand(len(poses), 4, 4)
         frames = {self.root: identity}

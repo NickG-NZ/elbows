@@ -17,6 +17,8 @@ import math
 from pathlib import Path
 
 import torch
+from jaxtyping import Bool, Float, Int
+from torch import Tensor
 
 from ..core.sim import Sim
 from ..core.spec import SceneSpec, TensorSpec
@@ -109,12 +111,12 @@ class So101Dance(Task):
         self._contact = torch.zeros(num_envs, dtype=torch.bool, device=device)
 
     # --- reference -------------------------------------------------------------------------------
-    def reference(self, t: torch.Tensor) -> torch.Tensor:
-        """[N, joints] reference joint positions at times t [N] (seconds)."""
+    def reference(self, t: Float[Tensor, " num_envs"]) -> Float[Tensor, "num_envs num_joints"]:
+        """Reference joint positions at times `t` (seconds)."""
         waves = (self.amp * torch.sin(2 * math.pi * self.freq * t[:, None, None] + self.phase)).sum(-1)
         return (self.home + waves).clamp(self.lo, self.hi)
 
-    def _sample(self, ids: torch.Tensor, rng: torch.Generator) -> None:
+    def _sample(self, ids: Int[Tensor, " num_ids"], rng: torch.Generator) -> None:
         n, h, k = self.num_joints, self.harmonics, len(ids)
         u = lambda *s: torch.rand(*s, generator=rng).to(self.device)
         lo, hi = self.bpm
@@ -137,7 +139,7 @@ class So101Dance(Task):
         n = self.num_joints
         return {"policy": TensorSpec((3 * n + len(FUTURE_S) * n + 2 + 3,))}
 
-    def reset(self, sim: Sim, env_ids: torch.Tensor, rng: torch.Generator) -> None:
+    def reset(self, sim: Sim, env_ids: Int[Tensor, " num_ids"], rng: torch.Generator) -> None:
         sim.reset(env_ids)
         self._sample(env_ids, rng)
         self.t[env_ids] = 0.0
@@ -152,17 +154,17 @@ class So101Dance(Task):
         # Safety: any self-collision or contact with the floor/scene ends the episode.
         self._contact = sim.robot_contacts().sum(-1) > 0
 
-    def terminated(self, sim: Sim) -> torch.Tensor:
+    def terminated(self, sim: Sim) -> Bool[Tensor, " num_envs"]:
         return self._contact.clone()
 
-    def _normalise(self, q: torch.Tensor) -> torch.Tensor:
+    def _normalise(self, q: Float[Tensor, "num_envs num_joints"]) -> Float[Tensor, "num_envs num_joints"]:
         return (q - self._mid) / self._half
 
-    def _upright(self, sim: Sim) -> torch.Tensor:
+    def _upright(self, sim: Sim) -> Float[Tensor, " num_envs"]:
         """Cosine between the gripper axis and world up, in [-1, 1]."""
         return sim.frame_rot(EE_FRAME)[:, 2, EE_AXIS]
 
-    def observe(self, sim: Sim) -> dict[str, torch.Tensor]:
+    def observe(self, sim: Sim) -> dict[str, Float[Tensor, "num_envs obs_dim"]]:
         q = self._normalise(sim.joint_pos())
         ref = self._normalise(self.reference(self.t))
         future = [self._normalise(self.reference(self.t + dt)) - q for dt in FUTURE_S]
@@ -171,11 +173,11 @@ class So101Dance(Task):
         obs = [q, 0.1 * sim.joint_vel(), (ref - q) * self.danced, *[f * self.danced for f in future]]
         return {"policy": torch.cat([*obs, beat.sin()[:, None], beat.cos()[:, None], axis], dim=-1)}
 
-    def _tracking_error(self, sim: Sim) -> torch.Tensor:
+    def _tracking_error(self, sim: Sim) -> Float[Tensor, " num_envs"]:
         err = (sim.joint_pos() - self.reference(self.t)) * self.danced
         return torch.sqrt((err**2).sum(-1) / self.danced.sum())  # RMS over danced joints, rad
 
-    def reward(self, sim: Sim, action: torch.Tensor) -> torch.Tensor:
+    def reward(self, sim: Sim, action: Float[Tensor, "num_envs num_joints"]) -> Float[Tensor, " num_envs"]:
         err, up = self._tracking_error(sim), self._upright(sim)
         track = torch.exp(-((err / 0.15) ** 2))
         upright = torch.exp(-(1 - up) / 0.05)  # 1 when vertical, ~0.14 at 25 degrees off
@@ -186,7 +188,7 @@ class So101Dance(Task):
         r = (1 - w) * track + w * upright - 0.05 * smooth - 0.001 * (sim.joint_vel() ** 2).sum(-1)
         return r - self.contact_penalty * self._contact.float()
 
-    def metrics(self, sim: Sim) -> dict[str, torch.Tensor]:
+    def metrics(self, sim: Sim) -> dict[str, Float[Tensor, " num_envs"]]:
         steps = self._sums[:, 2].clamp_min(1)
         upright_cos = self._sums[:, 1] / steps
         return {

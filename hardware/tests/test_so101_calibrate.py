@@ -6,7 +6,7 @@ from hardware.feetech import FeetechBus, FeetechError
 from hardware.so101 import calibrate
 from hardware.so101.calibrate import Arm, RangeTracker, average_position, record, summarize, wrap
 
-from hardware import feetech
+from hardware import Calibration, feetech
 
 
 def test_packet_and_sign_magnitude():
@@ -130,8 +130,6 @@ def test_align_puts_the_cad_midpoint_at_the_real_midpoint(tmp_path):
 
 
 def test_realign_upgrades_a_version_2_file(tmp_path):
-    from hardware import Calibration
-
     data = {"joints": ["g"], "ids": [6], "homing_offset": [0], "center": [2048], "min": [1303], "max": [2794]}
     data |= {"direction": [1], "ticks_per_rev": 4096}
     path = Calibration("joint_ranges", 2, "motor_bus", data, method="hand sweep").save(tmp_path / "jr.toml")
@@ -155,8 +153,6 @@ def test_align_with_one_stop_puts_that_real_stop_at_the_cad_one():
 
 
 def test_measured_corrections_add_up_and_survive_realign(tmp_path):
-    from hardware import Calibration
-
     data = {"joints": ["e", "w"], "ids": [3, 4], "homing_offset": [0, 0], "center": [2048, 2048]}
     data |= {"min": [939, 879], "max": [3158, 3217], "direction": [1, -1], "ticks_per_rev": 4096}
     path = Calibration("joint_ranges", 3, "motor_bus", data, method="hand sweep").save(tmp_path / "jr.toml")

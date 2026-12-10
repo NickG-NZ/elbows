@@ -2,6 +2,17 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-10: Modal images that copy our source don't get our dependencies
+
+Adding `jaxtyping` to `elbows_sim` (for tensor shape annotations) would have broken the LEGO latent-head jobs: their
+images copy `elbows_sim`/`elbows_learn` source onto the FLUX upstream venv (`add_local_dir`,
+`add_local_python_source`) instead of installing our packages, so a new import-time dependency isn't there.
+
+- When adding a dependency to `elbows_sim` or `elbows_learn`, grep for `add_local_dir`/`add_local_python_source` and
+  install it in those images too (`scripts/so101_latent_head/modal_app.py`, `rollout_modal.py`).
+- Server images that load only single files (`g05/upstream.py`, `groot/policy_server.py`) must stay free of
+  package imports; their inline imports are deliberate.
+
 ## 2026-12-09: resizing a MuJoCo geom at runtime needs more than `geom_size`
 
 `so101_catch_roll` gives each env its own cylinder size and mass by writing them into the shared MjModel before
@@ -355,3 +366,7 @@ Physical alignment across two separately calibrated arms is a separate source of
 ## 2026-12-09: SO-101 LEGO grasp in simulation
 
 The SO-101 tool reference lies on the fixed jaw. A waypoint at the brick center can look accurate while the brick slips on lift. For the axis-aligned 16 mm-wide brick in the LEGO evaluation, a lateral tool offset of 11 mm and a 22° angled approach allowed the two jaws to carry it. Check which bodies contact the brick at release and after the arm withdraws. A brick can clear the table and still land outside the basket.
+
+## 2026-12-10: test feedback in a command-conditioned imitation head
+
+For a head that predicts offsets from its previous target, score a one-second replay with the head's own targets fed back into the history. Keep the recorded camera frames and measured joints aligned, and compare with accumulating the same head's outputs while supplying demonstrator command history. A stationary segment makes drift immediately visible. Then allow the simulated arm to respond to the commands and check the physical outcome.

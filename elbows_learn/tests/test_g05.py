@@ -1,23 +1,42 @@
 """Hardware-free contract tests for the G0.5 adapter."""
 
-from threading import Thread
+import time
+import zlib
+from threading import Thread, get_ident
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 try:
     import msgpack
+    from elbows_learn.deploy import chunk_node
+    from elbows_learn.deploy import protocol as shared_protocol
     from elbows_learn.deploy.chunk_node import (
+        clock_ns,
         constrain_actions,
+        load_setup,
         remaining_actions,
         require_fresh,
+        require_stationary,
+        run,
         setup_robot_name,
     )
+    from elbows_learn.deploy.g05 import robotd as g05
     from elbows_learn.deploy.g05.protocol import PolicyClient, pack, unpack
     from elbows_learn.deploy.g05.robotd import G05, JOINTS
     from websockets.sync.server import serve
 except ImportError:
     pytest.skip("requires the g05 extra", allow_module_level=True)
+
+from elbows_learn.deploy.transport import (
+    ENCODING,
+    MAX_MESSAGE_BYTES,
+    MAX_OBSERVATION_BYTES,
+    PREFIX,
+    compress_request,
+    decompress_request,
+)
 
 
 def test_upstream_numpy_wire_format():
@@ -35,8 +54,6 @@ def test_upstream_numpy_wire_format():
 
 @pytest.mark.parametrize("compressed", [False, True])
 def test_cached_server_steps_become_chunk(compressed):
-    from elbows_learn.deploy.transport import ENCODING, decompress_request
-
     requests = []
 
     def handler(socket):
@@ -128,14 +145,6 @@ def test_actions_elapsed_during_inference_are_skipped():
 def test_runner_reads_topics_and_publishes_only_when_requested(
     tmp_path, monkeypatch, execute, stale, frozen_cameras, stop_start, single_chunk
 ):
-    import time
-    from types import SimpleNamespace
-
-    from elbows_learn.deploy import chunk_node
-    from elbows_learn.deploy.chunk_node import clock_ns, run
-    from elbows_learn.deploy.g05 import robotd as g05
-    from elbows_learn.deploy.g05.robotd import G05, JOINTS
-
     config = tmp_path / "setup.toml"
     config.write_text("""[robotd]
 joints = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
@@ -161,7 +170,6 @@ offset = [0, 0, 0, 0, 0, 0]
     if stale:
         config.write_text(config.read_text().replace("[robotd.plan]", "[robotd.plan]\nmax_obs_age_ms = 8"))
     plans, calls, requests, diagnostics, predictions = [], [], [], [], []
-    from threading import get_ident
 
     main_thread = get_ident()
 
@@ -316,9 +324,6 @@ offset = [0, 0, 0, 0, 0, 0]
 
 
 def test_setup_uses_robotd_limits_in_policy_joint_order(tmp_path):
-    from elbows_learn.deploy.chunk_node import load_setup
-    from elbows_learn.deploy.g05.robotd import G05, JOINTS
-
     path = tmp_path / "setup.toml"
     path.write_text("""[robotd]
 joints = ['gripper', 'wrist_roll', 'wrist_flex', 'elbow_flex', 'shoulder_lift', 'shoulder_pan']
@@ -347,8 +352,6 @@ frequency = 15
     [("wss://elbows-g05-serve.modal.run", True), ("wss://example.com", False), ("ws://localhost:8765", False)],
 )
 def test_modal_credentials_only_sent_to_secure_modal_endpoint(monkeypatch, url, authenticated):
-    from elbows_learn.deploy import protocol as shared_protocol
-
     monkeypatch.setenv("MODAL_KEY", "test-key")
     monkeypatch.setenv("MODAL_SECRET", "test-secret")
     captured = {}
@@ -373,8 +376,6 @@ def test_modal_credentials_only_sent_to_secure_modal_endpoint(monkeypatch, url, 
 
 
 def test_modal_compression_preserves_full_camera_observation():
-    from elbows_learn.deploy.transport import MAX_MESSAGE_BYTES, compress_request, decompress_request
-
     rng = np.random.default_rng(42)
     observation = {
         "images": {
@@ -392,10 +393,6 @@ def test_modal_compression_preserves_full_camera_observation():
 
 
 def test_compressed_observation_rejects_truncation_and_expansion():
-    import zlib
-
-    from elbows_learn.deploy.transport import MAX_OBSERVATION_BYTES, PREFIX, compress_request, decompress_request
-
     with pytest.raises(ValueError, match="invalid"):
         decompress_request(compress_request(b"observation")[:-1])
     with pytest.raises(ValueError, match="8 MiB"):
@@ -420,10 +417,6 @@ def test_mapping_reorders_both_directions_and_preserves_unmapped_commands():
 
 
 def test_stop_start_rejects_motion_or_loss_of_hold():
-    from types import SimpleNamespace
-
-    from elbows_learn.deploy.chunk_node import require_stationary
-
     observed = SimpleNamespace(q_meas=np.zeros(6), mode="hold")
     current = SimpleNamespace(q_meas=np.full(6, np.deg2rad(1)), mode="hold")
     require_stationary(observed, current, require_hold=True)

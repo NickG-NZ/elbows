@@ -3,6 +3,8 @@
 from pathlib import Path
 
 import torch
+from jaxtyping import Bool, Float
+from torch import Tensor
 
 from ..core.kinematics import UrdfKinematics
 from ..formats.urdf import urdf_joints
@@ -26,7 +28,7 @@ class PoseTask:
     def observation_size(self) -> int:
         return (4 if self.observe_previous_action else 3) * self.num_joints
 
-    def goal_error(self, positions: torch.Tensor) -> torch.Tensor:
+    def goal_error(self, positions: Float[Tensor, "num_envs num_joints"]) -> Float[Tensor, " num_envs"]:
         return (positions - self.target).abs().max(dim=-1).values
 
     def __init__(
@@ -62,19 +64,19 @@ class PoseTask:
         self.target = torch.zeros(num_envs, self.num_joints, device=device)
         self.previous_action = torch.zeros_like(self.target)
 
-    def sample_pose(self, n: int, rng: torch.Generator) -> torch.Tensor:
-        """`n` random poses (rad) [n, joints], within `range_fraction` of each joint's range."""
+    def sample_pose(self, n: int, rng: torch.Generator) -> Float[Tensor, "n num_joints"]:
+        """`n` random poses (rad), within `range_fraction` of each joint's range."""
         u = torch.rand(n, self.num_joints, generator=rng) * 2 - 1
         return (self._mid.cpu() + self.range_fraction * self._half.cpu() * u).to(self.device)
 
-    def contains_goal(self, poses: torch.Tensor) -> torch.Tensor:
+    def contains_goal(self, poses: Float[Tensor, "n num_joints"]) -> Bool[Tensor, " n"]:
         """Whether each pose puts the gripper inside the goal cone, without changing state."""
         frames = self.kinematics.positions(poses)
         reach = frames[GRIPPER_FRAME] - frames[self.shoulder_frame]
         direction = reach / reach.norm(dim=-1, keepdim=True)
         return direction @ self.goal_cone_axis.to(direction.device) >= self.goal_cone_cos
 
-    def draw_goals(self, count: int, rng: torch.Generator) -> torch.Tensor:
+    def draw_goals(self, count: int, rng: torch.Generator) -> Float[Tensor, "count num_joints"]:
         """Draw target poses inside the goal cone."""
         goals = self.sample_pose(count, rng)
         pending = ~self.contains_goal(goals)
@@ -86,13 +88,16 @@ class PoseTask:
             pending[pending.clone()] = ~self.contains_goal(redraws)
         raise RuntimeError(f"no pose inside the goal cone after {MAX_GOAL_DRAWS} draws; widen the cone")
 
-    def _normalise(self, q: torch.Tensor) -> torch.Tensor:
+    def _normalise(self, q: Float[Tensor, "*batch num_joints"]) -> Float[Tensor, "*batch num_joints"]:
         return (q - self._mid) / self._half
 
     def observe_joints(
-        self, positions: torch.Tensor, velocities: torch.Tensor, previous_action: torch.Tensor | None = None
-    ) -> dict[str, torch.Tensor]:
-        """The observation from joint positions and velocities [num_envs, joints] (and, with
+        self,
+        positions: Float[Tensor, "num_envs num_joints"],
+        velocities: Float[Tensor, "num_envs num_joints"],
+        previous_action: Float[Tensor, "num_envs num_joints"] | None = None,
+    ) -> dict[str, Float[Tensor, "num_envs obs_dim"]]:
+        """The observation from joint positions and velocities (and, with
         `observe_previous_action`, the previous normalised action) alone, so a real robot's joint state gives the
         same observation as the sim's."""
         normalised = self._normalise(positions)

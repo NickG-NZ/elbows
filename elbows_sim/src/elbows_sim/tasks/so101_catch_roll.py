@@ -18,6 +18,8 @@ import math
 from pathlib import Path
 
 import torch
+from jaxtyping import Bool, Float, Int
+from torch import Tensor
 
 from ..core.sim import Sim
 from ..core.spec import SceneSpec, TensorSpec
@@ -36,22 +38,22 @@ TABLE_Y = (-0.32, 0.32)
 READY_POSE = (0.0, -0.55, 0.26, 1.4, 0.0, 0.6)
 
 
-def horizontal_axis_quaternion(axis: torch.Tensor) -> torch.Tensor:
-    """Quaternions (w, x, y, z) [n, 4] turning the body's z axis onto horizontal unit vectors `axis` [n, 3]: a
-    quarter turn about z × axis."""
+def horizontal_axis_quaternion(axis: Float[Tensor, "n 3"]) -> Float[Tensor, "n 4"]:
+    """Quaternions (w, x, y, z) turning the body's z axis onto horizontal unit vectors `axis`: a quarter turn
+    about z × axis."""
     turn_axis = torch.stack([-axis[:, 1], axis[:, 0], torch.zeros_like(axis[:, 0])], dim=-1)
     half = math.pi / 4
     return torch.cat([torch.full_like(axis[:, :1], math.cos(half)), math.sin(half) * turn_axis], dim=-1)
 
 
-def body_z_axis(quaternion: torch.Tensor) -> torch.Tensor:
-    """The body's z axis in world [n, 3] from orientation quaternions (w, x, y, z) [n, 4]."""
+def body_z_axis(quaternion: Float[Tensor, "n 4"]) -> Float[Tensor, "n 3"]:
+    """The body's z axis in world from orientation quaternions (w, x, y, z)."""
     w, x, y, z = quaternion.unbind(-1)
     return torch.stack([2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)], dim=-1)
 
 
-def distance_to_table_edge(position: torch.Tensor, direction: torch.Tensor) -> torch.Tensor:
-    """How far points [n, 2] travel along unit directions [n, 2] before leaving the table top."""
+def distance_to_table_edge(position: Float[Tensor, "n 2"], direction: Float[Tensor, "n 2"]) -> Float[Tensor, " n"]:
+    """How far points travel along unit directions before leaving the table top."""
     lower = torch.tensor([TABLE_X[0], TABLE_Y[0]], device=position.device)
     upper = torch.tensor([TABLE_X[1], TABLE_Y[1]], device=position.device)
     bound = torch.where(direction > 0, upper, lower)
@@ -138,10 +140,10 @@ class So101CatchRoll(Task):
         return {"policy": TensorSpec((3 * self.num_joints + 3 + 15 + 3,))}
 
     # --- reset ---------------------------------------------------------------------------------------------------
-    def reset(self, sim: Sim, env_ids: torch.Tensor, rng: torch.Generator) -> None:
+    def reset(self, sim: Sim, env_ids: Int[Tensor, " num_ids"], rng: torch.Generator) -> None:
         n = len(env_ids)
 
-        def uniform(bounds: tuple[float, float], *shape: int) -> torch.Tensor:
+        def uniform(bounds: tuple[float, float], *shape: int) -> Tensor:
             return bounds[0] + (bounds[1] - bounds[0]) * torch.rand(*shape if shape else (n,), generator=rng)
 
         sim.reset(env_ids)
@@ -176,7 +178,7 @@ class So101CatchRoll(Task):
         self.previous_action[env_ids] = sim.action_of(start)
 
     # --- observation ---------------------------------------------------------------------------------------------
-    def observe(self, sim: Sim) -> dict[str, torch.Tensor]:
+    def observe(self, sim: Sim) -> dict[str, Float[Tensor, "num_envs obs_dim"]]:
         positions = (sim.joint_pos() - self.joint_middle) / self.joint_half_range
         gripper = sim.frame_pos(GRIPPER_FRAME)
         state = sim.body_state(OBJECT)
@@ -202,16 +204,16 @@ class So101CatchRoll(Task):
         return {"policy": torch.cat(parts, dim=-1)}
 
     # --- outcome -------------------------------------------------------------------------------------------------
-    def _object(self, sim: Sim) -> tuple[torch.Tensor, torch.Tensor]:
-        """The object's position [n, 3] and speed [n]."""
+    def _object(self, sim: Sim) -> tuple[Float[Tensor, "num_envs 3"], Float[Tensor, " num_envs"]]:
+        """The object's position and speed."""
         state = sim.body_state(OBJECT)
         return state[:, :3], state[:, 7:10].norm(dim=-1)
 
-    def _on_table(self, position: torch.Tensor) -> torch.Tensor:
+    def _on_table(self, position: Float[Tensor, "num_envs 3"]) -> Bool[Tensor, " num_envs"]:
         """Whether the object hasn't dropped below the table top (it may be held above it)."""
         return position[:, 2] > -0.02
 
-    def reward(self, sim: Sim, action: torch.Tensor) -> torch.Tensor:
+    def reward(self, sim: Sim, action: Float[Tensor, "num_envs num_joints"]) -> Float[Tensor, " num_envs"]:
         position, speed = self._object(sim)
         on_table = self._on_table(position)
         if self.smooth_rest_speed is None:
@@ -230,11 +232,11 @@ class So101CatchRoll(Task):
         self.previous_action = action.detach().clone()
         return reward
 
-    def terminated(self, sim: Sim) -> torch.Tensor:
+    def terminated(self, sim: Sim) -> Bool[Tensor, " num_envs"]:
         position, _ = self._object(sim)
         return ~self._on_table(position)
 
-    def metrics(self, sim: Sim) -> dict[str, torch.Tensor]:
+    def metrics(self, sim: Sim) -> dict[str, Float[Tensor, " num_envs"]]:
         position, speed = self._object(sim)
         on_table = self._on_table(position)
         return {

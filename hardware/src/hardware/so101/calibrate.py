@@ -57,6 +57,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from serial.tools import list_ports
+
 from .. import feetech
 from ..calibration import Calibration, CalibrationError
 from ..feetech import TICKS_PER_REV, FeetechBus
@@ -385,8 +387,6 @@ def check(arm: Arm, cal: Calibration) -> None:
 
 
 def find_port(usb_serial: str) -> str:
-    from serial.tools import list_ports
-
     ports = [p.device for p in list_ports.comports() if p.serial_number == usb_serial]
     if not ports:
         raise SystemExit(f"no serial port with USB serial {usb_serial}; is the bus's board plugged in?")

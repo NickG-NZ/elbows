@@ -1,7 +1,10 @@
 """Run the frozen checkpoint in MuJoCo, or score synchronized real camera and joint windows."""
 
+import hashlib
+import json
 import subprocess
 import tempfile
+import tomllib
 from pathlib import Path
 
 import modal
@@ -14,7 +17,8 @@ dataset = modal.Volume.from_name("elbows-so101-lego-data")
 runtime = (
     base_image.apt_install("libosmesa6", "libgl1", "ffmpeg")
     .run_commands(
-        f"uv pip install --python {ROOT}/.venv/bin/python 'mujoco==4.0.1' 'imageio[ffmpeg]>=2.34' 'pillow>=10'"
+        f"uv pip install --python {ROOT}/.venv/bin/python 'mujoco==4.0.1' 'imageio[ffmpeg]>=2.34' 'pillow>=10' "
+        "'jaxtyping>=0.2.36'"
     )
     .env({"MUJOCO_GL": "osmesa", "PYOPENGL_PLATFORM": "osmesa", "HF_HUB_OFFLINE": "1", "LP_NUM_THREADS": "3"})
 )
@@ -39,8 +43,6 @@ image = (
     scaledown_window=2,
 )
 def evaluate(weights: bytes, settings: dict, live: bytes, simulate: bool):
-    import json
-
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         (work / "head.pt").write_bytes(weights)
@@ -62,9 +64,6 @@ def main(
     seconds: int = 20,
     setup: str = "hardware/setups/so101",
 ):
-    import hashlib
-    import tomllib
-
     import numpy as np
 
     dest = Path(output)

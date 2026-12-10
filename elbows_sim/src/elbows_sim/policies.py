@@ -8,15 +8,16 @@ from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
 
-import torch
+from jaxtyping import Float, Int
+from torch import Tensor
 
 
 @runtime_checkable
 class Policy(Protocol):
-    def act(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
-        """[num_envs, action_dim] actions for a batch of observations."""
+    def act(self, obs: dict[str, Float[Tensor, "num_envs ..."]]) -> Float[Tensor, "num_envs action_dim"]:
+        """Actions for a batch of observations."""
         ...
 
-    def reset(self, env_ids: torch.Tensor | None = None) -> None:
+    def reset(self, env_ids: Int[Tensor, " num_ids"] | None = None) -> None:
         """Clear per-env internal state (action chunks, history). No-op for stateless policies."""
         ...

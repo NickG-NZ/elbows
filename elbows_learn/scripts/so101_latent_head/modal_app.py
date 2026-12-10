@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -22,7 +23,8 @@ cpu = (
     .add_local_file(HERE / "lego_data.py", "/opt/pilot/lego_data.py")
 )
 gpu = (
-    flux_image.add_local_python_source("elbows_learn")
+    flux_image.run_commands(f"uv pip install --python {FLUX_ROOT}/.venv/bin/python 'jaxtyping>=0.2.36'")
+    .add_local_python_source("elbows_learn")
     .add_local_file(HERE / "lego_data.py", "/opt/pilot/lego_data.py")
     .add_local_file(HERE / "experiment.py", "/opt/pilot/experiment.py")
     .add_local_file(HERE / "adequacy.py", "/opt/pilot/adequacy.py")
@@ -37,8 +39,6 @@ gpu = (
 
 @app.function(image=cpu, volumes={"/data": data_volume}, timeout=1200, max_containers=1)
 def prepare(adequacy: bool = False, all_episodes: bool = False):
-    import sys
-
     sys.path.insert(0, "/opt/pilot")
     from lego_data import TEST, TRAIN, VALIDATION, fetch_and_prepare
 

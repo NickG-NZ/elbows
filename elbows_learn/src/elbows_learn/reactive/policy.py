@@ -1,6 +1,7 @@
 """Prototype local SO-101 controller. All joint values use the same normalized robot coordinates."""
 
 import torch
+from jaxtyping import Float
 from torch import Tensor, nn
 
 
@@ -29,20 +30,20 @@ class ReactiveArmPolicy(nn.Module):
             nn.Tanh(),
         )
 
-    def encode_frames(self, frames: Tensor) -> Tensor:
-        """Encode [batch, time, RGB, height, width] frames scaled to [0, 1]."""
+    def encode_frames(self, frames: Float[Tensor, "batch time 3 height width"]) -> Float[Tensor, "batch time 64"]:
+        """Encode RGB frames scaled to [0, 1]."""
         return self.vision(frames.flatten(0, 1)).reshape(*frames.shape[:2], 64)
 
     def forward(
         self,
-        live: Tensor,
-        joint_state: Tensor,
-        previous_target: Tensor,
-        frame_ages: Tensor,
-        reference_times: Tensor,
-        video_features: Tensor | None = None,
-        nominal_joints: Tensor | None = None,
-    ) -> Tensor:
+        live: Float[Tensor, "batch 2 64"],
+        joint_state: Float[Tensor, "batch joints"],
+        previous_target: Float[Tensor, "batch joints"],
+        frame_ages: Float[Tensor, "batch 2"],
+        reference_times: Float[Tensor, "batch horizon"],
+        video_features: Float[Tensor, "batch horizon 64"] | None = None,
+        nominal_joints: Float[Tensor, "batch horizon joints"] | None = None,
+    ) -> Float[Tensor, "batch joints"]:
         """Use two live embeddings, their ages in seconds, and time-aligned nominal lookahead.
 
         nominal_joints[:, 0] is the current nominal command. Output is an absolute normalized target.

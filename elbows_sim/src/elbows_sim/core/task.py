@@ -5,6 +5,8 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 
 import torch
+from jaxtyping import Bool, Float, Int
+from torch import Tensor
 
 from .sim import Sim
 from .spec import SceneSpec, TensorSpec
@@ -25,7 +27,7 @@ class Task(ABC):
         """By convention "policy" is the actor's input; add "critic" for privileged values, images, etc."""
 
     @abstractmethod
-    def reset(self, sim: Sim, env_ids: torch.Tensor, rng: torch.Generator) -> None:
+    def reset(self, sim: Sim, env_ids: Int[Tensor, " num_ids"], rng: torch.Generator) -> None:
         """Sample initial states and task parameters for `env_ids` and write them into the sim.
 
         Sample with `rng` (a CPU generator) and move to `sim.device`, so episodes are reproducible
@@ -37,14 +39,14 @@ class Task(ABC):
         (clocks, moving references) so `reward` and `observe` see the current step."""
 
     @abstractmethod
-    def observe(self, sim: Sim) -> dict[str, torch.Tensor]: ...
+    def observe(self, sim: Sim) -> dict[str, Float[Tensor, "num_envs ..."]]: ...
 
     @abstractmethod
-    def reward(self, sim: Sim, action: torch.Tensor) -> torch.Tensor: ...
+    def reward(self, sim: Sim, action: Float[Tensor, "num_envs num_joints"]) -> Float[Tensor, " num_envs"]: ...
 
-    def terminated(self, sim: Sim) -> torch.Tensor:
+    def terminated(self, sim: Sim) -> Bool[Tensor, " num_envs"]:
         return torch.zeros(sim.num_envs, dtype=torch.bool, device=sim.device)
 
-    def metrics(self, sim: Sim) -> dict[str, torch.Tensor]:
+    def metrics(self, sim: Sim) -> dict[str, Float[Tensor, " num_envs"]]:
         """Per-env scalars reported at the end of each episode (e.g. success)."""
         return {}

@@ -6,6 +6,8 @@ import math
 from pathlib import Path
 
 import torch
+from jaxtyping import Float, Int
+from torch import Tensor
 
 from ..core.sim import Sim
 from ..core.spec import SceneSpec, TensorSpec
@@ -45,7 +47,7 @@ class Reach(Task):
     def observation_spec(self) -> dict[str, TensorSpec]:
         return {"policy": TensorSpec((12,))}
 
-    def reset(self, sim: Sim, env_ids: torch.Tensor, rng: torch.Generator) -> None:
+    def reset(self, sim: Sim, env_ids: Int[Tensor, " num_ids"], rng: torch.Generator) -> None:
         n = len(env_ids)
         u = lambda *shape: torch.rand(*shape, generator=rng)
         sim.reset(env_ids)
@@ -59,18 +61,18 @@ class Reach(Task):
         self.target[env_ids] = target
         sim.set_marker_pos("target", env_ids, target)
 
-    def _distance(self, sim: Sim) -> torch.Tensor:
+    def _distance(self, sim: Sim) -> Float[Tensor, " num_envs"]:
         return torch.linalg.norm(sim.frame_pos("tip")[:, :2] - self.target[:, :2], dim=-1)
 
-    def observe(self, sim: Sim) -> dict[str, torch.Tensor]:
+    def observe(self, sim: Sim) -> dict[str, Float[Tensor, "num_envs obs_dim"]]:
         q, qd = sim.joint_pos(), sim.joint_vel()
         tip, target = sim.frame_pos("tip")[:, :2], self.target[:, :2]
         return {"policy": torch.cat([q.cos(), q.sin(), 0.1 * qd, tip, target, target - tip], dim=-1)}
 
-    def reward(self, sim: Sim, action: torch.Tensor) -> torch.Tensor:
+    def reward(self, sim: Sim, action: Float[Tensor, "num_envs num_joints"]) -> Float[Tensor, " num_envs"]:
         d = self._distance(sim)
         return 1 - torch.tanh(5 * d) - 0.01 * (action**2).sum(-1) - 0.001 * (sim.joint_vel() ** 2).sum(-1)
 
-    def metrics(self, sim: Sim) -> dict[str, torch.Tensor]:
+    def metrics(self, sim: Sim) -> dict[str, Float[Tensor, " num_envs"]]:
         d = self._distance(sim)
         return {"final_distance": d, "success": (d < self.success_threshold).float()}

@@ -9,6 +9,8 @@ from __future__ import annotations
 import mujoco
 import numpy as np
 import torch
+from jaxtyping import Float, Int, UInt8
+from torch import Tensor
 
 from ..core.actions import ActionMapping
 from ..core.actuators import PositionServo
@@ -132,7 +134,7 @@ class MujocoSim(Sim):
         return x.detach().to("cpu", torch.float64).numpy()
 
     # --- Sim interface ---------------------------------------------------------------------------
-    def set_action(self, action: torch.Tensor) -> None:
+    def set_action(self, action: Float[Tensor, "num_envs num_joints"]) -> None:
         a = self._np(action.clamp(-1, 1))
         ctrl = self._ctrl_offset + np.where(a < 0, self._ctrl_gain_neg, self._ctrl_gain_pos) * a
         self._goal = ctrl
@@ -141,10 +143,10 @@ class MujocoSim(Sim):
         for d, c in zip(self.datas, ctrl):
             d.ctrl[self._act_ids] = c
 
-    def target_of(self, action: torch.Tensor) -> torch.Tensor:
+    def target_of(self, action: Float[Tensor, "*batch num_joints"]) -> Float[Tensor, "*batch num_joints"]:
         return self.action_mapping.target_of(action.to(self.device, torch.float32))
 
-    def action_of(self, q: torch.Tensor) -> torch.Tensor:
+    def action_of(self, q: Float[Tensor, "*batch num_joints"]) -> Float[Tensor, "*batch num_joints"]:
         return self.action_mapping.action_of(q.to(self.device, torch.float32))
 
     def step(self) -> None:
@@ -167,25 +169,25 @@ class MujocoSim(Sim):
         for d in self.datas:
             mujoco.mj_kinematics(m, d)  # mj_step leaves positions one substep stale; refresh frames
 
-    def joint_pos(self) -> torch.Tensor:
+    def joint_pos(self) -> Float[Tensor, "num_envs num_joints"]:
         return self._tensor(np.stack([d.qpos[self._qpos_adr] for d in self.datas]))
 
-    def joint_vel(self) -> torch.Tensor:
+    def joint_vel(self) -> Float[Tensor, "num_envs num_joints"]:
         return self._tensor(np.stack([d.qvel[self._qvel_adr] for d in self.datas]))
 
-    def frame_pos(self, name: str) -> torch.Tensor:
+    def frame_pos(self, name: str) -> Float[Tensor, "num_envs 3"]:
         self._sync()
         kind, i = self._frames[name]
         attr = "site_xpos" if kind == "site" else "xpos"
         return self._tensor(np.stack([getattr(d, attr)[i] for d in self.datas]))
 
-    def frame_rot(self, name: str) -> torch.Tensor:
+    def frame_rot(self, name: str) -> Float[Tensor, "num_envs 3 3"]:
         self._sync()
         kind, i = self._frames[name]
         attr = "site_xmat" if kind == "site" else "xmat"
         return self._tensor(np.stack([getattr(d, attr)[i].reshape(3, 3) for d in self.datas]))
 
-    def robot_contacts(self) -> torch.Tensor:
+    def robot_contacts(self) -> Float[Tensor, "num_envs 2"]:
         self._sync()
         out = np.zeros((self.num_envs, 2))
         rb, gb = self._robot_body, self.model.geom_bodyid
@@ -198,10 +200,10 @@ class MujocoSim(Sim):
                 out[i, 1] = (pen & (r1 ^ r2)).sum()
         return self._tensor(out)
 
-    def joint_limits(self) -> torch.Tensor:
+    def joint_limits(self) -> Float[Tensor, "num_joints 2"]:
         return self._limits
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def reset(self, env_ids: Int[Tensor, " num_ids"]) -> None:
         for i in env_ids.tolist():
             mujoco.mj_resetData(self.model, self.datas[i])
             self._dirty.add(i)
@@ -215,7 +217,12 @@ class MujocoSim(Sim):
         self._profile.reset(env_ids, positions)
         self._goal[env_ids] = positions
 
-    def set_joint_state(self, env_ids: torch.Tensor, pos: torch.Tensor, vel: torch.Tensor) -> None:
+    def set_joint_state(
+        self,
+        env_ids: Int[Tensor, " num_ids"],
+        pos: Float[Tensor, "num_ids num_joints"],
+        vel: Float[Tensor, "num_ids num_joints"],
+    ) -> None:
         pos, vel = self._np(pos), self._np(vel)
         for k, i in enumerate(env_ids.tolist()):
             self.datas[i].qpos[self._qpos_adr] = pos[k]
@@ -223,32 +230,38 @@ class MujocoSim(Sim):
             self._dirty.add(i)
         self._hold_setpoints(env_ids.tolist())
 
-    def set_marker_pos(self, name: str, env_ids: torch.Tensor, pos: torch.Tensor) -> None:
+    def set_marker_pos(self, name: str, env_ids: Int[Tensor, " num_ids"], pos: Float[Tensor, "num_ids 3"]) -> None:
         mocap_id, pos = self._markers[name], self._np(pos)
         for k, i in enumerate(env_ids.tolist()):
             self.datas[i].mocap_pos[mocap_id] = pos[k]
             self._dirty.add(i)
 
-    def body_state(self, name: str) -> torch.Tensor:
+    def body_state(self, name: str) -> Float[Tensor, "num_envs 13"]:
         self._sync()
         body = self._bodies[name]
         return self._tensor(np.stack([body.state(d) for d in self.datas]))
 
-    def set_body_state(self, name: str, env_ids: torch.Tensor, state: torch.Tensor) -> None:
+    def set_body_state(self, name: str, env_ids: Int[Tensor, " num_ids"], state: Float[Tensor, "num_ids 13"]) -> None:
         body, state = self._bodies[name], self._np(state)
         for k, i in enumerate(env_ids.tolist()):
             body.set_state(self.datas[i], state[k])
             self._dirty.add(i)
 
-    def set_body_size_and_mass(self, name: str, env_ids: torch.Tensor, size: torch.Tensor, mass: torch.Tensor) -> None:
+    def set_body_size_and_mass(
+        self,
+        name: str,
+        env_ids: Int[Tensor, " num_ids"],
+        size: Float[Tensor, "num_ids 3"],
+        mass: Float[Tensor, " num_ids"],
+    ) -> None:
         body, size, mass = self._bodies[name], self._np(size), self._np(mass)
         for k, i in enumerate(env_ids.tolist()):
             body.set_size_and_mass(i, size[k], float(mass[k]))
             self._dirty.add(i)
 
     def render(
-        self, camera: str, env_ids: torch.Tensor | None = None, width: int = 256, height: int = 256
-    ) -> torch.Tensor:
+        self, camera: str, env_ids: Int[Tensor, " num_ids"] | None = None, width: int = 256, height: int = 256
+    ) -> UInt8[Tensor, "num_ids height width 3"]:
         self._sync()
         key = (width, height)
         if key not in self._renderers:

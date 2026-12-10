@@ -16,6 +16,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import torch
+from jaxtyping import Float, Int, UInt8
+from torch import Tensor
 
 with contextlib.redirect_stdout(io.StringIO()):  # MJX prints a warning when the optional warp impl is missing
     from mujoco import mjx
@@ -94,7 +96,7 @@ class MjxSim(Sim):
             return jax.device_put(jnp.asarray(x.cpu().numpy()), dev)
         return jax.dlpack.from_dlpack(x)
 
-    def _ids(self, env_ids: torch.Tensor) -> jax.Array:
+    def _ids(self, env_ids: Int[Tensor, " num_ids"]) -> jax.Array:
         return jnp.asarray(env_ids.detach().cpu().numpy())
 
     def _set(self, **fields: jax.Array) -> None:
@@ -102,53 +104,58 @@ class MjxSim(Sim):
         self._dirty = True
 
     # --- Sim interface ---------------------------------------------------------------------------
-    def set_action(self, action: torch.Tensor) -> None:
+    def set_action(self, action: Float[Tensor, "num_envs num_joints"]) -> None:
         a = jnp.clip(self._jax(action), -1, 1)
         ctrl = self._ctrl_offset + jnp.where(a < 0, self._ctrl_gain_neg, self._ctrl_gain_pos) * a
         self.data = self.data.replace(ctrl=self.data.ctrl.at[:, self._act_ids].set(ctrl))
 
-    def target_of(self, action: torch.Tensor) -> torch.Tensor:
+    def target_of(self, action: Float[Tensor, "*batch num_joints"]) -> Float[Tensor, "*batch num_joints"]:
         return self._cpu.target_of(action.cpu()).to(self.device)
 
-    def action_of(self, q: torch.Tensor) -> torch.Tensor:
+    def action_of(self, q: Float[Tensor, "*batch num_joints"]) -> Float[Tensor, "*batch num_joints"]:
         return self._cpu.action_of(q.cpu()).to(self.device)
 
     def step(self) -> None:
         self._sync()
         self.data = _step(self.mx, self.data, self.scene.decimation)
 
-    def joint_pos(self) -> torch.Tensor:
+    def joint_pos(self) -> Float[Tensor, "num_envs num_joints"]:
         return self._torch(self.data.qpos[:, self._qpos_adr])
 
-    def joint_vel(self) -> torch.Tensor:
+    def joint_vel(self) -> Float[Tensor, "num_envs num_joints"]:
         return self._torch(self.data.qvel[:, self._qvel_adr])
 
-    def frame_pos(self, name: str) -> torch.Tensor:
+    def frame_pos(self, name: str) -> Float[Tensor, "num_envs 3"]:
         self._sync()
         kind, i = self._cpu._frames[name]
         arr = self.data.site_xpos if kind == "site" else self.data.xpos
         return self._torch(arr[:, i])
 
-    def frame_rot(self, name: str) -> torch.Tensor:
+    def frame_rot(self, name: str) -> Float[Tensor, "num_envs 3 3"]:
         self._sync()
         kind, i = self._cpu._frames[name]
         arr = self.data.site_xmat if kind == "site" else self.data.xmat
         return self._torch(arr[:, i].reshape(self.num_envs, 3, 3))
 
-    def robot_contacts(self) -> torch.Tensor:
+    def robot_contacts(self) -> Float[Tensor, "num_envs 2"]:
         self._sync()
         pen = (self.data.contact.dist < 0).astype(jnp.float32)  # [N, ncon]
         return self._torch(pen @ self._contact_kind)
 
-    def joint_limits(self) -> torch.Tensor:
+    def joint_limits(self) -> Float[Tensor, "num_joints 2"]:
         return self._limits
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def reset(self, env_ids: Int[Tensor, " num_ids"]) -> None:
         mask = jnp.zeros(self.num_envs, bool).at[self._ids(env_ids)].set(True)
         self.data = _reset(self.data, self._d0, mask)
         self._dirty = True
 
-    def set_joint_state(self, env_ids: torch.Tensor, pos: torch.Tensor, vel: torch.Tensor) -> None:
+    def set_joint_state(
+        self,
+        env_ids: Int[Tensor, " num_ids"],
+        pos: Float[Tensor, "num_ids num_joints"],
+        vel: Float[Tensor, "num_ids num_joints"],
+    ) -> None:
         ids = self._ids(env_ids)[:, None]
         d = self.data
         self._set(
@@ -156,13 +163,13 @@ class MjxSim(Sim):
             qvel=d.qvel.at[ids, self._qvel_adr].set(self._jax(vel)),
         )
 
-    def set_marker_pos(self, name: str, env_ids: torch.Tensor, pos: torch.Tensor) -> None:
+    def set_marker_pos(self, name: str, env_ids: Int[Tensor, " num_ids"], pos: Float[Tensor, "num_ids 3"]) -> None:
         mocap_id = int(self._cpu._markers[name])
         self._set(mocap_pos=self.data.mocap_pos.at[self._ids(env_ids), mocap_id].set(self._jax(pos)))
 
     def render(
-        self, camera: str, env_ids: torch.Tensor | None = None, width: int = 256, height: int = 256
-    ) -> torch.Tensor:
+        self, camera: str, env_ids: Int[Tensor, " num_ids"] | None = None, width: int = 256, height: int = 256
+    ) -> UInt8[Tensor, "num_ids height width 3"]:
         ids = np.arange(self.num_envs) if env_ids is None else env_ids.cpu().numpy()
         qpos, qvel, mocap = (np.asarray(getattr(self.data, f))[ids] for f in ("qpos", "qvel", "mocap_pos"))
         cpu, d = self._cpu, self._cpu.datas[0]

@@ -15,6 +15,8 @@ from elbows_sim.formats.urdf import urdf_joints
 from elbows_sim.policies import Policy
 from elbows_sim.robots.so101 import so101_robot
 from elbows_sim.tasks.pose import POSE_PARAMETERS, PoseTask
+from jaxtyping import Float
+from torch import Tensor
 
 from ...rl import MLPPolicy
 from ..joints import JointObservation
@@ -31,8 +33,8 @@ class So101PoseController:
         self.mapping = mapping
         # rad; 0 turns the deadband off.
         self.deadband = deadband
-        # The policy's last normalised action [1, joints], for tasks that observe it; set by `begin`.
-        self.previous_action: torch.Tensor | None = None
+        # The policy's last normalised action, for tasks that observe it; set by `begin`.
+        self.previous_action: Float[Tensor, "1 num_joints"] | None = None
         # Per joint: holding its goal (inside the deadband).
         self.holding_goal = np.zeros(len(task.joints), dtype=bool)
         self.joints: list[str] = list(task.joints)
@@ -54,7 +56,7 @@ class So101PoseController:
         "the task's goal cone (forward and up)"
     )
 
-    def observe(self, joints: JointObservation) -> dict[str, torch.Tensor]:
+    def observe(self, joints: JointObservation) -> dict[str, Float[Tensor, "1 obs_dim"]]:
         positions = torch.as_tensor(joints.positions, dtype=torch.float32)[None]
         velocities = torch.as_tensor(joints.velocities, dtype=torch.float32)[None]
         return self.task.observe_joints(positions, velocities, self.previous_action)

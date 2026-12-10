@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import torch
-from torch import nn
+from jaxtyping import Float, Int
+from torch import Tensor, nn
 
 
 @dataclass
@@ -45,14 +46,14 @@ class RunningNorm(nn.Module):
         self.register_buffer("count", torch.tensor(eps))
 
     @torch.no_grad()
-    def update(self, x: torch.Tensor) -> None:
+    def update(self, x: Float[Tensor, "batch dim"]) -> None:
         b_mean, b_var, b_n = x.mean(0), x.var(0, unbiased=False), x.shape[0]
         delta, total = b_mean - self.mean, self.count + b_n
         self.mean += delta * b_n / total
         self.var = (self.var * self.count + b_var * b_n + delta**2 * self.count * b_n / total) / total
         self.count = total
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: Float[Tensor, "batch dim"]) -> Float[Tensor, "batch dim"]:
         return ((x - self.mean) / torch.sqrt(self.var + self.eps)).clamp(-10, 10)
 
 
@@ -78,10 +79,10 @@ class ActorCritic(nn.Module):
         self.critic = mlp(obs_dim, hidden, 1, out_gain=1.0)
         self.log_std = nn.Parameter(torch.full((act_dim,), init_log_std))
 
-    def dist(self, x: torch.Tensor) -> torch.distributions.Normal:
+    def dist(self, x: Float[Tensor, "batch obs_dim"]) -> torch.distributions.Normal:
         return torch.distributions.Normal(self.actor(x), self.log_std.exp().expand(x.shape[0], -1))
 
-    def value(self, x: torch.Tensor) -> torch.Tensor:
+    def value(self, x: Float[Tensor, "batch obs_dim"]) -> Float[Tensor, " batch"]:
         return self.critic(x).squeeze(-1)
 
 
@@ -93,10 +94,10 @@ class MLPPolicy:
         self.obs_key = obs_key
 
     @torch.no_grad()
-    def act(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
+    def act(self, obs: dict[str, Float[Tensor, "num_envs obs_dim"]]) -> Float[Tensor, "num_envs act_dim"]:
         return self.model.actor(self.model.norm(obs[self.obs_key])).clamp(-1, 1)
 
-    def reset(self, env_ids: torch.Tensor | None = None) -> None:
+    def reset(self, env_ids: Int[Tensor, " num_ids"] | None = None) -> None:
         pass
 
     def to(self, device: torch.device | str) -> MLPPolicy:

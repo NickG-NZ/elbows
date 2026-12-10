@@ -7,7 +7,7 @@ import pytest
 from fake_servos import FakeServos
 from hardware.feetech import FeetechBus
 from hardware.so101.calibrate import Arm
-from hardware.so101.motion import MOTIONS, Mapping, build, load_motion, run
+from hardware.so101.motion import HOLD_CHECK_DEG, MOTIONS, Mapping, build, hold_check, load_motion, run
 
 from hardware import Calibration
 
@@ -109,8 +109,6 @@ def test_run_aborts_and_holds_when_a_joint_cannot_follow():
 
 
 def test_hold_check_passes_healthy_servos_and_catches_a_stale_target():
-    from hardware.so101.motion import HOLD_CHECK_DEG, hold_check
-
     servos = FakeServos({1: 2048, 2: 2148})
     servos.follow = True
     clock = _Clock()

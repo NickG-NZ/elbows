@@ -8,13 +8,13 @@ import time
 from pathlib import Path
 
 import numpy as np
+from PIL import Image
 
 from elbows_learn.deploy.g05.protocol import PolicyClient
 
 
 def load_image(path: Path) -> np.ndarray:
     """A saved camera frame as the CHW uint8 array the server expects."""
-    from PIL import Image
 
     rgb = np.asarray(Image.open(path).convert("RGB").resize((640, 480)), dtype=np.uint8)
     return np.ascontiguousarray(rgb.transpose(2, 0, 1))

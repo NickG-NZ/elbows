@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Protocol
 
+import serial
+
 TICKS_PER_REV = 4096
 
 # STS3215 control table: (address, size in bytes).
@@ -65,8 +67,6 @@ class FeetechBus:
 
     @classmethod
     def open(cls, port: str, baudrate: int = 1_000_000) -> FeetechBus:
-        import serial
-
         return cls(serial.Serial(port, baudrate, timeout=0.05))
 
     def close(self) -> None:

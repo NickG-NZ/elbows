@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import torch
+from jaxtyping import UInt8
+from torch import Tensor
 
 from .core.env import VecEnv
 from .policies import Policy
@@ -19,12 +21,12 @@ def evaluate(
     video_env: int | None = None,
     camera: str | None = None,
     size: int = 320,
-) -> tuple[dict[str, float], list[torch.Tensor]]:
+) -> tuple[dict[str, float], list[UInt8[Tensor, "height width 3"]]]:
     """Run until `episodes` episodes finish. Returns mean episode stats and (optional) frames of one env."""
     obs = env.reset(seed=seed)
     policy.reset()
     stats: dict[str, list[torch.Tensor]] = {}
-    frames: list[torch.Tensor] = []
+    frames: list[UInt8[Tensor, "height width 3"]] = []
     finished = 0
     vid_ids = None if video_env is None else torch.tensor([video_env], device=env.device)
     while finished < episodes:
@@ -44,7 +46,7 @@ def evaluate(
     return {k: torch.cat(v)[:episodes].mean().item() for k, v in stats.items()}, frames
 
 
-def save_video(frames: list[torch.Tensor], path: str | Path, fps: float) -> None:
+def save_video(frames: list[UInt8[Tensor, "height width 3"]], path: str | Path, fps: float) -> None:
     import imageio.v2 as imageio
 
     Path(path).parent.mkdir(parents=True, exist_ok=True)
