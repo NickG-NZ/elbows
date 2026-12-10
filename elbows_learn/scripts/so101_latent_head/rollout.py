@@ -26,8 +26,32 @@ def scene_file(path):
     world.remove(world.find("body[@name='cube']"))
     world.remove(world.find("body[@name='plate']"))
     tree.find(".//texture[@name='wood']").set("rgb1", "0.055 0.055 0.055")
+    tree.find(".//material[@name='table']").attrib.update(reflectance="0", specular="0")
     camera = world.find("camera[@name='front']")
-    camera.attrib.update(pos="0.405 0 0.48", xyaxes="0 1 0 -0.923 0 0.385", fovy="43")
+    camera.attrib.update(pos="0.405 0 0.48", xyaxes="0 1 0 -0.923 0 0.385", fovy="49")
+    ET.SubElement(
+        tree.find("asset"), "material", name="wall_paint", rgba="0.86 0.87 0.87 1", emission="0.32", specular="0"
+    )
+    for wall in world.findall("geom"):
+        if wall.get("name", "").startswith("wall_"):
+            del wall.attrib["rgba"]
+            wall.set("material", "wall_paint")
+    # Frame the dark tabletop with two visible walls. Keep the original physical room boundaries.
+    for name, pos, size in (
+        ("backdrop_back", "-0.10 0 0.30", "0.005 0.8 0.30"),
+        ("backdrop_side", "0.25 0.29 0.30", "0.8 0.005 0.30"),
+    ):
+        ET.SubElement(
+            world,
+            "geom",
+            name=name,
+            type="box",
+            pos=pos,
+            size=size,
+            material="wall_paint",
+            contype="0",
+            conaffinity="0",
+        )
     for name, color in zip(BRICKS, ["0.03 0.19 0.83", "0.98 0.52 0.41", "0.30 0.84 0.18"], strict=True):
         body = ET.SubElement(world, "body", name=name, pos="0.2 0 0.006")
         ET.SubElement(body, "freejoint")
@@ -55,6 +79,18 @@ def scene_file(path):
             rgba=tan,
         )
     tree.write(path)
+
+
+def pickup_robot(work):
+    from elbows_sim.robots.so101.robot import STOCK_URDF, so101_robot
+
+    tree = ET.parse(STOCK_URDF)
+    tree.find("material[@name='3d_printed']/color").set("rgba", "0.82 0.83 0.80 1")
+    for mesh in tree.iter("mesh"):
+        mesh.set("filename", str(STOCK_URDF.parent / mesh.attrib["filename"]))
+    path = work / "pickup_arm.urdf"
+    tree.write(path)
+    return so101_robot(path, actuators="actuators_robotd.toml")
 
 
 class Policy:
@@ -102,14 +138,12 @@ class Policy:
 def trial(work, cfg, policy, live):
     import imageio.v2 as imageio
     from elbows_sim.core.spec import SceneSpec
-    from elbows_sim.robots.so101.robot import so101_robot
 
     from elbows_sim import make_sim
 
     out = work / "out"
     xml = work / "scene.xml"
     scene_file(xml)
-    robot = so101_robot(actuators="actuators_robotd.toml")
     scene = SceneSpec(
         "lego_pick",
         {"mjcf": xml},
@@ -119,7 +153,7 @@ def trial(work, cfg, policy, live):
         cameras=("front",),
         physics_dt=1 / (FPS * 6),
         decimation=6,
-        robot=robot,
+        robot=pickup_robot(work),
     )
     lo, hi = np.array(cfg["lower"]), np.array(cfg["upper"])
     demo_starts = np.array([[-0.49, -98.13, 99.38, 46.33, 3.49, 1.43], [3.75, -98.30, 99.20, 71.82, 48.18, 1.17]])
