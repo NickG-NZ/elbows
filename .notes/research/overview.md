@@ -39,6 +39,7 @@ simulator tasks live in `elbows_sim/src/elbows_sim/tasks/`, generic training met
 | Latent video-action | Imitation; action head on a frozen FLUX video VAE, recorded LEGO pickups | [latent-video-action.md](latent-video-action.md) | `elbows_learn/.../reactive/latent_head.py`, `elbows_learn/scripts/so101_latent_head/` |
 | RL policies from vision | PPO teacher on privileged sim state, then distil into a vision student | [rl-policies.md](rl-policies.md) | `elbows_learn/.../rl/` (PPO), `elbows_learn/.../rl/recipes/so101_catch_roll_ppo.py`, task `so101_catch_roll` |
 | WAM post-training | Imitation then sim RL; FastWAM with a frozen or LoRA video branch | [wam-post-training.md](wam-post-training.md) | |
+| Deformable materials | Open; candidate single-arm cloth and cable tasks, sim options, data | [deformables.md](deformables.md) | |
 | Datasets | Public data to pretrain or fine-tune on | [datasets.md](datasets.md) | |
 
 `elbows_learn/.../` is `elbows_learn/src/elbows_learn/`. Recipes are run with `uv run elbows-learn train <recipe>`
