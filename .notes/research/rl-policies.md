@@ -2,8 +2,8 @@
 
 Can we train a manipulation policy with RL on top of a pretrained vision backbone, starting from behavior cloning (BC) where that helps? This tests hypothesis 2 in the [overview](overview.md): RL in a good simulator lets robots discover better strategies. It also practises RL post-training of a pretrained policy.
 
-Status (2026-12-09): privileged-state PPO teacher for `so101_catch_roll` trained (run 1, results below); v2
-recipe ready, not yet run. No vision student yet.
+Status (2026-12-10): privileged-state PPO teacher for `so101_catch_roll` trained (run 1, results below); v2 and
+v3 training. No vision student yet.
 
 Code:
 - Task and scene: `elbows_sim/src/elbows_sim/tasks/so101_catch_roll.py`, `scenes/arm_tabletop_roll.xml`; per-env
@@ -108,9 +108,22 @@ Run 1 (2026-12-09) plateaued at 11.5M steps. Best checkpoint (8.4M), 256 episode
 - Roll speed dominates: 38% success and 22% falls when an untouched roll takes over 1.4 s to reach the edge; 16% and
   59% under 1 s, which may be near what the servo model allows. Mass barely matters.
 - Evaluations over 128 episodes swing about ±5 points; compare checkpoints on fixed initial conditions.
-- Main gap: saved objects left moving just above the 0.03 m/s rest threshold. Recipe `so101_catch_roll_ppo_v2`
-  (smooth rest reward, 4 s episodes) targets it; not yet run. Next candidates: a curriculum from slow rolls, and a
-  penalty for hitting the table.
+- One gap: saved objects left moving just above the 0.03 m/s rest threshold. Recipe `so101_catch_roll_ppo_v2`
+  (smooth rest reward, 4 s episodes) targets it.
+- The other is exploration. Replaying 256 episodes against a held-still arm, in 48 of 94 falls the arm never
+  touched the object. These misses concentrate on rolls toward the base (27% fall untouched vs 11% rolling away)
+  and on the arm's left (26% vs 15% on the right, though the task is symmetric). Action std had collapsed from 0.37
+  to 0.17 with no entropy bonus, and the proximity term (`0.1·exp(-gap/0.1)`) gives almost no signal beyond ~15 cm.
+  The motion is also violent: big sweeps that sometimes knock slow, easy rolls off the table.
+- Example videos: `runs/so101_catch_roll_ppo-s0/examples/` (local).
+
+v3 (`so101_catch_roll_ppo_v3`) is v2 plus an entropy bonus (0.005) and potential-based approach shaping: each step
+pays the change in `-w·max(d - 5 cm, 0)`, where `d` is the gripper's distance from a lead point 0.25 s ahead of the
+object and `w` fades from 1 to 0 as the object comes to rest. It telescopes, so it can't be farmed and leaves the
+best policy unchanged; it switches off near the object and once the object rests. It is a teacher-only scaffold; a
+generalist distilled from teachers never sees it. Run in parallel with v2 to separate the two changes. Later
+candidates: mirror augmentation (the task is left-right symmetric), a curriculum from slow rolls, and penalties for
+hitting the table or for impact speed.
 
 ## Open decisions
 
