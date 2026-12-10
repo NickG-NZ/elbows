@@ -351,3 +351,7 @@ command reached exactly 100. For this evaluation we used each motor's calibrated
 convert radians to normalized LeRobot units. The pretrained FLUX node's degree scales would
 assign different values to the same pose. A numerical round trip tests the conversion arithmetic.
 Physical alignment across two separately calibrated arms is a separate source of uncertainty.
+
+## 2026-12-09: SO-101 LEGO grasp in simulation
+
+The SO-101 tool reference lies on the fixed jaw. A waypoint at the brick center can look accurate while the brick slips on lift. For the axis-aligned 16 mm-wide brick in the LEGO evaluation, a lateral tool offset of 11 mm and a 22° angled approach allowed the two jaws to carry it. Check which bodies contact the brick at release and after the arm withdraws. A brick can clear the table and still land outside the basket.

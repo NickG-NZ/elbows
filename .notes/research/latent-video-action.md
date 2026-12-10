@@ -173,7 +173,7 @@ The epoch-21 observation-only head trained on 90 SO-100 demonstrations lifted a 
 
 Each trial allowed 20 s of control at 30 Hz in simulation time. Times in the table start at the first policy decision. The scene used three plain 32 × 16 × 10 mm bricks, a circular basket with a rim, a dark table and an approximate high-angle camera. The second layout shifted the bricks by 12 mm along one table axis and 10 mm along the other. The simulator used the rig-fitted actuator model, joint limits and speed limit. Sustained tracking error over 10° for 0.3 s switched the trial to hold. A pickup required a lift greater than 15 mm. Placement additionally required the brick to remain in the basket for the final half-second.
 
-A separate check using known brick coordinates put the simulated tool reference within 0.1 mm of each brick and a point above the basket. A scripted grasp lifted the blue brick about 22 mm and then dropped it. This verified reachability and lift. A complete scripted placement remains unverified. The missed approaches are visible before grasp mechanics become relevant.
+A separate check using known brick coordinates put the simulated tool reference within 0.1 mm of each brick and a point above the basket. A scripted grasp lifted the blue brick about 22 mm and then dropped it. This verified reachability and lift. The later 35 mm scene has a verified full placement from each demonstration start, documented below. The missed approaches are visible before grasp mechanics become relevant.
 
 The rollout reproduced the original command predictions on eight held-out recorded windows to within 5 × 10⁻¹⁵ dataset units. For the SO-101, we mapped radians through the rig's calibrated motor ranges to normalized arm units (−100 to 100) and gripper units (0 to 100). The recorded joints' distinct quantization steps support that interpretation. The source arm's physical calibration and camera extrinsics are unavailable, so the two demonstration starts and the camera view are approximate.
 
@@ -205,3 +205,16 @@ Move the base another 10 mm back and run the frozen epoch-21 head at both offset
 Distances are from the gripper reference to the nearest brick center. Times start at the first policy decision. In all four trials the closest approach occurred during the initial observation window, before the head issued its first command. Every brick's maximum displacement and lift rounded to 0.0 mm at 0.1 mm precision. Pickup success was 0/2 at each offset. Both holds left the bricks at rest. The checkpoint hash and the eight-window numerical parity check matched across runs.
 
 The raw videos, per-tick traces and metrics are in `runs/so101-lego-rollout/base-25mm-inference/` and `base-35mm-inference/` under the same parent. The 35 mm directory also contains `matched-inference.mp4`, with starts A and B in rows and mount offsets in columns. For a fresh run at the current 35 mm offset, use `modal run elbows_learn/scripts/so101_latent_head/rollout_modal.py --output runs/lego-35mm-repeat`. Revision `38a19ee` supplies the matched 25 mm scene.
+
+### Scripted expert in the 35 mm scene
+
+A 30 Hz scripted SO-101 controller picked up the green brick and dropped it into the basket from both starts used for the frozen policy. The expert reads simulated brick positions, selects the brick nearest the basket, and computes joint waypoints for an angled pinch, lift and carry. It commands the gripper to open when the target is above the basket rim, inside a 53 mm radius and within 20 mm of the tool reference. The free brick moves through contact and gravity. The expert and policy share the scene, initial states, actuator model, speed limits, tracking guard and basket scoring function. [Scripted controller](../../elbows_learn/scripts/so101_latent_head/scripted_expert.py) · [Shared evaluation scene](../../elbows_learn/scripts/so101_latent_head/rollout.py)
+
+| Start | Peak lift above starting height | Release time | Final distance from basket center |
+| --- | ---: | ---: | ---: |
+| A, near demo 3 | 37.8 mm | 6.93 s | 14.5 mm |
+| B, near demo 91, shifted bricks | 53.4 mm | 6.93 s | 18.9 mm |
+
+In an independent headless replay, MuJoCo reported contact with both jaws at the release command in each trial. For the final 30 ticks, the brick touched only the basket. The open gripper finished about 96 mm away. The largest commanded-to-measured joint error was 8.0° in either run. These are two deterministic layouts used to tune the expert. They establish feasibility for this evaluation scene. The gap between these results and the frozen policy's 0/2 still leaves both visual and control errors as possible explanations.
+
+From the repository root, run `uv run python elbows_learn/scripts/so101_latent_head/scripted_expert.py runs/lego-expert-repeat` with a fresh output path. Add `--no-video` for a headless check. The script produces a per-start trace and a results file. Frame *t* and `q_before` precede command *t*, while `measured`, `tip` and `bricks` follow its physics step. The local run, contact audit and side-by-side video are in `runs/so101-lego-rollout/scripted-expert-35mm/`.

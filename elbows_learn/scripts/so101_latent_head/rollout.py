@@ -18,6 +18,15 @@ RADIUS = 0.062
 REVISION = "62878e2925e59b7a89ec14463ce89932624c490d"
 
 
+def inside_basket(positions):
+    """Score brick centers in metres, with clearance for the brick and rim."""
+    return (
+        (np.linalg.norm(positions[..., :2] - BASKET, axis=-1) < RADIUS - 0.017)
+        & (positions[..., 2] > 0.004)
+        & (positions[..., 2] < 0.03)
+    )
+
+
 def scene_file(path):
     from elbows_sim.scenes import ARM_TABLETOP_PICK
 
@@ -97,6 +106,41 @@ def pickup_robot(work):
     return so101_robot(path, actuators="actuators_robotd.toml")
 
 
+def pickup_scene(work, joints):
+    from elbows_sim.core.spec import SceneSpec
+
+    xml = work / "scene.xml"
+    scene_file(xml)
+    return SceneSpec(
+        "lego_pick",
+        {"mjcf": xml},
+        tuple(joints),
+        frames=(*BRICKS, "gripper_frame_link"),
+        bodies=BRICKS,
+        cameras=("front",),
+        physics_dt=1 / (FPS * 6),
+        decimation=6,
+        robot=pickup_robot(work),
+    )
+
+
+def reset_pickup(sim, starts, shifted_ids):
+    ids = torch.arange(len(starts))
+    commands = torch.as_tensor(np.asarray(starts), dtype=torch.float32)
+    sim.reset(ids)
+    sim.set_joint_state(ids, commands, torch.zeros_like(commands))
+    for name, pos in zip(BRICKS, [(0.175, -0.067, 0.006), (0.175, -0.025, 0.006), (0.222, -0.033, 0.006)], strict=True):
+        state = sim.body_state(name).clone()
+        state[:, :3] = torch.tensor(pos)
+        state[shifted_ids, 0] += 0.012
+        state[shifted_ids, 1] -= 0.01
+        sim.set_body_state(name, ids, state)
+    action = sim.action_of(commands)
+    for _ in range(10):
+        sim.set_action(action)
+        sim.step()
+
+
 class Policy:
     def __init__(self, work, cfg):
         from flux_action.models.video_vae import load_video_vae
@@ -141,24 +185,11 @@ class Policy:
 
 def trial(work, cfg, policy, live):
     import imageio.v2 as imageio
-    from elbows_sim.core.spec import SceneSpec
 
     from elbows_sim import make_sim
 
     out = work / "out"
-    xml = work / "scene.xml"
-    scene_file(xml)
-    scene = SceneSpec(
-        "lego_pick",
-        {"mjcf": xml},
-        tuple(cfg["joints"]),
-        frames=(*BRICKS, "gripper_frame_link"),
-        bodies=BRICKS,
-        cameras=("front",),
-        physics_dt=1 / (FPS * 6),
-        decimation=6,
-        robot=pickup_robot(work),
-    )
+    scene = pickup_scene(work, cfg["joints"])
     lo, hi = np.array(cfg["lower"]), np.array(cfg["upper"])
     demo_starts = np.array([[-0.49, -98.13, 99.38, 46.33, 3.49, 1.43], [3.75, -98.30, 99.20, 71.82, 48.18, 1.17]])
     starts = list(np.clip((demo_starts - policy.offset) / policy.scale, lo, hi))
@@ -171,18 +202,8 @@ def trial(work, cfg, policy, live):
     count = len(names)
     sim = make_sim("mujoco", scene, num_envs=count)
     ids = torch.arange(count)
-    sim.reset(ids)
     cmd = np.array(starts)
-    sim.set_joint_state(ids, torch.tensor(cmd, dtype=torch.float32), torch.zeros(count, 6))
-    for k, name in enumerate(BRICKS):
-        state = sim.body_state(name).clone()
-        state[:, :3] = torch.tensor([(0.175, -0.067, 0.006), (0.175, -0.025, 0.006), (0.222, -0.033, 0.006)][k])
-        state[1, 0] += 0.012
-        state[1, 1] -= 0.01
-        sim.set_body_state(name, ids, state)
-    for _ in range(10):
-        sim.set_action(sim.action_of(torch.tensor(cmd, dtype=torch.float32)))
-        sim.step()
+    reset_pickup(sim, starts, [1])
 
     def brick_positions():
         return np.stack([sim.frame_pos(b).numpy() for b in BRICKS], 1)
@@ -261,11 +282,7 @@ def trial(work, cfg, policy, live):
     result = {}
     for j, name in enumerate(names):
         positions = np.array([r["bricks"] for r in traces[j]])
-        inside = (
-            (np.linalg.norm(positions[:, :, :2] - BASKET, axis=-1) < RADIUS - 0.017)
-            & (positions[:, :, 2] > 0.004)
-            & (positions[:, :, 2] < 0.03)
-        )
+        inside = inside_basket(positions)
         lift = positions[:, :, 2] - initial[j, :, 2]
         placed = inside[-15:].all(0) & (lift.max(0) > 0.015)
         result[name] = {
