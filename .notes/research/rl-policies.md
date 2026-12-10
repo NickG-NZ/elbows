@@ -9,10 +9,10 @@ Code:
 - Task and scene: `elbows_sim/src/elbows_sim/tasks/so101_catch_roll.py`, `scenes/arm_tabletop_roll.xml`; per-env
   object size and mass in `backends/mujoco_bodies.py`.
 - Training: generic PPO in `elbows_learn/src/elbows_learn/rl/`; recipes `so101_catch_roll_ppo`, `_v2` and `_smoke` in
-  `elbows_learn/src/elbows_learn/recipes/so101_catch_roll_ppo.py`.
+  `elbows_learn/src/elbows_learn/rl/recipes/so101_catch_roll_ppo.py`.
 - Runs (local): `runs/so101_catch_roll_ppo-s0/`.
 - Vision students and generalist object-conditioned policies will go in `elbows_learn/src/elbows_learn/reactive/`
-  alongside the other reactive models, with their recipes in `recipes/`.
+  alongside the other reactive models. RL recipes live in `rl/recipes/`; where non-RL recipes go is open.
 
 Overlaps the [System 1](system-1.md) stabilization goal: catching a rolling cylinder is one of its examples.
 

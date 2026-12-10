@@ -26,7 +26,7 @@ doppler run -- uv run modal run elbows_learn/src/elbows_learn/deploy/pi05/pi05_l
 | | lives in | example |
 |---|---|---|
 | **what** to do: task, reward, observations, success | `elbows_sim/tasks/` | `reach.py` |
-| **how** to learn it: method + task-specific settings | `elbows_learn/recipes/` | `reach_ppo.py` |
+| **how** to learn it: method + task-specific settings | `elbows_learn/rl/recipes/` | `reach_ppo.py` |
 | generic methods and models, task-agnostic | `elbows_learn/rl/`, `elbows_learn/vla/` | `ppo.py` |
 
 - A **recipe** names a task, a method and its settings (budget, network size, env count, task
@@ -36,7 +36,7 @@ doppler run -- uv run modal run elbows_learn/src/elbows_learn/deploy/pi05/pi05_l
 - Command-line flags override a recipe for one run; `--task-arg KEY=VALUE` sets a task argument. Each run writes the resolved recipe to
   `runs/<name>/recipe.json`, and the checkpoint stores it too, so `eval` rebuilds the same task.
 
-To add a recipe, add a `Recipe` to a module in `recipes/` and register it in `recipes/__init__.py`.
+To add a recipe, add a `Recipe` to a module in `rl/recipes/` and register it in `rl/recipes/registry.py`.
 `tests/test_recipes.py` checks that every recipe points at a real task and runs one iteration.
 
 Core dependencies stay light (torch plus elbows-sim) so online RL can run inside Isaac Sim's Python.

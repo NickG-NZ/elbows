@@ -1,8 +1,8 @@
 import dataclasses
 
 import torch
-from elbows_learn.recipes import RECIPES
-from elbows_learn.rl import train
+from elbows_learn.rl import train_ppo
+from elbows_learn.rl.recipes import RECIPES
 
 from elbows_sim import TASKS, TaskEnv, available_backends, make_sim
 
@@ -24,7 +24,7 @@ def test_every_recipe_runs_one_iteration():
         task = TASKS[r.task](**r.task_kwargs)
         env = TaskEnv(task, make_sim(r.backend, task.scene, num_envs=num_envs))
         rows = []
-        policy = train(env, ppo, rows.append).policy
+        policy = train_ppo(env, ppo, rows.append).policy
         assert len(rows) == 1
         assert policy.act(env.reset(seed=0)).shape == (num_envs, env.spec.action_dim)
         env.close()

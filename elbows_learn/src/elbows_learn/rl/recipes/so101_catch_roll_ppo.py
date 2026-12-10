@@ -6,7 +6,7 @@ students; the arm moves as robotd drives it (the task's default actuators). Plan
     uv run elbows-learn train so101_catch_roll_ppo
 """
 
-from ..rl import PPOConfig
+from ..ppo import PPOConfig
 from .base import Recipe
 
 SO101_CATCH_ROLL_PPO = Recipe(

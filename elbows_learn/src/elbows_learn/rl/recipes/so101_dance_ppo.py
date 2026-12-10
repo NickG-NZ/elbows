@@ -7,7 +7,7 @@ analytic wrist correction ~244 (~2 deg). The policy must learn the wrist correct
 For a modified arm: `elbows-learn train so101_dance_ppo --task-arg urdf=path/to/arm.urdf`.
 """
 
-from ..rl import PPOConfig
+from ..ppo import PPOConfig
 from .base import Recipe
 
 SO101_DANCE_PPO = Recipe(

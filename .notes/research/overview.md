@@ -37,7 +37,7 @@ simulator tasks live in `elbows_sim/src/elbows_sim/tasks/`, generic training met
 |---|---|---|---|
 | System 1 reactive control | Imitation; small CNN that compares the scene with a video or joint reference | [system-1.md](system-1.md), [reactive-control.md](reactive-control.md), [adaptive control](system-1-adaptive-control.md) | `elbows_learn/.../reactive/policy.py`, `elbows_learn/scripts/reactive_arm_latency.py`, `elbows_learn/scripts/tip_intercept.py` |
 | Latent video-action | Imitation; action head on a frozen FLUX video VAE, recorded LEGO pickups | [latent-video-action.md](latent-video-action.md) | `elbows_learn/.../reactive/latent_head.py`, `elbows_learn/scripts/so101_latent_head/` |
-| RL policies from vision | PPO teacher on privileged sim state, then distil into a vision student | [rl-policies.md](rl-policies.md) | `elbows_learn/.../rl/` (PPO), `elbows_learn/.../recipes/so101_catch_roll_ppo.py`, task `so101_catch_roll` |
+| RL policies from vision | PPO teacher on privileged sim state, then distil into a vision student | [rl-policies.md](rl-policies.md) | `elbows_learn/.../rl/` (PPO), `elbows_learn/.../rl/recipes/so101_catch_roll_ppo.py`, task `so101_catch_roll` |
 | WAM post-training | Imitation then sim RL; FastWAM with a frozen or LoRA video branch | [wam-post-training.md](wam-post-training.md) | |
 | Datasets | Public data to pretrain or fine-tune on | [datasets.md](datasets.md) | |
 

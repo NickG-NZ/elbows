@@ -201,7 +201,7 @@ def explained_variance(values: Float[Tensor, "*batch"], returns: Float[Tensor, "
     return (1 - (returns - values).var() / variance).item()
 
 
-def train(
+def train_ppo(
     env: VecEnv,
     cfg: PPOConfig,
     log: Callable[[dict], None] = print,

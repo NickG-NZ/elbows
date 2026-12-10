@@ -17,8 +17,8 @@ from elbows_sim import TASKS, TaskEnv, make_sim
 from .deploy import latency
 from .deploy.so101_pose import sim as deploy_sim
 from .plots import plot_training
-from .recipes import RECIPES, Recipe
-from .rl import MLPPolicy, train
+from .rl import MLPPolicy, train_ppo
+from .rl.recipes import RECIPES, Recipe
 
 
 def resolve(args: argparse.Namespace) -> Recipe:
@@ -84,7 +84,7 @@ def cmd_train(args: argparse.Namespace) -> None:
 
     stop_reason = "interrupted"
     try:
-        result = train(env, recipe.ppo, log, evaluate=evaluate_policy, checkpoint=checkpoint)
+        result = train_ppo(env, recipe.ppo, log, evaluate=evaluate_policy, checkpoint=checkpoint)
         stop_reason = result.stop_reason
         if result.best_eval is None:
             result.policy.save(out / "policy.pt", **recipe.checkpoint_metadata())

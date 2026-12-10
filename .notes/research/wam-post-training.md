@@ -81,7 +81,7 @@ in MuJoCo. Compare options against the stage 1 policy on the same tasks and seed
 | 4 | Policy gradient through denoising (DPPO, ReinFlow, flow-GRPO, πRL) | Treat each denoising step as a stochastic action and run PPO or GRPO | Most flexible. Practical with a small head and cached video features; expensive with the 1B head |
 
 Method names are from memory; check each paper before implementing. Our PPO recipes
-(`elbows_learn/recipes/`) cover state-based SO-101 tasks; a pixel-based manipulation task with rendered camera
+(`elbows_learn/rl/recipes/`) cover state-based SO-101 tasks; a pixel-based manipulation task with rendered camera
 views is still needed.
 
 ## Later: mid-training before the SO-101 post-train

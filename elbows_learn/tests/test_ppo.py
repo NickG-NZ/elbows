@@ -3,7 +3,7 @@ import json
 
 import torch
 from elbows_learn.plots import plot_training
-from elbows_learn.rl import MLPPolicy, PPOConfig, train
+from elbows_learn.rl import MLPPolicy, PPOConfig, train_ppo
 from elbows_sim.evaluate import evaluate
 from elbows_sim.tasks import Reach
 
@@ -15,7 +15,7 @@ def test_ppo_learns_reach(tmp_path):
     task = Reach()
     env = TaskEnv(task, make_sim("mujoco", task.scene, num_envs=32), seed=0)
     rows = []
-    policy = train(env, PPOConfig(total_steps=150_000), rows.append).policy
+    policy = train_ppo(env, PPOConfig(total_steps=150_000), rows.append).policy
     returns = [r["ep_return"] for r in rows if "ep_return" in r]  # rows only have it when episodes finished
     first, best = returns[0], max(returns[-3:])
     assert best > first + 20, (first, best)
@@ -41,7 +41,7 @@ def test_stops_on_a_plateau_and_keeps_the_best():
     rows = []
     scores = iter([0.5, 0.9, 0.7, 0.8, 0.6, 1.0])
     saved = []
-    result = train(
+    result = train_ppo(
         small_reach(),
         dataclasses.replace(SMALL, patience=3),
         rows.append,
@@ -68,7 +68,7 @@ def test_a_non_finite_loss_stops_training():
 
     env.step = nan_rewards
     rows = []
-    result = train(env, SMALL, rows.append)
+    result = train_ppo(env, SMALL, rows.append)
     assert result.stop_reason == "non-finite loss"
     assert result.iterations == 1
     assert all(torch.isfinite(p).all() for p in result.policy.model.parameters())

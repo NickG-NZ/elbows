@@ -10,9 +10,9 @@ import torch
 from elbows_learn.deploy.joints import JointObservation, limit_step
 from elbows_learn.deploy.so101_pose import So101PoseController, load_so101_pose
 from elbows_learn.deploy.so101_pose.sim import validate_in_sim
-from elbows_learn.recipes import RECIPES
 from elbows_learn.rl import MLPPolicy
 from elbows_learn.rl.ppo import ActorCritic
+from elbows_learn.rl.recipes import RECIPES
 from elbows_sim.tasks import So101Pose
 
 from elbows_sim import TASKS, TaskEnv, make_sim

@@ -6,7 +6,7 @@ is all robotd reports, so `elbows-so101-pose` can run it on the robot (see `elbo
     uv run elbows-learn train so101_pose_ppo
 """
 
-from ..rl import PPOConfig
+from ..ppo import PPOConfig
 from .base import Recipe
 
 SO101_POSE_PPO = Recipe(

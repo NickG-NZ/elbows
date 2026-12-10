@@ -1,6 +1,6 @@
 """PPO from proprioceptive state on elbows_sim's `reach` task (2-link arm, random targets)."""
 
-from ..rl import PPOConfig
+from ..ppo import PPOConfig
 from .base import Recipe
 
 REACH_PPO = Recipe(
