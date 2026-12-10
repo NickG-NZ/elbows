@@ -69,6 +69,18 @@ SO101_CATCH_ROLL_PPO_V4 = Recipe(
     ppo=dataclasses.replace(SO101_CATCH_ROLL_PPO_V3.ppo, ent_coef=0.001, mirror=True),
 )
 
+# v4 stops 89% of objects but keeps swinging the arm once they rest (1.9 rad/s on average, faster than 1 rad/s in 65%
+# of those steps) and sets 17% of rested objects moving again. v5 charges for joint speed as the object settles.
+SO101_CATCH_ROLL_PPO_V5 = Recipe(
+    name="so101_catch_roll_ppo_v5",
+    task="so101_catch_roll",
+    description="so101_catch_roll_ppo_v4 with a penalty for arm motion once the object is at rest.",
+    num_envs=128,
+    eval_episodes=128,
+    task_kwargs={**SO101_CATCH_ROLL_PPO_V4.task_kwargs, "settle_penalty": 0.1},
+    ppo=SO101_CATCH_ROLL_PPO_V4.ppo,
+)
+
 SO101_CATCH_ROLL_PPO_SMOKE = Recipe(
     name="so101_catch_roll_ppo_smoke",
     task="so101_catch_roll",

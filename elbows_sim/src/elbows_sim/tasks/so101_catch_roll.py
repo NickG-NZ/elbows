@@ -21,6 +21,10 @@ rest, the term is zero.
 With `contact_penalty`, the robot pays for touching anything but the object (the table, other objects, itself) in
 proportion to the contact force, so hard hits cost more than grazes, whatever the environment holds.
 
+With `settle_penalty`, the arm pays for joint speed in proportion to how settled the task is (the rest term: 0 while
+the object moves, 1 once it is at rest on the table), so once the object stops, so does the arm. Holding the object
+still costs nothing.
+
 The task is left-right symmetric (`mirror_observation`): the arm's base yaw and wrist roll flip sign in the mirror
 image. The SO-101's gripper is not quite symmetric (one jaw is fixed), so the mirror image is approximate there.
 """
@@ -108,6 +112,8 @@ class So101CatchRoll(Task):
         approach_radius: float = 0.05,  # metres; no guidance inside this
         # Per step, per 10 N of the robot's contact force with anything but the object (capped at 50 N); 0: off.
         contact_penalty: float = 0.0,
+        # Per step, times the sum of squared joint speeds (rad/s), times the rest term; 0: off.
+        settle_penalty: float = 0.0,
     ):
         robot = so101_robot(urdf, actuators, self_collision=self_collision)
         joints = urdf_joints(robot.urdf)
@@ -148,6 +154,7 @@ class So101CatchRoll(Task):
         self.approach_lead = approach_lead
         self.approach_radius = approach_radius
         self.contact_penalty = contact_penalty
+        self.settle_penalty = settle_penalty
 
     @property
     def num_joints(self) -> int:
@@ -309,6 +316,7 @@ class So101CatchRoll(Task):
             - self.action_rate_penalty * ((action - self.previous_action) ** 2).sum(-1)
             + self.approach_reward * approach
             - self.contact_penalty * contact
+            - self.settle_penalty * rest * (sim.joint_vel() ** 2).sum(-1)
         )
         self.previous_action = action.detach().clone()
         return reward
@@ -324,4 +332,5 @@ class So101CatchRoll(Task):
             "success": (on_table & (speed < self.rest_speed)).float(),
             "fell": (~on_table).float(),
             "final_speed": speed,
+            "final_arm_speed": sim.joint_vel().norm(dim=-1),  # rad/s, over all joints
         }

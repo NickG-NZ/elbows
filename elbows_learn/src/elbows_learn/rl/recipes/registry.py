@@ -8,6 +8,7 @@ from .so101_catch_roll_ppo import (
     SO101_CATCH_ROLL_PPO_V2,
     SO101_CATCH_ROLL_PPO_V3,
     SO101_CATCH_ROLL_PPO_V4,
+    SO101_CATCH_ROLL_PPO_V5,
 )
 from .so101_dance_ppo import SO101_DANCE_PPO, SO101_DANCE_PPO_SMOKE
 from .so101_pose_ppo import SO101_POSE_PPO, SO101_POSE_PPO_SMOKE
@@ -22,6 +23,7 @@ RECIPES: dict[str, Recipe] = {
         SO101_CATCH_ROLL_PPO_V2,
         SO101_CATCH_ROLL_PPO_V3,
         SO101_CATCH_ROLL_PPO_V4,
+        SO101_CATCH_ROLL_PPO_V5,
         SO101_DANCE_PPO,
         SO101_DANCE_PPO_SMOKE,
         SO101_POSE_PPO,

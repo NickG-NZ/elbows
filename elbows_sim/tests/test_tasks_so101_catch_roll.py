@@ -198,3 +198,25 @@ def test_contact_force_counts_the_table_but_not_the_allowed_object():
         env.step(torch.tensor([[0.0, 1.0, 1.0, 1.0, 0.0, 0.0]]).repeat(N, 1))
     assert torch.all(sim.robot_contact_force((OBJECT,)) > 1.0)
     env.close()
+
+
+def test_settle_penalty_charges_arm_motion_only_once_the_object_rests():
+    shaped, plain = make_env(settle_penalty=1.0, smooth_rest_speed=0.05), make_env(smooth_rest_speed=0.05)
+    ids = torch.arange(N)
+    quaternion = horizontal_axis_quaternion(torch.tensor([[0.0, 1.0, 0.0]]).repeat(N, 1))
+    resting = torch.cat([torch.tensor([0.3, 0.2, 0.0]).repeat(N, 1), quaternion, torch.zeros(N, 6)], dim=-1)
+    costs = {}
+    for name, velocity in [("still", 0.0), ("rolling", 0.3)]:
+        for env in (shaped, plain):
+            env.reset(seed=0)
+            state = resting.clone()
+            state[:, 2] = env.task.object_shape[:, 0]  # on its side on the table
+            state[:, 7] = velocity
+            state[:, 11] = velocity / env.task.object_shape[:, 0]  # rolling without slipping about y
+            env.sim.set_body_state(OBJECT, ids, state)
+        swing = torch.tensor([[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]]).repeat(N, 1)  # pan away from the object
+        costs[name] = sum(plain.step(swing).reward - shaped.step(swing).reward for _ in range(8))  # 0.16 s
+    assert torch.all(costs["still"] > 0.5), "moving the arm next to a resting object costs"
+    assert torch.all(costs["rolling"] < 0.01 * costs["still"]), "while the object rolls, arm motion is free"
+    for env in (shaped, plain):
+        env.close()

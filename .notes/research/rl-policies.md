@@ -115,7 +115,7 @@ Run 1 (2026-12-09) plateaued at 11.5M steps. Best checkpoint (8.4M), 256 episode
   and on the arm's left (26% vs 15% on the right, though the task is symmetric). Action std had collapsed from 0.37
   to 0.17 with no entropy bonus, and the proximity term (`0.1·exp(-gap/0.1)`) gives almost no signal beyond ~15 cm.
   The motion is also violent: big sweeps that sometimes knock slow, easy rolls off the table.
-- Example videos: `runs/so101_catch_roll_ppo-s0/examples/` (local).
+- Example videos (local, `runs/` is not committed): [grid of 9 episodes](../../runs/so101_catch_roll_ppo-s0/examples/grid.mp4), [stills](../../runs/so101_catch_roll_ppo-s0/examples/contact_sheet.png), one clip per episode in `runs/so101_catch_roll_ppo-s0/examples/`.
 
 v3 (`so101_catch_roll_ppo_v3`) is v2 plus an entropy bonus (0.005) and potential-based approach shaping: each step
 pays the change in `-w·max(d - 5 cm, 0)`, where `d` is the gripper's distance from a lead point 0.25 s ahead of the
@@ -149,7 +149,7 @@ In 4 s episodes the ranking is the same (v3 58% at rest, 23% fell).
   after ~11M steps. Next: 0.001-0.002, or a std floor instead of a bonus.
 - Remaining failures in the examples: fast rolls reached too late and pushed off the edge, an arm that rears up and
   never goes for a fast roll, and a slow roll knocked off by the arm.
-- Example videos: `runs/so101_catch_roll_ppo_v3-s0/examples/` (local).
+- Example videos (local, `runs/` is not committed): [grid of 9 episodes](../../runs/so101_catch_roll_ppo_v3-s0/examples/grid.mp4), [stills](../../runs/so101_catch_roll_ppo_v3-s0/examples/contact_sheet.png), one clip per episode in `runs/so101_catch_roll_ppo_v3-s0/examples/`.
 
 ### v4 (2026-12-10)
 
@@ -176,7 +176,7 @@ Same 256 starts as above:
   the shoulder; check servo torque before trying it on hardware.
 - Remaining "still moving" episodes end just over the 0.03 m/s threshold (0.031-0.044); remaining falls are fast
   rolls (0.7-0.9 s to the edge at up to 0.5 m/s) that reach the edge as or before the arm arrives.
-- Example videos: `runs/so101_catch_roll_ppo_v4-s0/examples/` (local).
+- Example videos (local, `runs/` is not committed): [grid of 9 episodes](../../runs/so101_catch_roll_ppo_v4-s0/examples/grid.mp4), [stills](../../runs/so101_catch_roll_ppo_v4-s0/examples/contact_sheet.png), one clip per episode in `runs/so101_catch_roll_ppo_v4-s0/examples/`.
 
 ## Open decisions
 
