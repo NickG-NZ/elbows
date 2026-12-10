@@ -20,12 +20,12 @@ symlink to this file; edit `AGENTS.md`.
 - **`elbows_sim/`: environments and tasks.** Shared task behavior, episode adapters, and simulator backends
   behind one `Sim` interface. Task behavior and core utilities also serve hardware deployment without constructing
   a simulator. Only `backends/` imports a simulator; a new backend must pass the backend contract tests.
-- **`elbows_learn/`: training and deployment.** Generic methods, each with its recipes (how to learn each
-  task, e.g. `rl/recipes/`), and `deploy/` (inference servers and concrete policy nodes for model/robot
-  pairings; goals are runtime inputs, not deployment types). Policy nodes translate model observations/actions to the robot's supported command
-  format; do not impose a universal joint-position controller interface. Depends on `elbows_sim`,
-  never the reverse. In interactive sessions, ask before starting training runs. GPU work goes through Modal;
-  cloud VMs have no GPU.
+- **`elbows_learn/`: training and deployment.** Generic methods, each with its recipes (how to learn each task, e.g.
+  `rl/recipes/`), and `deploy/` (inference servers and concrete policy nodes for model/robot pairings; goals are
+  runtime inputs, not deployment types). Policy nodes translate model observations/actions to the robot's supported
+  command format; do not impose a universal joint-position controller interface. Depends on `elbows_sim`, never the
+  reverse. In interactive sessions, ask before starting training runs. GPU work goes through Modal; cloud VMs have no
+  GPU.
 - **`elbows_rt/`: Rust real-time runtime.** `robotd` (the only process touching hardware), `robotctl`,
   `robotview`, device drivers, and Python bindings (`rt-py`, opt-in via the `robot` extra because it compiles
   Rust). Every process talks through an `rt-node` Node. The RT thread never allocates, locks, logs or blocks;
