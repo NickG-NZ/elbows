@@ -40,10 +40,13 @@ profiling run should replace them before budgeting further.
 turning off the video loss needs a small trainer change. Precompute VAE latents and text embeddings so the text
 encoder never loads.
 
-**Data.** Start with `ddduk/so101_pick_place_unified_success_v3` (128 successful episodes, Apache 2.0, ships a
-train/val split) to validate the pipeline. It will not transfer to our rig's cameras and scene; closing that gap
-needs simulation demos rendered from our camera viewpoints or real demos from our setup. The custom arm's forearm
-roll needs padding.
+**Data.** Start with the LEGO pickup recordings the [latent video-action project](latent-video-action.md)
+already uses (`sandhyavs/lego-pickup-clean-100`: 102 SO-100 episodes, 30 Hz, two external cameras, one task)
+and its existing train/validation/test episode split. The project's MuJoCo LEGO scene replays these episodes and
+scores closed-loop pickups, so stage 1 gets a simulated success metric and a direct comparison with the small
+latent heads. `ddduk/so101_pick_place_unified_success_v3` (128 episodes, Apache 2.0) is a second option. Neither
+matches our rig's cameras and scene; closing that gap needs simulation demos rendered from our viewpoints or real
+demos from our setup. The custom arm's forearm roll needs padding.
 
 ### Ablations within stage 1
 
