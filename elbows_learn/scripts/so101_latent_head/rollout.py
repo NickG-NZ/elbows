@@ -124,7 +124,7 @@ def pickup_scene(work, joints):
     )
 
 
-def reset_pickup(sim, starts, shifted_ids):
+def reset_pickup(sim, starts, shifted_ids, *, brick_jitter_xy=None):
     ids = torch.arange(len(starts))
     commands = torch.as_tensor(np.asarray(starts), dtype=torch.float32)
     sim.reset(ids)
@@ -134,6 +134,8 @@ def reset_pickup(sim, starts, shifted_ids):
         state[:, :3] = torch.tensor(pos)
         state[shifted_ids, 0] += 0.012
         state[shifted_ids, 1] -= 0.01
+        if brick_jitter_xy is not None:
+            state[:, :2] += torch.as_tensor(brick_jitter_xy, dtype=state.dtype)
         sim.set_body_state(name, ids, state)
     action = sim.action_of(commands)
     for _ in range(10):

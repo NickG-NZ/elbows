@@ -90,9 +90,9 @@ def pick_plan(ik: ArmIK, brick: np.ndarray):
     ], withdraw
 
 
-def run(sim: Sim, ik: ArmIK, rig: dict, layout: str, video=None):
-    start = np.array(STARTS[layout])
-    reset_pickup(sim, [start], [0] if layout == "b" else [])
+def run(sim: Sim, ik: ArmIK, rig: dict, layout: str, video=None, *, initial_q=None, brick_jitter_xy=None):
+    start = np.array(STARTS[layout] if initial_q is None else initial_q)
+    reset_pickup(sim, [start], [0] if layout == "b" else [], brick_jitter_xy=brick_jitter_xy)
     target = min(BRICKS, key=lambda name: np.linalg.norm(sim.frame_pos(name)[0].numpy()[:2] - BASKET))
     initial = sim.body_state(target)[0, :3].numpy().copy()
     stages, withdraw = pick_plan(ik, initial.astype(float))
