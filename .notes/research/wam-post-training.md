@@ -46,9 +46,21 @@ nvidia-smi). Model loading took about 3.5 min, plus 15 s for data workers to sta
 is about 10 h, roughly $40. Action loss fell from 2.0 to about 0.5 in 60 steps (sanity check only). Run log:
 Modal app `ap-` link in the local `runs/fastwam-lego-profile-3/`.
 
-Speedups to test before long runs: precompute VAE latents (LeRobot encodes both cameras for all 9 frames on
-every step), shrink the future video window when the video loss is off (`action_video_freq_ratio=8` gives 5
-frames), batch 16 (memory allows it), and the Faster-WAM single-layer head.
+**Cached latents (2026-12-10).** With the video expert frozen and the video loss off, the action loss depends
+only on the current frame's clean latent: FastWAM gives the first frame timestep 0, and the
+`first_frame_causal` mask stops it attending to future frames. Training can therefore run the inference graph
+(one no-grad video prefill over a cached latent, then the action expert with gradients) and skip video decoding,
+VAE encoding and the future frames. `latent_cache.py` encodes every frame once (56,865 frames, 48×1×14×28 bf16
+latents, plus raw state, actions and the text context) into
+`latent-cache/lego-pickup-clean-100@064c9e2/wan22-ti2v-5b-vae-224x448/` on the `elbows-fastwam-data` volume,
+kept indefinitely. `train_cached.py` first compares itself with LeRobot's training path on two probe frames:
+states, actions and padding match exactly; latents differ by at most 0.019 (mean magnitude 0.54) because the
+cache encodes single frames rather than 9-frame clips; predicted action velocities differ by at most 0.05 (mean
+magnitude 0.30) with identical latents, consistent with bf16 rounding in a different attention layout. An fp32
+comparison would settle that last point. Throughput at batch 32: 0.43 s per step, **75 samples/s** (5.2× the
+LeRobot trainer), 48 GB peak. That is about $15 per million samples; 10 epochs of the LEGO split costs about $7.
+
+Further speedups to try: `fp32_attention=false`, `torch.compile`, and the Faster-WAM single-layer head.
 
 **Implementation.** LeRobot 0.7.0's `fastwam` policy covers options 1 to 3 without code changes:
 `--policy.freeze_video_expert=true` with `loss.lambda_video=0` (option 1) and `--peft.*` LoRA (options 2 and 3).

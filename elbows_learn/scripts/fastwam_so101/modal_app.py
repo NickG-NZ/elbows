@@ -1,6 +1,8 @@
 """Profile FastWAM training with a frozen video expert on the LEGO pickup recordings.
 
-Run with modal run elbows_learn/scripts/fastwam_so101/modal_app.py --output runs/fastwam-lego-profile.
+LeRobot's own trainer: modal run elbows_learn/scripts/fastwam_so101/modal_app.py --output runs/fastwam-lego-profile
+Cached latents (encodes once, keeps the cache on the data volume):
+modal run elbows_learn/scripts/fastwam_so101/modal_app.py::cached --output runs/fastwam-lego-cached
 
 The LEGO set is too small for a meaningful FastWAM policy; this run only measures training throughput and
 memory on one H100 (stage 1, option 1 in .notes/research/wam-post-training.md).
@@ -21,6 +23,18 @@ TASK_TEST_EPISODES = (3, 27, 59, 91)  # Same held-out split as the latent video-
 TASK_VALIDATION_EPISODES = (4, 18, 29, 42, 54, 67, 81, 96)
 TRAIN_EPISODES = [episode for episode in range(102) if episode not in (*TASK_TEST_EPISODES, *TASK_VALIDATION_EPISODES)]
 DATASET_ROOT = "/data/lego-pickup-clean-100"
+# Keyed by dataset revision, VAE and input size; kept indefinitely on the data volume.
+LATENT_CACHE = "/data/latent-cache/lego-pickup-clean-100@064c9e2/wan22-ti2v-5b-vae-224x448"
+POLICY_OVERRIDES = {
+    "action_dim": 6,
+    "proprio_dim": 6,
+    "image_size": [224, 448],
+    "freeze_video_expert": True,
+    "loss": {"lambda_video": 0.0, "lambda_action": 1.0},
+    "device": "cuda",
+    "push_to_hub": False,
+}
+HERE = Path(__file__).resolve().parent
 HF_HOME = "/weights/hf"
 # Only the files LeRobot's FastWAM loader reads (lerobot/policies/fastwam/wan/components.py in 0.7.0).
 WEIGHT_FILES = {
@@ -40,6 +54,9 @@ image = (
     .env({"HF_HOME": HF_HOME})
 )
 runs_volume = modal.Volume.from_name("elbows-fastwam-runs", create_if_missing=True)
+cached_image = image.add_local_file(HERE / "latent_cache.py", "/opt/fastwam/latent_cache.py").add_local_file(
+    HERE / "train_cached.py", "/opt/fastwam/train_cached.py"
+)
 
 
 @app.function(image=image, volumes={"/data": data_volume}, cpu=8, memory=32768, timeout=3600)
@@ -180,5 +197,87 @@ def main(output: str = "runs/fastwam-lego-profile", steps: int = 60, batch_size:
     }
     destination.mkdir(parents=True)
     (destination / "train.log").write_text(result["log"])
+    (destination / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    print(json.dumps(summary, indent=2))
+
+
+@app.function(
+    image=cached_image,
+    gpu="H100",
+    cpu=8,
+    memory=65536,
+    volumes={"/data": data_volume, "/weights": weights_volume},
+    timeout=60 * 60,
+    retries=0,
+    max_containers=1,
+)
+def build_latent_cache() -> dict:
+    """Encode every frame's first-frame latent once; skipped when the cache manifest already exists."""
+    data_volume.reload()
+    manifest = Path(LATENT_CACHE) / "manifest.json"
+    if not manifest.exists():
+        subprocess.run(
+            [
+                "python",
+                "/opt/fastwam/latent_cache.py",
+                DATASET,
+                DATASET_ROOT,
+                LATENT_CACHE,
+                json.dumps(POLICY_OVERRIDES),
+            ],
+            env={**os.environ, "HF_HUB_OFFLINE": "1"},
+            check=True,
+        )
+        data_volume.commit()
+    content = json.loads(manifest.read_text())
+    return {key: value for key, value in content.items() if key != "stats"}
+
+
+@app.function(
+    image=cached_image,
+    gpu="H100",
+    cpu=8,
+    memory=65536,
+    volumes={"/data": data_volume, "/weights": weights_volume, "/runs": runs_volume},
+    timeout=40 * 60,
+    retries=0,
+    max_containers=1,
+)
+def train_cached(run_name: str, steps: int, batch_size: int, fp32_attention: bool) -> dict:
+    """Check equivalence with LeRobot's training path, then train from the cache and report throughput."""
+    data_volume.reload()
+    output_dir = f"/runs/{run_name}"
+    arguments = {
+        "cache_dir": LATENT_CACHE,
+        "repo_id": DATASET,
+        "dataset_root": DATASET_ROOT,
+        "policy_overrides": {**POLICY_OVERRIDES, "fp32_attention": fp32_attention},
+        "train_episodes": TRAIN_EPISODES,
+        "steps": steps,
+        "batch_size": batch_size,
+        "output_dir": output_dir,
+    }
+    subprocess.run(
+        ["python", "/opt/fastwam/train_cached.py", json.dumps(arguments)],
+        env={**os.environ, "HF_HUB_OFFLINE": "1"},
+        cwd="/opt/fastwam",
+        check=True,
+    )
+    runs_volume.commit()
+    return json.loads((Path(output_dir) / "summary.json").read_text())
+
+
+@app.local_entrypoint()
+def cached(
+    output: str = "runs/fastwam-lego-cached", steps: int = 100, batch_size: int = 32, fp32_attention: bool = True
+):
+    destination = Path(output)
+    if destination.exists():
+        raise FileExistsError(f"Choose a new output directory: {destination}")
+    convert_dataset.remote()
+    download_weights.remote()
+    print(json.dumps(build_latent_cache.remote(), indent=2))
+    summary = train_cached.remote(destination.name, steps, batch_size, fp32_attention)
+    destination.mkdir(parents=True)
     (destination / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2))
