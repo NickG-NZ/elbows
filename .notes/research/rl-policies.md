@@ -2,8 +2,8 @@
 
 Can we train a manipulation policy with RL on top of a pretrained vision backbone, starting from behavior cloning (BC) where that helps? This tests hypothesis 2 in the [overview](overview.md): RL in a good simulator lets robots discover better strategies. It also practises RL post-training of a pretrained policy.
 
-Status (2026-12-10): privileged-state PPO teachers for `so101_catch_roll` trained (run 1, v2, v3; results below).
-v3 is the best: 54% at rest, 19% fell. No vision student yet.
+Status (2026-12-10): privileged-state PPO teachers for `so101_catch_roll` trained (run 1, v2-v4; results below).
+v4 is the best: 89% at rest, 7% fell, almost no table contact. No vision student yet.
 
 Code:
 - Task and scene: `elbows_sim/src/elbows_sim/tasks/so101_catch_roll.py`, `scenes/arm_tabletop_roll.xml`; per-env
@@ -150,6 +150,33 @@ In 4 s episodes the ranking is the same (v3 58% at rest, 23% fell).
 - Remaining failures in the examples: fast rolls reached too late and pushed off the edge, an arm that rears up and
   never goes for a fast roll, and a slow roll knocked off by the arm.
 - Example videos: `runs/so101_catch_roll_ppo_v3-s0/examples/` (local).
+
+### v4 (2026-12-10)
+
+v3 plus mirror augmentation (PPO trains on each sample's left-right mirror image too; `PPOConfig.mirror`), the
+entropy bonus cut to 0.001, and a contact penalty (0.2 per step per 10 N of the robot's contact force with anything
+but the object, capped at 50 N; `Sim.robot_contact_force`). Plateau-stopped at 16.4M steps; best checkpoint 13.3M.
+Same 256 starts as above:
+
+| 3 s episodes | At rest | Still moving | Fell | Fell, never touched | Fell: toward / away | Fell: left / right | Non-object contact (steps; median, max force) |
+|---|---|---|---|---|---|---|---|
+| Run 1 | 29% | 34% | 37% | 19% | 34% / 39% | 53% / 32% | 22%; 9 N, 187 N |
+| v2 | 42% | 27% | 30% | 18% | 34% / 28% | 47% / 28% | 49%; 12 N, 153 N |
+| v3 | 54% | 27% | 19% | 12% | 20% / 18% | 12% / 30% | 43%; 11 N, 168 N |
+| **v4** | **89%** | 4% | **7%** | 3% | 11% / 4% | 7% / 10% | **1%; 9 N, 67 N** |
+
+4 s episodes: v4 91% at rest, 9% fell.
+
+- The jump from v3 is much larger than any earlier change, and learning was ~3x faster (v3's best evaluation by 4M
+  steps). Mirroring doubles the data per update and removes the left/right imbalance; three changes landed at once,
+  so their shares are not separated.
+- Table contact nearly gone: 1% of steps, against 22-49% before, and the worst hit fell from ~190 N to 67 N.
+- Strategy changed: the arm reaches out level, gripper just above the table, and lays itself across the object's
+  path as a barrier, then holds; objects stop almost dead (0.003-0.011 m/s). Holding the arm out horizontally loads
+  the shoulder; check servo torque before trying it on hardware.
+- Remaining "still moving" episodes end just over the 0.03 m/s threshold (0.031-0.044); remaining falls are fast
+  rolls (0.7-0.9 s to the edge at up to 0.5 m/s) that reach the edge as or before the arm arrives.
+- Example videos: `runs/so101_catch_roll_ppo_v4-s0/examples/` (local).
 
 ## Open decisions
 
