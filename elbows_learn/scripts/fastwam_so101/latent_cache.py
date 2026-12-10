@@ -1,4 +1,4 @@
-"""Precompute FastWAM inputs per frame: first-frame VAE latents, normalized state and actions, text context.
+"""Precompute FastWAM inputs per frame: first-frame VAE latents, raw state and actions, text context.
 
 Run inside the Modal image (see modal_app.py). With the video expert frozen and the video loss off, the action
 loss only sees the current frame's clean latent, so each frame is encoded once and reused by every epoch.
@@ -9,49 +9,22 @@ import sys
 from pathlib import Path
 
 import torch
-from lerobot.configs.policies import PreTrainedConfig
-from lerobot.datasets.dataset_metadata import LeRobotDatasetMetadata
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
-from lerobot.policies.factory import make_policy
-from lerobot.policies.fastwam.modeling_fastwam import _resize_frames
+from policy import build_policy, concatenated_frame, encode_first_frame_latents
 
 ENCODE_BATCH_SIZE = 32
 
 
-def build_policy(repo_id: str, dataset_root: str, policy_overrides: dict) -> torch.nn.Module:
-    """Build the same FastWAM policy lerobot-train builds: fastwam_base weights, dataset camera features."""
-    config = PreTrainedConfig.get_choice_class("fastwam")(**policy_overrides)
-    metadata = LeRobotDatasetMetadata(repo_id, root=dataset_root)
-    return make_policy(config, ds_meta=metadata)
-
-
-def concatenated_frame(images_by_camera: dict[str, torch.Tensor], image_size: tuple[int, int]) -> torch.Tensor:
-    """Resize each camera to its share of the width and concatenate in sorted key order, as LeRobot does."""
-    camera_keys = sorted(images_by_camera)
-    per_camera_size = (image_size[0], image_size[1] // len(camera_keys))
-    resized = [_resize_frames(images_by_camera[key], per_camera_size) for key in camera_keys]
-    return torch.cat(resized, dim=-1)
-
-
-@torch.no_grad()
-def encode_first_frame_latents(policy: torch.nn.Module, frames: torch.Tensor) -> torch.Tensor:
-    """Encode [B, 3, H, W] frames in [0, 1] as single-frame clips, matching the inference image path."""
-    core = policy.model
-    clips = frames.to(device=core.device, dtype=core.torch_dtype).unsqueeze(2) * 2.0 - 1.0
-    latents = core.vae.encode(clips, device=core.device, tiled=False)
-    if isinstance(latents, list):
-        latents = torch.stack([latent.squeeze(0) if latent.ndim == 5 else latent for latent in latents])
-    return latents.to(dtype=torch.bfloat16).cpu()
-
-
-def build_cache(repo_id: str, dataset_root: str, cache_dir: str, policy_overrides: dict) -> None:
+def build_cache(repo_id: str, dataset_root: str, cache_dir: str, policy_overrides: dict, camera_keys: list[str]):
     output = Path(cache_dir)
     output.mkdir(parents=True, exist_ok=True)
-    policy = build_policy(repo_id, dataset_root, policy_overrides)
+    policy = build_policy(repo_id, dataset_root, policy_overrides, camera_keys)
     policy.eval()
     config = policy.config
     dataset = LeRobotDataset(repo_id, root=dataset_root)
-    camera_keys = sorted(key for key in dataset.meta.video_keys)
+    missing = set(camera_keys) - set(dataset.meta.video_keys)
+    if missing:
+        raise ValueError(f"Dataset lacks cameras {sorted(missing)}")
     tasks = sorted(set(dataset.meta.tasks.index))
     if len(tasks) != 1:
         raise ValueError(f"Expected one task for a shared text context, found {tasks}")
@@ -67,7 +40,7 @@ def build_cache(repo_id: str, dataset_root: str, cache_dir: str, policy_override
     episode_actions: dict[int, list[torch.Tensor]] = {}
     for batch_number, batch in enumerate(loader):
         frames = concatenated_frame({key: batch[key] for key in camera_keys}, tuple(config.image_size))
-        latents = encode_first_frame_latents(policy, frames)
+        latents = encode_first_frame_latents(policy.model, frames).cpu()
         for row in range(latents.shape[0]):
             episode = int(batch["episode_index"][row])
             episode_latents.setdefault(episode, []).append(latents[row])
@@ -96,7 +69,7 @@ def build_cache(repo_id: str, dataset_root: str, cache_dir: str, policy_override
     }
     manifest = {
         "repo_id": repo_id,
-        "camera_keys": camera_keys,
+        "camera_keys": sorted(camera_keys),
         "image_size": list(config.image_size),
         "latent_shape": list(next(iter(episode_latents.values()))[0].shape),
         "episodes": sorted(episode_latents),
@@ -111,4 +84,5 @@ def build_cache(repo_id: str, dataset_root: str, cache_dir: str, policy_override
 
 
 if __name__ == "__main__":
-    build_cache(sys.argv[1], sys.argv[2], sys.argv[3], json.loads(sys.argv[4]))
+    arguments = json.loads(sys.argv[1])
+    build_cache(**arguments)

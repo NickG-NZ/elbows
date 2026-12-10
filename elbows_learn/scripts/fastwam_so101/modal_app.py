@@ -1,18 +1,25 @@
-"""Profile FastWAM training with a frozen video expert on the LEGO pickup recordings.
+"""Train FastWAM with a frozen video expert on the LEGO pickup recordings, and score it in MuJoCo.
 
-LeRobot's own trainer: modal run elbows_learn/scripts/fastwam_so101/modal_app.py --output runs/fastwam-lego-profile
-Cached latents (encodes once, keeps the cache on the data volume):
-modal run elbows_learn/scripts/fastwam_so101/modal_app.py::cached --output runs/fastwam-lego-cached
+Profile LeRobot's own trainer (both cameras):
+modal run elbows_learn/scripts/fastwam_so101/modal_app.py --output runs/fastwam-lego-profile
+Train from cached side-camera latents (encodes once, keeps the cache on the data volume), select the checkpoint
+on validation episodes and score it on test episodes:
+modal run elbows_learn/scripts/fastwam_so101/modal_app.py::cached --output runs/fastwam-lego-side --epochs 10
+Run that checkpoint in the MuJoCo LEGO scene (needs the local hardware/setups/so101 calibration):
+modal run elbows_learn/scripts/fastwam_so101/modal_app.py::rollout --run fastwam-lego-side --output runs/fastwam-lego-side-sim
 
-The LEGO set is too small for a meaningful FastWAM policy; this run only measures training throughput and
-memory on one H100 (stage 1, option 1 in .notes/research/wam-post-training.md).
+The LEGO set is too small for a meaningful FastWAM policy; these runs test the pipeline (stage 1, option 1 in
+.notes/research/wam-post-training.md).
 """
 
+import hashlib
 import json
 import os
 import re
 import subprocess
+import tempfile
 import threading
+import tomllib
 from pathlib import Path
 
 import modal
@@ -23,18 +30,23 @@ TASK_TEST_EPISODES = (3, 27, 59, 91)  # Same held-out split as the latent video-
 TASK_VALIDATION_EPISODES = (4, 18, 29, 42, 54, 67, 81, 96)
 TRAIN_EPISODES = [episode for episode in range(102) if episode not in (*TASK_TEST_EPISODES, *TASK_VALIDATION_EPISODES)]
 DATASET_ROOT = "/data/lego-pickup-clean-100"
-# Keyed by dataset revision, VAE and input size; kept indefinitely on the data volume.
-LATENT_CACHE = "/data/latent-cache/lego-pickup-clean-100@064c9e2/wan22-ti2v-5b-vae-224x448"
+# The side camera is the view the MuJoCo LEGO scene's camera was fitted to. 288x384 keeps its 4:3 aspect.
+CAMERA_KEYS = ["observation.images.side"]
+IMAGE_SIZE = [288, 384]
+# Keyed by dataset revision, VAE, cameras and input size; kept indefinitely on the data volume. An earlier
+# two-camera cache (front|side at 224x448) is at .../wan22-ti2v-5b-vae-224x448.
+LATENT_CACHE = "/data/latent-cache/lego-pickup-clean-100@064c9e2/wan22-ti2v-5b-vae-side-288x384"
 POLICY_OVERRIDES = {
     "action_dim": 6,
     "proprio_dim": 6,
-    "image_size": [224, 448],
+    "image_size": IMAGE_SIZE,
     "freeze_video_expert": True,
     "loss": {"lambda_video": 0.0, "lambda_action": 1.0},
     "device": "cuda",
     "push_to_hub": False,
 }
 HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent.parent
 HF_HOME = "/weights/hf"
 # Only the files LeRobot's FastWAM loader reads (lerobot/policies/fastwam/wan/components.py in 0.7.0).
 WEIGHT_FILES = {
@@ -54,8 +66,21 @@ image = (
     .env({"HF_HOME": HF_HOME})
 )
 runs_volume = modal.Volume.from_name("elbows-fastwam-runs", create_if_missing=True)
-cached_image = image.add_local_file(HERE / "latent_cache.py", "/opt/fastwam/latent_cache.py").add_local_file(
-    HERE / "train_cached.py", "/opt/fastwam/train_cached.py"
+cached_image = (
+    image.add_local_file(HERE / "policy.py", "/opt/fastwam/policy.py")
+    .add_local_file(HERE / "latent_cache.py", "/opt/fastwam/latent_cache.py")
+    .add_local_file(HERE / "train_cached.py", "/opt/fastwam/train_cached.py")
+)
+# MuJoCo with offscreen rendering, plus the LEGO scene from the latent video-action rollout.
+rollout_image = (
+    image.apt_install("libosmesa6", "libgl1")
+    .uv_pip_install("mujoco==4.0.1", "imageio[ffmpeg]>=2.34", "jaxtyping>=0.2.36")
+    .env({"MUJOCO_GL": "osmesa", "PYOPENGL_PLATFORM": "osmesa", "PYTHONPATH": "/opt/elbows"})
+    .add_local_dir(REPO / "elbows_sim/src/elbows_sim", "/opt/elbows/elbows_sim", ignore=["**/__pycache__/**"])
+    .add_local_dir(REPO / "elbows_learn/src/elbows_learn", "/opt/elbows/elbows_learn", ignore=["**/__pycache__/**"])
+    .add_local_file(HERE.parent / "so101_latent_head/rollout.py", "/opt/fastwam/rollout.py")
+    .add_local_file(HERE / "policy.py", "/opt/fastwam/policy.py")
+    .add_local_file(HERE / "sim_rollout.py", "/opt/fastwam/sim_rollout.py")
 )
 
 
@@ -216,21 +241,25 @@ def build_latent_cache() -> dict:
     data_volume.reload()
     manifest = Path(LATENT_CACHE) / "manifest.json"
     if not manifest.exists():
+        arguments = {
+            "repo_id": DATASET,
+            "dataset_root": DATASET_ROOT,
+            "cache_dir": LATENT_CACHE,
+            "policy_overrides": POLICY_OVERRIDES,
+            "camera_keys": CAMERA_KEYS,
+        }
         subprocess.run(
-            [
-                "python",
-                "/opt/fastwam/latent_cache.py",
-                DATASET,
-                DATASET_ROOT,
-                LATENT_CACHE,
-                json.dumps(POLICY_OVERRIDES),
-            ],
+            ["python", "/opt/fastwam/latent_cache.py", json.dumps(arguments)],
             env={**os.environ, "HF_HUB_OFFLINE": "1"},
+            cwd="/opt/fastwam",
             check=True,
         )
         data_volume.commit()
     content = json.loads(manifest.read_text())
     return {key: value for key, value in content.items() if key != "stats"}
+
+
+TRAIN_TIME_LIMIT_SECONDS = 3.5 * 3600  # Stops training early and still scores, inside the 4 h function timeout.
 
 
 @app.function(
@@ -239,12 +268,12 @@ def build_latent_cache() -> dict:
     cpu=8,
     memory=65536,
     volumes={"/data": data_volume, "/weights": weights_volume, "/runs": runs_volume},
-    timeout=40 * 60,
+    timeout=4 * 60 * 60,
     retries=0,
     max_containers=1,
 )
-def train_cached(run_name: str, steps: int, batch_size: int, fp32_attention: bool) -> dict:
-    """Check equivalence with LeRobot's training path, then train from the cache and report throughput."""
+def train_cached(run_name: str, epochs: float, batch_size: int, validation_every: int, fp32_attention: bool) -> dict:
+    """Check equivalence with LeRobot's training path, train from the cache, select on validation, score test."""
     data_volume.reload()
     output_dir = f"/runs/{run_name}"
     arguments = {
@@ -252,24 +281,39 @@ def train_cached(run_name: str, steps: int, batch_size: int, fp32_attention: boo
         "repo_id": DATASET,
         "dataset_root": DATASET_ROOT,
         "policy_overrides": {**POLICY_OVERRIDES, "fp32_attention": fp32_attention},
+        "camera_keys": CAMERA_KEYS,
         "train_episodes": TRAIN_EPISODES,
-        "steps": steps,
+        "validation_episodes": list(TASK_VALIDATION_EPISODES),
+        "test_episodes": list(TASK_TEST_EPISODES),
+        "epochs": epochs,
         "batch_size": batch_size,
+        "validation_every": validation_every,
         "output_dir": output_dir,
+        "time_limit_seconds": TRAIN_TIME_LIMIT_SECONDS,
     }
-    subprocess.run(
-        ["python", "/opt/fastwam/train_cached.py", json.dumps(arguments)],
-        env={**os.environ, "HF_HUB_OFFLINE": "1"},
-        cwd="/opt/fastwam",
-        check=True,
-    )
-    runs_volume.commit()
-    return json.loads((Path(output_dir) / "summary.json").read_text())
+    try:
+        subprocess.run(
+            ["python", "/opt/fastwam/train_cached.py", json.dumps(arguments)],
+            env={**os.environ, "HF_HUB_OFFLINE": "1"},
+            cwd="/opt/fastwam",
+            check=True,
+        )
+    finally:
+        runs_volume.commit()
+    output = Path(output_dir)
+    return {
+        "summary": json.loads((output / "summary.json").read_text()),
+        "history": json.loads((output / "history.json").read_text()),
+    }
 
 
 @app.local_entrypoint()
 def cached(
-    output: str = "runs/fastwam-lego-cached", steps: int = 100, batch_size: int = 32, fp32_attention: bool = True
+    output: str = "runs/fastwam-lego-side",
+    epochs: float = 10.0,
+    batch_size: int = 32,
+    validation_every: int = 500,
+    fp32_attention: bool = True,
 ):
     destination = Path(output)
     if destination.exists():
@@ -277,7 +321,89 @@ def cached(
     convert_dataset.remote()
     download_weights.remote()
     print(json.dumps(build_latent_cache.remote(), indent=2))
-    summary = train_cached.remote(destination.name, steps, batch_size, fp32_attention)
+    result = train_cached.remote(destination.name, epochs, batch_size, validation_every, fp32_attention)
     destination.mkdir(parents=True)
-    (destination / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    print(json.dumps(summary, indent=2))
+    for name, content in result.items():
+        (destination / f"{name}.json").write_text(json.dumps(content, indent=2) + "\n")
+    print(json.dumps(result["summary"], indent=2))
+
+
+@app.function(
+    image=rollout_image,
+    gpu="H100",
+    cpu=8,
+    memory=65536,
+    volumes={"/data": data_volume, "/weights": weights_volume, "/runs": runs_volume},
+    timeout=60 * 60,
+    retries=0,
+    max_containers=1,
+)
+def simulate(run_name: str, checkpoint_name: str, settings: dict, replan_ticks: int) -> dict[str, bytes]:
+    """Drive the MuJoCo LEGO scene with a trained checkpoint; return the result, traces and videos."""
+    runs_volume.reload()
+    arguments = {
+        "repo_id": DATASET,
+        "dataset_root": DATASET_ROOT,
+        "cache_dir": LATENT_CACHE,
+        "policy_overrides": POLICY_OVERRIDES,
+        "camera_keys": CAMERA_KEYS,
+        "checkpoint": f"/runs/{run_name}/{checkpoint_name}",
+        "replan_ticks": replan_ticks,
+    }
+    with tempfile.TemporaryDirectory() as work:
+        subprocess.run(
+            ["python", "/opt/fastwam/sim_rollout.py", work, json.dumps(arguments), json.dumps(settings)],
+            env={**os.environ, "HF_HUB_OFFLINE": "1"},
+            cwd="/opt/fastwam",
+            check=True,
+        )
+        return {path.name: path.read_bytes() for path in (Path(work) / "out").iterdir()}
+
+
+def rollout_settings(setup: Path, seconds: int) -> dict:
+    """Native-to-simulator joint mapping and safety limits, as in so101_latent_head/rollout_modal.py."""
+    import numpy as np
+
+    rig = tomllib.loads((setup / "setup.toml").read_text())["robotd"]
+    calibration = tomllib.loads((setup / "calibration/motor_bus_calib.toml").read_text())["data"]
+    if rig["joints"] != calibration["joints"]:
+        raise ValueError("Calibration joint order differs from robotd")
+    # LeRobot's normalized follower ranges: arm -100..100 and gripper 0..100.
+    lower, upper, center, direction = (np.array(calibration[k]) for k in ("min", "max", "sim_center", "direction"))
+    span = np.array([200.0] * 5 + [100.0])
+    scale = span * calibration["ticks_per_rev"] / (2 * np.pi * direction * (upper - lower))
+    offset = (center - lower) * span / (upper - lower) - np.array([100.0] * 5 + [0.0])
+    return {
+        "scale": scale.tolist(),
+        "offset": offset.tolist(),
+        "lower": rig["plan"]["q_min"],
+        "upper": rig["plan"]["q_max"],
+        "speed": rig["safety"]["max_speed_rad_s"],
+        "tracking_error_deg": rig["safety"]["max_tracking_error_deg"],
+        "tracking_error_s": rig["safety"]["tracking_error_s"],
+        "joints": rig["joints"],
+        "seconds": seconds,
+    }
+
+
+@app.local_entrypoint()
+def rollout(
+    run: str,
+    output: str,
+    checkpoint: str = "best.pt",
+    replan_ticks: int = 8,
+    seconds: int = 20,
+    setup: str = "hardware/setups/so101",
+):
+    destination = Path(output)
+    if destination.exists():
+        raise FileExistsError(f"Choose a new output directory: {destination}")
+    settings = rollout_settings(Path(setup), seconds)
+    settings["calibration_sha256"] = hashlib.sha256(
+        (Path(setup) / "calibration/motor_bus_calib.toml").read_bytes()
+    ).hexdigest()
+    files = simulate.remote(run, checkpoint, settings, replan_ticks)
+    destination.mkdir(parents=True)
+    for name, content in files.items():
+        (destination / name).write_bytes(content)
+    print((destination / "result.json").read_text())

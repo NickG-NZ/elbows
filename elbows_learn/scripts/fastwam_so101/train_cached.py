@@ -4,6 +4,9 @@ Run inside the Modal image (see modal_app.py). Each step runs FastWAM's inferenc
 over the current frame's cached latent, then the action expert with gradients. Because the current frame always
 has timestep 0 and cannot attend to future frames, this equals LeRobot's joint training path for the action loss
 when the video expert is frozen and the video loss is off. `check_equivalence` verifies that numerically first.
+
+Validation loss on held-out episodes selects the checkpoint; the selected checkpoint is then scored on the test
+episodes by sampling action chunks and comparing them with the recorded commands in the dataset's units.
 """
 
 import json
@@ -12,51 +15,68 @@ import time
 from pathlib import Path
 
 import torch
-from latent_cache import build_policy
 from lerobot.datasets.dataset_metadata import LeRobotDatasetMetadata
 from lerobot.datasets.factory import resolve_delta_timestamps
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
 from lerobot.policies.factory import make_pre_post_processors
+from policy import (
+    Normalizer,
+    action_velocity,
+    build_policy,
+    load_trainable_state,
+    sample_action_chunk,
+    trainable_state_dict,
+)
 
-NORMALIZATION_EPSILON = 1e-8
 GRADIENT_CLIP_NORM = 10.0  # LeRobot's AdamWConfig default.
+VALIDATION_FRAME_STRIDE = 4
+TEST_FRAME_STRIDE = 15
+EVALUATION_BATCH_SIZE = 64
+ARM_JOINTS = slice(0, 5)
+GRIPPER_JOINT = 5
 
 
 class CachedFrames:
-    """All cached episodes on the GPU, indexed by a flat frame number."""
+    """Cached episodes on the GPU, indexed by a flat frame number."""
 
     def __init__(self, cache_dir: Path, episodes: list[int], action_horizon: int, device: torch.device):
         manifest = json.loads((cache_dir / "manifest.json").read_text())
-        stats = manifest["stats"]
-        state_mean = torch.tensor(stats["observation.state"]["mean"])
-        state_std = torch.tensor(stats["observation.state"]["std"])
-        action_mean = torch.tensor(stats["action"]["mean"])
-        action_std = torch.tensor(stats["action"]["std"])
-        latents, states, actions, episode_of_frame, frame_of_episode, episode_length = [], [], [], [], [], []
+        self.state_normalizer = Normalizer(manifest["stats"], "observation.state", device)
+        self.action_normalizer = Normalizer(manifest["stats"], "action", device)
+        latents, states, actions, episode_of_frame, episode_length = [], [], [], [], []
         for episode in episodes:
             content = torch.load(cache_dir / f"episode_{episode:06d}.pt")
             length = content["latents"].shape[0]
             latents.append(content["latents"])
-            states.append((content["state"].float() - state_mean) / (state_std + NORMALIZATION_EPSILON))
-            actions.append((content["action"].float() - action_mean) / (action_std + NORMALIZATION_EPSILON))
+            states.append(content["state"].float())
+            actions.append(content["action"].float())
             episode_of_frame.append(torch.full((length,), len(episode_length)))
-            frame_of_episode.append(torch.arange(length))
             episode_length.append(length)
         self.latents = torch.cat(latents).to(device)
-        self.states = torch.cat(states).to(device)
-        self.actions = torch.cat(actions).to(device)
+        self.raw_states = torch.cat(states).to(device)
+        self.raw_actions = torch.cat(actions).to(device)
+        self.states = self.state_normalizer.normalize(self.raw_states)
+        self.actions = self.action_normalizer.normalize(self.raw_actions)
         lengths = torch.tensor(episode_length)
         starts = torch.cumsum(lengths, 0) - lengths
-        self.episode_start = starts.to(device)
         self.episode_end = (starts + lengths - 1).to(device)  # Inclusive flat index of each episode's last frame.
         self.episode_of_frame = torch.cat(episode_of_frame).to(device)
-        self.frame_of_episode = torch.cat(frame_of_episode).to(device)
         self.flat_index = {episode: int(start) for episode, start in zip(episodes, starts.tolist(), strict=True)}
+        self.episode_lengths = dict(zip(episodes, episode_length, strict=True))
         self.action_offsets = torch.arange(action_horizon, device=device)
         self.text = torch.load(cache_dir / "text.pt")
 
     def __len__(self) -> int:
         return self.latents.shape[0]
+
+    def strided_frames(self, stride: int) -> torch.Tensor:
+        """Every `stride`-th frame of each episode, starting at its first frame."""
+        indices = [
+            self.flat_index[episode] + frame
+            for episode, length in self.episode_lengths.items()
+            for frame in range(0, length, stride)
+        ]
+        return torch.tensor(indices, device=self.latents.device)
 
     def batch(self, flat_frames: torch.Tensor) -> dict[str, torch.Tensor]:
         """Current latent and state plus the next action_horizon actions, edge-padded at episode end."""
@@ -67,83 +87,91 @@ class CachedFrames:
         return {
             "latents": self.latents[flat_frames],
             "state": self.states[flat_frames],
+            "raw_state": self.raw_states[flat_frames],
             "action": self.actions[clamped],
+            "raw_action": self.raw_actions[clamped],
             "action_is_pad": action_is_pad,
         }
 
 
-def prefill_video_cache(core, latents: torch.Tensor, context: torch.Tensor, context_mask: torch.Tensor, actions: int):
-    """Run the frozen video expert once over the clean current frame and return per-layer K/V and the mask."""
-    with torch.no_grad():
-        timestep_video = torch.zeros((latents.shape[0],), dtype=latents.dtype, device=latents.device)
-        video_pre = core.video_expert.pre_dit(
-            x=latents,
-            timestep=timestep_video,
-            context=context,
-            context_mask=context_mask,
-            action=None,
-            fuse_vae_embedding_in_latents=True,
-        )
-        video_seq_len = int(video_pre["tokens"].shape[1])
-        attention_mask = core._build_mot_attention_mask(
-            video_seq_len=video_seq_len,
-            action_seq_len=actions,
-            video_tokens_per_frame=int(video_pre["meta"]["tokens_per_frame"]),
-            device=latents.device,
-        )
-        video_kv_cache = core.mot.prefill_video_cache(
-            video_tokens=video_pre["tokens"],
-            video_freqs=video_pre["freqs"],
-            video_t_mod=video_pre["t_mod"],
-            video_context_payload={"context": video_pre["context"], "mask": video_pre["context_mask"]},
-            video_attention_mask=attention_mask[:video_seq_len, :video_seq_len],
-        )
-        action_kv = core.mot.prepare_action_kv_context(video_kv_cache, video_pre["freqs"])
-    return action_kv, attention_mask, video_seq_len
-
-
-def predict_action_velocity(core, noisy_action, timestep_action, context, context_mask, action_kv, mask, seq_len):
-    """FastWAM's `_predict_action_noise_with_cache` without its no_grad decorator, so the action expert trains."""
-    action_context = None if core.world_model_only_conditioning else context
-    action_pre = core.action_expert.pre_dit(
-        action_tokens=noisy_action,
-        timestep=timestep_action,
-        context=action_context,
-        context_mask=context_mask if action_context is not None else None,
+def flow_matching_loss(core, frames: CachedFrames, batch: dict, noise, timestep_action) -> torch.Tensor:
+    """FastWAM's action loss for one batch, given its noise and timesteps."""
+    action = batch["action"].to(core.torch_dtype)
+    noisy_action = core.train_action_scheduler.add_noise(action, noise, timestep_action)
+    target_action = core.train_action_scheduler.training_target(action, noise, timestep_action)
+    prediction = action_velocity(core, frames.text, batch["latents"], batch["state"], noisy_action, timestep_action)
+    return core._compute_training_action_loss(
+        inputs={"action_is_pad": batch["action_is_pad"]},
+        pred_action=prediction,
+        target_action=target_action,
+        timestep_action=timestep_action,
     )
-    action_tokens = core.mot.forward_action_with_video_cache(
-        action_tokens=action_pre["tokens"],
-        action_freqs=action_pre["freqs"],
-        action_t_mod=action_pre["t_mod"],
-        action_context_payload=(
-            None
-            if core.world_model_only_conditioning
-            else {"context": action_pre["context"], "mask": action_pre["context_mask"]}
-        ),
-        video_kv_cache=action_kv,
-        attention_mask=mask,
-        video_seq_len=seq_len,
-    )
-    return core.action_expert.post_dit(action_tokens, action_pre)
 
 
-def conditioning(core, frames: CachedFrames, state: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    batch_size = state.shape[0]
-    context = frames.text["context"].to(device=core.device, dtype=core.torch_dtype).expand(batch_size, -1, -1)
-    context_mask = frames.text["context_mask"].to(device=core.device).expand(batch_size, -1)
-    return core._append_proprio_to_context(context, context_mask, state.to(dtype=core.torch_dtype))
+class ValidationSet:
+    """Fixed validation frames, noise and timesteps, so successive losses are comparable."""
+
+    def __init__(self, core, frames: CachedFrames, stride: int):
+        self.frames = frames
+        self.flat_frames = frames.strided_frames(stride)
+        count = len(self.flat_frames)
+        shape = (count, len(frames.action_offsets), frames.actions.shape[1])
+        # Draw once from the training distributions with a fixed seed, without disturbing training's RNG.
+        with torch.random.fork_rng(devices=[core.device]):
+            torch.manual_seed(1234)
+            self.noise = torch.randn(shape, device=core.device).to(core.torch_dtype)
+            self.timesteps = core.train_action_scheduler.sample_training_t(
+                batch_size=count, device=core.device, dtype=core.torch_dtype
+            )
+
+    @torch.no_grad()
+    def loss(self, core) -> float:
+        total, count = 0.0, 0
+        for start in range(0, len(self.flat_frames), EVALUATION_BATCH_SIZE):
+            rows = slice(start, start + EVALUATION_BATCH_SIZE)
+            batch = self.frames.batch(self.flat_frames[rows])
+            loss = flow_matching_loss(core, self.frames, batch, self.noise[rows], self.timesteps[rows])
+            size = batch["latents"].shape[0]
+            total += float(loss) * size
+            count += size
+        return total / count
 
 
-def cached_action_prediction(core, frames: CachedFrames, batch: dict, noisy_action, timestep_action):
-    context, context_mask = conditioning(core, frames, batch["state"])
-    latents = batch["latents"].to(dtype=core.torch_dtype)
-    action_kv, mask, seq_len = prefill_video_cache(core, latents, context, context_mask, noisy_action.shape[1])
-    return predict_action_velocity(core, noisy_action, timestep_action, context, context_mask, action_kv, mask, seq_len)
+@torch.no_grad()
+def score_chunks(core, frames: CachedFrames, flat_frames: torch.Tensor, steps: int, seed: int) -> dict:
+    """Sample action chunks and compare them with recorded commands in the dataset's units.
+
+    Reports mean absolute error over the whole chunk and over the first 8 commands, for the five arm joints and the
+    gripper, against holding the current measured state as a baseline.
+    """
+    generator = torch.Generator(device=core.device).manual_seed(seed)
+    errors = {"policy": [], "hold_state": []}
+    masks = []
+    for start in range(0, len(flat_frames), EVALUATION_BATCH_SIZE):
+        batch = frames.batch(flat_frames[start : start + EVALUATION_BATCH_SIZE])
+        noise = torch.randn(batch["action"].shape, generator=generator, device=core.device)
+        normalized = sample_action_chunk(core, frames.text, batch["latents"], batch["state"], noise, steps)
+        predicted = frames.action_normalizer.unnormalize(normalized)
+        errors["policy"].append((predicted - batch["raw_action"]).abs())
+        errors["hold_state"].append((batch["raw_state"].unsqueeze(1) - batch["raw_action"]).abs())
+        masks.append(~batch["action_is_pad"])
+    valid = torch.cat(masks).unsqueeze(-1).float()
+    report = {"windows": len(flat_frames), "denoising_steps": steps}
+    for name, parts in errors.items():
+        error = torch.cat(parts)
+        for span_name, span in (("chunk", slice(None)), ("first_8", slice(0, 8))):
+            weight = valid[:, span]
+            per_joint = (error[:, span] * weight).sum((0, 1)) / weight.sum((0, 1))
+            report[f"{name}_{span_name}_arm_mae"] = float(per_joint[ARM_JOINTS].mean())
+            report[f"{name}_{span_name}_gripper_mae"] = float(per_joint[GRIPPER_JOINT])
+            report[f"{name}_{span_name}_per_joint_mae"] = per_joint.tolist()
+    return report
 
 
 def check_equivalence(policy, frames: CachedFrames, repo_id: str, dataset_root: str, probes: list[tuple[int, int]]):
     """Compare inputs and action predictions from LeRobot's full training path with the cached path."""
     core = policy.model
+    camera_keys = list(policy.config.image_features)
     metadata = LeRobotDatasetMetadata(repo_id, root=dataset_root)
     dataset = LeRobotDataset(
         repo_id, root=dataset_root, delta_timestamps=resolve_delta_timestamps(policy.config, metadata)
@@ -151,7 +179,11 @@ def check_equivalence(policy, frames: CachedFrames, repo_id: str, dataset_root: 
     preprocessor, _ = make_pre_post_processors(policy.config, dataset_stats=metadata.stats)
     flat_frames = [frames.flat_index[episode] + frame for episode, frame in probes]
     dataset_rows = [int(dataset.meta.episodes["dataset_from_index"][episode]) + frame for episode, frame in probes]
-    batch = torch.utils.data.default_collate([dataset[row] for row in dataset_rows])
+    rows = [dataset[row] for row in dataset_rows]
+    unused = [
+        key for key in rows[0] if key.startswith("observation.images.") and key.split("_is_pad")[0] not in camera_keys
+    ]
+    batch = torch.utils.data.default_collate([{k: v for k, v in row.items() if k not in unused} for row in rows])
     batch = preprocessor(batch)
     cached = frames.batch(torch.tensor(flat_frames, device=core.device))
 
@@ -175,10 +207,11 @@ def check_equivalence(policy, frames: CachedFrames, repo_id: str, dataset_root: 
             "timestep_action": timestep_action,
         }
         _, full_prediction = core._run_training_mot(inputs=inputs, targets=targets)
-        cached_prediction = cached_action_prediction(core, frames, cached, noisy_action, timestep_action)
-        full_latent_batch = {**cached, "latents": inputs["first_frame_latents"]}
-        cached_graph_full_latent = cached_action_prediction(
-            core, frames, full_latent_batch, noisy_action, timestep_action
+        cached_prediction = action_velocity(
+            core, frames.text, cached["latents"], cached["state"], noisy_action, timestep_action
+        )
+        cached_graph_full_latent = action_velocity(
+            core, frames.text, inputs["first_frame_latents"], cached["state"], noisy_action, timestep_action
         )
 
     def max_difference(first: torch.Tensor, second: torch.Tensor) -> float:
@@ -186,6 +219,7 @@ def check_equivalence(policy, frames: CachedFrames, repo_id: str, dataset_root: 
 
     report = {
         "probes": probes,
+        "camera_keys": camera_keys,
         "state_max_abs_diff": max_difference(batch["observation.state"][:, 0], cached["state"]),
         "action_max_abs_diff": max_difference(batch["action"], cached["action"]),
         "action_pad_equal": bool(torch.equal(batch["action_is_pad"].to(core.device), cached["action_is_pad"])),
@@ -204,16 +238,27 @@ def train(
     repo_id: str,
     dataset_root: str,
     policy_overrides: dict,
+    camera_keys: list[str],
     train_episodes: list[int],
-    steps: int,
+    validation_episodes: list[int],
+    test_episodes: list[int],
+    epochs: float,
     batch_size: int,
+    validation_every: int,
     output_dir: str,
+    time_limit_seconds: float,
 ) -> dict:
+    started_at = time.perf_counter()
     torch.manual_seed(0)
-    policy = build_policy(repo_id, dataset_root, policy_overrides)
+    output = Path(output_dir)
+    output.mkdir(parents=True, exist_ok=True)
+    policy = build_policy(repo_id, dataset_root, policy_overrides, camera_keys)
     policy.train()
     core = policy.model
-    frames = CachedFrames(Path(cache_dir), train_episodes, policy.config.action_horizon, core.device)
+    horizon = policy.config.action_horizon
+    frames = CachedFrames(Path(cache_dir), train_episodes, horizon, core.device)
+    validation_frames = CachedFrames(Path(cache_dir), validation_episodes, horizon, core.device)
+    validation = ValidationSet(core, validation_frames, VALIDATION_FRAME_STRIDE)
     equivalence = check_equivalence(
         policy, frames, repo_id, dataset_root, probes=[(train_episodes[0], 10), (train_episodes[1], 0)]
     )
@@ -221,52 +266,78 @@ def train(
     optimizer = torch.optim.AdamW(
         parameters, lr=policy.config.optimizer_lr, weight_decay=policy.config.optimizer_weight_decay
     )
-    print(f"trainable parameters: {sum(parameter.numel() for parameter in parameters):,}", flush=True)
-    step_seconds, losses = [], []
+    steps = int(epochs * len(frames) / batch_size)
+    print(f"trainable parameters: {sum(p.numel() for p in parameters):,}; steps: {steps}", flush=True)
+
+    history = [{"step": 0, "validation_loss": validation.loss(core)}]
+    print(json.dumps(history[-1]), flush=True)
+    best = {"step": 0, "validation_loss": history[0]["validation_loss"]}
+    torch.save(trainable_state_dict(policy), output / "best.pt")
+    step_seconds, recent_losses = [], []
+    completed = 0
     for step in range(1, steps + 1):
         torch.cuda.synchronize()
-        started = time.perf_counter()
-        flat_frames = torch.randint(0, len(frames), (batch_size,), device=core.device)
-        batch = frames.batch(flat_frames)
-        action = batch["action"].to(core.torch_dtype)
+        step_started = time.perf_counter()
+        batch = frames.batch(torch.randint(0, len(frames), (batch_size,), device=core.device))
         timestep_action = core.train_action_scheduler.sample_training_t(
-            batch_size=batch_size, device=core.device, dtype=action.dtype
+            batch_size=batch_size, device=core.device, dtype=core.torch_dtype
         )
-        noise = torch.randn_like(action)
-        noisy_action = core.train_action_scheduler.add_noise(action, noise, timestep_action)
-        target_action = core.train_action_scheduler.training_target(action, noise, timestep_action)
-        prediction = cached_action_prediction(core, frames, batch, noisy_action, timestep_action)
-        loss = core._compute_training_action_loss(
-            inputs={"action_is_pad": batch["action_is_pad"]},
-            pred_action=prediction,
-            target_action=target_action,
-            timestep_action=timestep_action,
-        )
+        noise = torch.randn_like(batch["action"].to(core.torch_dtype))
+        loss = flow_matching_loss(core, frames, batch, noise, timestep_action)
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(parameters, GRADIENT_CLIP_NORM)
         optimizer.step()
         torch.cuda.synchronize()
-        step_seconds.append(time.perf_counter() - started)
-        losses.append(float(loss.detach()))
-        if step % 10 == 0 or step == 1:
-            print(f"step {step} loss {losses[-1]:.4f} step_s {step_seconds[-1]:.3f}", flush=True)
+        step_seconds.append(time.perf_counter() - step_started)
+        recent_losses.append(float(loss.detach()))
+        completed = step
+        out_of_time = time.perf_counter() - started_at > time_limit_seconds
+        if step % validation_every == 0 or step == steps or out_of_time:
+            entry = {
+                "step": step,
+                "epoch": step * batch_size / len(frames),
+                "train_loss": sum(recent_losses) / len(recent_losses),
+                "validation_loss": validation.loss(core),
+            }
+            recent_losses = []
+            history.append(entry)
+            if entry["validation_loss"] < best["validation_loss"]:
+                best = {"step": step, "validation_loss": entry["validation_loss"]}
+                torch.save(trainable_state_dict(policy), output / "best.pt")
+            (output / "history.json").write_text(json.dumps(history, indent=2) + "\n")
+            print(json.dumps(entry), flush=True)
+        elif step % 100 == 0:
+            print(f"step {step} loss {recent_losses[-1]:.4f} step_s {step_seconds[-1]:.3f}", flush=True)
+        if out_of_time:
+            print(f"stopping at step {step}: time limit reached", flush=True)
+            break
 
+    torch.save(trainable_state_dict(policy), output / "last.pt")
+    policy.eval()
+    load_trainable_state(policy, output / "best.pt")
+    test_frames = CachedFrames(Path(cache_dir), test_episodes, horizon, core.device)
+    test = score_chunks(
+        core, test_frames, test_frames.strided_frames(TEST_FRAME_STRIDE), policy.config.num_inference_steps, seed=0
+    )
     steady = step_seconds[5:] or step_seconds
     mean_step = sum(steady) / len(steady)
     summary = {
         "equivalence": equivalence,
-        "steps": steps,
+        "camera_keys": camera_keys,
+        "image_size": list(policy.config.image_size),
+        "planned_steps": steps,
+        "completed_steps": completed,
         "batch_size": batch_size,
         "train_frames": len(frames),
+        "epochs_completed": completed * batch_size / len(frames),
         "mean_step_seconds": mean_step,
         "samples_per_second": batch_size / mean_step,
         "peak_memory_gb": torch.cuda.max_memory_allocated() / 1e9,
-        "first_loss": losses[0],
-        "last_10_mean_loss": sum(losses[-10:]) / len(losses[-10:]),
+        "best": best,
+        "test": test,
+        "wall_seconds": time.perf_counter() - started_at,
     }
-    output = Path(output_dir)
-    output.mkdir(parents=True, exist_ok=True)
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2), flush=True)
     return summary

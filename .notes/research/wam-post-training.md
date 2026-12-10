@@ -66,8 +66,8 @@ Further speedups to try: `fp32_attention=false`, `torch.compile`, and the Faster
 `--policy.freeze_video_expert=true` with `loss.lambda_video=0` (option 1) and `--peft.*` LoRA (options 2 and 3).
 With `action_dim`/`proprio_dim` changed, it loads `lerobot/fastwam_base` and reinitializes only the
 shape-mismatched action and state layers. LeRobot encodes frames with the VAE on every step and still runs the
-video expert over the full future window when the video loss is off; precomputing latents is a later
-optimization. Profiling recipe: `elbows_learn/scripts/fastwam_so101/modal_app.py`.
+video expert over the full future window when the video loss is off, which the cached path above avoids.
+Recipes: `elbows_learn/scripts/fastwam_so101/modal_app.py`.
 
 **Data.** The LEGO set is too small for a meaningful FastWAM result; use it only to test the pipeline. Start with the LEGO pickup recordings the [latent video-action project](latent-video-action.md)
 already uses (`sandhyavs/lego-pickup-clean-100`: 102 SO-100 episodes, 30 Hz, two external cameras, one task)
