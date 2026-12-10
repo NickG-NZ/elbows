@@ -1,0 +1,91 @@
+# Post-training a world action model for the SO-101
+
+Can a pretrained world action model (WAM) learn SO-101 skills from a small set of demonstrations, then improve
+with RL in simulation? FastWAM is the starting model. Part of the [research overview](overview.md); datasets are
+in [dataset notes](datasets.md), upstream integrations in [fine-tuning notes](../fine-tuning-pretrained.md).
+
+## FastWAM in brief
+
+- **Model.** Wan2.2-TI2V-5B video transformer plus a ~1B action transformer in one Mixture-of-Transformers
+  with shared attention in all 30 layers. Text (UMT5-XXL, ~5.7B, 11 GB in bf16) and a single proprioception
+  token enter both branches by cross-attention. The action transformer starts from Wan's weights, linearly
+  interpolated from width 3072 to 1024. [Paper](https://arxiv.org/abs/2603.16666) ·
+  [Code](https://github.com/yuantianyuan01/FastWAM) · [LeRobot](https://huggingface.co/docs/lerobot/fastwam)
+- **Training.** No robot pretraining: Wan2.2 is fine-tuned per benchmark (LIBERO 2,000 demos; RoboTwin 27,500;
+  an unreleased 60 h real towel-folding run). The VAE and text encoder are frozen and the whole 6B transformer is
+  trained with action and video flow-matching losses weighted 1:1. Without the video loss, real towel folding
+  fell to 10% success.
+- **Inference.** One 5B pass over the clean current frames fills a key/value cache. Then 20 denoising steps run
+  only the action transformer. No future video is generated. About 110 ms end-to-end on an RTX 4090.
+- **Released weights.** LIBERO and RoboTwin checkpoints only, all trained on simulation. `lerobot/fastwam_base`
+  (Apache 2.0) has LIBERO-shaped inputs and outputs and does not state its training data.
+
+## Stage 1: behavior cloning base
+
+All options below are behavior cloning on the action loss, optionally with the self-supervised video loss.
+Hold SO-101 data, cameras, action chunking and evaluation fixed across options. Report success against number
+of demos, training cost and per-chunk latency.
+
+| # | Option | Trainable | Estimated cost per run (1× H100 on Modal) |
+| --- | --- | --- | --- |
+| 1 | **Video frozen, action head fully trained (start here)** | ~1.02B action transformer + new SO-101 action and state layers; no video loss | ~$12–60 |
+| 2 | Video LoRA, action head fully trained | ~20M+ LoRA on video, action head, video loss on | ~$40–160 |
+| 3 | Video LoRA, pretrained action head with LoRA | LoRA on both branches, new SO-101 layers | ~$40–160 |
+| 4 | Full fine-tune (reference) | Whole 6B transformer, as in the paper | multi-GPU, 5–10× option 2 |
+
+Costs are estimates from parameter counts (2.4M samples, 25–35% GPU utilization), not measurements. A short
+profiling run should replace them before budgeting further.
+
+**Implementation for option 1.** The FastWAM trainer trains all of `model.dit`; freezing the video expert and
+turning off the video loss needs a small trainer change. Precompute VAE latents and text embeddings so the text
+encoder never loads.
+
+**Data.** Start with `ddduk/so101_pick_place_unified_success_v3` (128 successful episodes, Apache 2.0, ships a
+train/val split) to validate the pipeline. It will not transfer to our rig's cameras and scene; closing that gap
+needs simulation demos rendered from our camera viewpoints or real demos from our setup. The custom arm's forearm
+roll needs padding.
+
+### Ablations within stage 1
+
+- **Action head size.** Shared attention fixes the head's layer count (30) and attention width (3072), so
+  attention projections dominate. Compare the default ~1.02B head with width 512 (~440M), width 256 (~200M),
+  width 256 without text cross-attention (~110M), and a ~1–10M head outside the shared attention that reads
+  cached video features (the [latent video-action controller](latent-video-action.md)). Smaller heads may
+  generalize as well from few demos and cut the 20-step denoising cost.
+- **Action head initialization.** Wan-interpolated (FastWAM default) vs. random vs. the LIBERO-trained head.
+- **Proprioception.** One cross-attended token from a single timestep vs. a short state history fed to the
+  action tokens.
+- **Language.** Text embeddings vs. a learned constant or nonverbal goal token, which removes the text encoder.
+
+## Stage 2: RL post-training in simulation
+
+After the stage 1 policy works in sim, freeze and merge the video branch, cache its features per frame and train
+in MuJoCo. Compare options against the stage 1 policy on the same tasks and seeds.
+
+| # | Option | Idea | Expected trade-off |
+| --- | --- | --- | --- |
+| 1 | **Filtered or advantage-weighted BC (start here)** | Roll out in sim, keep or upweight successful rollouts, retrain with the stage 1 loss | Reuses the BC pipeline. Improves reliability; rarely discovers new strategies |
+| 2 | Noise-space steering (DSRL) | A small RL policy selects the initial noise of the frozen action denoiser | Very cheap, no gradients through the large model. Limited to behaviour the base policy can produce |
+| 3 | Residual RL | A small RL policy adds corrections to the BC action | Cheap; suits precision and fast reactive corrections |
+| 4 | Policy gradient through denoising (DPPO, ReinFlow, flow-GRPO, πRL) | Treat each denoising step as a stochastic action and run PPO or GRPO | Most flexible. Practical with a small head and cached video features; expensive with the 1B head |
+
+Method names are from memory; check each paper before implementing. Our PPO recipes
+(`elbows_learn/recipes/`) cover state-based SO-101 tasks; a pixel-based manipulation task with rendered camera
+views is still needed.
+
+## Later: mid-training before the SO-101 post-train
+
+- **Video-only mid-train.** Continue the video loss on robot and human manipulation video (DROID, AgiBot World,
+  Galaxea, SO-100/101 community data, egocentric human video). No action alignment needed. Expensive with the 5B
+  backbone (likely thousands of GPU-hours); cheaper with Cosmos-Predict2.5-2B or a small transition module over
+  frozen, cached latents.
+- **Action mid-train across embodiments.** Per-embodiment input and output projections around a shared core
+  (GR00T, LingBot-VA 2.0), padded action vectors (π0), or latent actions inferred from video.
+- **Measure.** SO-101 success against number of demos, with and without each mid-train.
+
+## Open questions
+
+- Does the frozen Wan video branch, without SO-101 video co-training, give the action head enough
+  control-relevant features?
+- How much does the LIBERO-trained action head transfer to SO-101 joint actions compared with Wan interpolation?
+- Can the direct-action policy react to a new frame soon enough for System 1 control at 30 Hz?
