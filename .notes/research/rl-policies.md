@@ -2,8 +2,8 @@
 
 Can we train a manipulation policy with RL on top of a pretrained vision backbone, starting from behavior cloning (BC) where that helps? This tests hypothesis 2 in the [overview](overview.md): RL in a good simulator lets robots discover better strategies. It also practises RL post-training of a pretrained policy.
 
-Status (2026-12-10): privileged-state PPO teacher for `so101_catch_roll` trained (run 1, results below); v2 and
-v3 training. No vision student yet.
+Status (2026-12-10): privileged-state PPO teachers for `so101_catch_roll` trained (run 1, v2, v3; results below).
+v3 is the best: 54% at rest, 19% fell. No vision student yet.
 
 Code:
 - Task and scene: `elbows_sim/src/elbows_sim/tasks/so101_catch_roll.py`, `scenes/arm_tabletop_roll.xml`; per-env
@@ -124,6 +124,32 @@ best policy unchanged; it switches off near the object and once the object rests
 generalist distilled from teachers never sees it. Run in parallel with v2 to separate the two changes. Later
 candidates: mirror augmentation (the task is left-right symmetric), a curriculum from slow rolls, and penalties for
 hitting the table or for impact speed.
+
+### v2 and v3 (2026-12-10)
+
+Both plateau-stopped (v2 at 11.7M steps, v3 at 13.7M; v3's best checkpoint at 10.6M). Same 256 starts (seed 11)
+for every policy; "untouched" means the object's path matched the held-still arm's to within 2 mm.
+
+| 3 s episodes | At rest | Still moving | Fell | Fell, never touched | Fell: toward base / away | Fell: left / right |
+|---|---|---|---|---|---|---|
+| Arm held still | 12% | 5% | 82% | 82% | 63% / 100% | 84% / 80% |
+| Run 1 | 29% | 34% | 37% | 19% | 34% / 39% | 53% / 32% |
+| v2 (smooth rest reward, 4 s) | 42% | 27% | 30% | 18% | 34% / 28% | 47% / 28% |
+| v3 (v2 + approach shaping + entropy) | **54%** | 27% | **19%** | **12%** | 20% / 18% | 12% / 30% |
+
+In 4 s episodes the ranking is the same (v3 58% at rest, 23% fell).
+
+- v2's smooth rest reward did what it was for: more saved objects fully stop. It did not touch exploration
+  (untouched falls unchanged at 18%). Its noise-free evaluations dropped every object until ~5M steps while its noisy
+  training episodes already saved ~20%; it caught up later.
+- v3's approach shaping cut untouched falls by a third and fixed the left side (53% -> 12% fell); the right side is
+  now its weakest (30%), so the asymmetry flipped rather than vanished. Mirror augmentation remains a candidate.
+- v3's successes stop the object almost dead (0.001-0.010 m/s in the examples) rather than just under threshold.
+- The entropy bonus (0.005) was too strong: action std rose steadily from 0.37 to 0.78 and evaluations declined
+  after ~11M steps. Next: 0.001-0.002, or a std floor instead of a bonus.
+- Remaining failures in the examples: fast rolls reached too late and pushed off the edge, an arm that rears up and
+  never goes for a fast roll, and a slow roll knocked off by the arm.
+- Example videos: `runs/so101_catch_roll_ppo_v3-s0/examples/` (local).
 
 ## Open decisions
 
