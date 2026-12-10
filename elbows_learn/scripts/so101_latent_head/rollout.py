@@ -19,6 +19,10 @@ from elbows_sim import make_sim
 
 FPS = 30
 BRICKS = ("blue", "pink", "green")
+BRICK_HALF_HEIGHT_M = 0.006
+JAW_BRICK_SLIDING_FRICTION = 1.15
+# The fixed jaw is part of the wrist-roll follower. Exclude the servo housing on the same link.
+JAW_MESHES = {"fixed_jaw": "wrist_roll_follower_so101_v1.stl", "moving_jaw": "moving_jaw_so101_v1.stl"}
 BASKET = np.array([0.245, 0.115])
 RADIUS = 0.062
 REVISION = "62878e2925e59b7a89ec14463ce89932624c490d"
@@ -69,18 +73,29 @@ def scene_file(path):
             contype="0",
             conaffinity="0",
         )
+    contact = ET.SubElement(tree.getroot(), "contact")
     for name, color in zip(BRICKS, ["0.03 0.19 0.83", "0.98 0.52 0.41", "0.30 0.84 0.18"], strict=True):
-        body = ET.SubElement(world, "body", name=name, pos="0.2 0 0.006")
+        body = ET.SubElement(world, "body", name=name, pos=f"0.2 0 {BRICK_HALF_HEIGHT_M}")
         ET.SubElement(body, "freejoint")
         ET.SubElement(
             body,
             "geom",
             type="box",
-            size="0.016 0.008 0.005",
+            name=f"{name}_brick",
+            size=f"0.016 0.008 {BRICK_HALF_HEIGHT_M}",
             rgba=color + " 1",
             mass="0.003",
             friction="1.0 0.01 0.001",
         )
+        for jaw in JAW_MESHES:
+            ET.SubElement(
+                contact,
+                "pair",
+                geom1=jaw,
+                geom2=f"{name}_brick",
+                condim="3",
+                friction=f"{JAW_BRICK_SLIDING_FRICTION} {JAW_BRICK_SLIDING_FRICTION} 0.01 0.001 0.001",
+            )
     tray = ET.SubElement(world, "body", name="basket", pos=f"{BASKET[0]} {BASKET[1]} 0")
     tan = "0.63 0.44 0.24 1"
     ET.SubElement(tray, "geom", type="cylinder", size=f"{RADIUS} 0.002", pos="0 0 0.002", rgba=tan)
@@ -101,6 +116,9 @@ def scene_file(path):
 def pickup_robot(work):
     tree = ET.parse(STOCK_URDF)
     tree.find("material[@name='3d_printed']/color").set("rgba", "0.82 0.83 0.80 1")
+    for jaw, mesh in JAW_MESHES.items():
+        geom = tree.find(f".//collision/geometry/mesh[@filename='assets/{mesh}']/../..")
+        geom.set("name", jaw)
     for mesh in tree.iter("mesh"):
         mesh.set("filename", str(STOCK_URDF.parent / mesh.attrib["filename"]))
     path = work / "pickup_arm.urdf"
@@ -129,9 +147,9 @@ def reset_pickup(sim, starts, shifted_ids, *, brick_jitter_xy=None):
     commands = torch.as_tensor(np.asarray(starts), dtype=torch.float32)
     sim.reset(ids)
     sim.set_joint_state(ids, commands, torch.zeros_like(commands))
-    for name, pos in zip(BRICKS, [(0.175, -0.067, 0.006), (0.175, -0.025, 0.006), (0.222, -0.033, 0.006)], strict=True):
+    for name, xy in zip(BRICKS, [(0.175, -0.067), (0.175, -0.025), (0.222, -0.033)], strict=True):
         state = sim.body_state(name).clone()
-        state[:, :3] = torch.tensor(pos)
+        state[:, :3] = torch.tensor([*xy, BRICK_HALF_HEIGHT_M])
         state[shifted_ids, 0] += 0.012
         state[shifted_ids, 1] -= 0.01
         if brick_jitter_xy is not None:

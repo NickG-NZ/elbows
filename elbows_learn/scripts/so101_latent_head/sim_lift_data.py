@@ -16,6 +16,7 @@ from elbows_sim import make_sim
 
 # Split by entire episodes. Both start families occur in each partition.
 SPLITS = {"train": (16, 5101), "validation": (4, 5102), "test": (6, 5103)}
+LIFT_HEIGHT_M = 0.015
 
 
 def cases():
@@ -39,7 +40,7 @@ def lift_score(positions, tips, initial_z):
     rise = positions[:, 2] - initial_z
     near = np.linalg.norm(positions - tips, axis=1) < 0.020
     run_length = longest = 0
-    for held in near & (rise > 0.015):
+    for held in near & (rise > LIFT_HEIGHT_M):
         run_length = run_length + 1 if held else 0
         longest = max(longest, run_length)
     return {"lifted": longest >= 3, "peak_mm": float(rise.max() * 1000), "longest_held_ticks": longest}

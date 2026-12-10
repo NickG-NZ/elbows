@@ -10,9 +10,9 @@ from pathlib import Path
 import imageio.v2 as imageio
 import numpy as np
 import torch
-from rollout import FPS, pickup_scene
+from rollout import BRICK_HALF_HEIGHT_M, FPS, pickup_scene
 from scripted_expert import TIP
-from sim_lift_data import lift_score
+from sim_lift_data import LIFT_HEIGHT_M, lift_score
 
 from elbows_sim import make_sim
 
@@ -73,10 +73,11 @@ def replay(sim, cfg, q, commands, grasp, start, end, surface=0.0, *, retarget=Fa
     body = sim.body_state("blue").clone()
     x, y, _ = grasp["pinch_xyz_m"]
     yaw = grasp["yaw_rad"]
-    body[0, :7] = torch.tensor([x, y, surface + 0.005, np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)])
+    resting_z = surface + BRICK_HALF_HEIGHT_M
+    body[0, :7] = torch.tensor([x, y, resting_z, np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)])
     sim.set_body_state("blue", ids, body)
     # Localize one object. Keep the other two free bricks outside the replayed reach.
-    for name, position in (("green", (0.45, -0.25, surface + 0.005)), ("pink", (0.45, -0.21, surface + 0.005))):
+    for name, position in (("green", (0.45, -0.25, resting_z)), ("pink", (0.45, -0.21, resting_z))):
         body = sim.body_state(name).clone()
         body[0, :3] = torch.tensor(position)
         sim.set_body_state(name, ids, body)
@@ -149,7 +150,7 @@ def replay(sim, cfg, q, commands, grasp, start, end, surface=0.0, *, retarget=Fa
         ) as writer:
             for frame in frames:
                 writer.append_data(frame)
-    airborne = (np.stack(blocks)[:, 2] > surface + 0.020) & np.asarray(contacts)
+    airborne = (np.stack(blocks)[:, 2] > resting_z + LIFT_HEIGHT_M) & np.asarray(contacts)
     boundaries = np.diff(np.r_[False, airborne, False].astype(int))
     runs = np.flatnonzero(boundaries == -1) - np.flatnonzero(boundaries == 1)
     contact_ticks = int(runs.max(initial=0))
@@ -158,7 +159,7 @@ def replay(sim, cfg, q, commands, grasp, start, end, surface=0.0, *, retarget=Fa
         "last_tick": start + len(blocks) - 1,
         "tracking_stop": stop,
         "longest_airborne_two_jaw_ticks": contact_ticks,
-        **lift_score(np.stack(blocks), np.stack(tips), surface + 0.005),
+        **lift_score(np.stack(blocks), np.stack(tips), resting_z),
     }
 
 
@@ -208,7 +209,7 @@ def main(cache, rollout, output, export_clips=False):
                 trajectories[ep] = (q, commands, end)
                 report[ep] = {
                     **grasp,
-                    "pinch_minus_rest_height_mm": 1000 * (grasp["pinch_xyz_m"][2] - 0.005),
+                    "pinch_minus_rest_height_mm": 1000 * (grasp["pinch_xyz_m"][2] - BRICK_HALF_HEIGHT_M),
                     "from_start": replay(sim, cfg, q, commands, grasp, 0, end),
                     "from_near_close": replay(sim, cfg, q, commands, grasp, max(0, grasp["last_open"] - 12), end),
                 }

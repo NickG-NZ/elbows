@@ -280,3 +280,20 @@ Run `uv run python elbows_learn/scripts/so101_latent_head/port_corpus.py SOURCE_
 Both sets store the issued joint target (`command`) and the target after the simulator applies its actuator limits (`actuator_target`). These differ on 1,224 of 5,293 converted ticks, by up to 2.98° at the wrist, and on 377 of 5,481 scripted ticks, by up to 3.04° at the gripper. The measured joint pose is recorded separately.
 
 For the first learning comparison, score sim-expert-only BC against the same recipe augmented with the 41 converted training segments. Keep the encoder, measurement-relative target, optimization budget and evaluation starts fixed. Report success from reset separately from success with the gripper already positioned. Additional rerenders of recorded poses can supply visual supervision even when a physically valid control trajectory has not yet been recovered.
+
+#### Block height and rubber jaw contact
+
+Nick's physical gripper has rubber jaw pads. The revised pickup scene uses a 32 × 16 × 12 mm, 3 g brick with a sliding friction coefficient of 1.15 against each jaw. This approximates pad grip using rigid contact. The coefficient is an estimate. A scripted grasp confirmed that MuJoCo used 1.15 at both jaws and 1.0 where the brick touched the table.
+
+We replayed the same 102 first grasps at the original fitted table height (25.46 mm). Each run used the same inferred horizontal brick poses, joint trajectories, controller and success criteria. Lift is measured from the resting center of the brick at each height. “Either start” counts each recording once, preferring a successful approach from the beginning of the episode.
+
+| Brick height | Jaw–brick sliding friction | Verified lifts from episode start | Verified lifts from either start |
+| --- | ---: | ---: | ---: |
+| 10 mm | 1.00 | 18 | 47 |
+| 10 mm | 1.15 | 19 | 45 |
+| 12 mm | 1.00 | 23 | 61 |
+| 12 mm | 1.15 | 28 | 63 |
+
+The taller brick accounted for most of the additional verified lifts. With the 12 mm brick, increasing jaw friction raised the full-approach count from 23 to 28 and the overall count from 61 to 63. Compared with the original scene, 19 additional recordings qualified and three previously accepted recordings lost their lift. These are retargeted demonstrations. In episode 2, peak simulated lift rose from 51.6 to 61.9 mm.
+
+The current local training inputs are `runs/so101-lego-lift/reconstruction/corpus-v2/` (57 training, three validation and three test segments, 7,672 frames total) and `runs/so101-lego-lift/expert-v2/` (26 scripted lifts on the original randomized starts). Use the 57 converted training segments for the augmented BC comparison. Reproduce the matched surface with `--surface-height-m 0.02546062079139169` when running the corpus converter.

@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 from lego_data import REVISION, TEST, VALIDATION
 from port_grasp import infer_grasp, raised_work_surface, replay, tool_offset
-from rollout import pickup_scene
+from rollout import BRICK_HALF_HEIGHT_M, JAW_BRICK_SLIDING_FRICTION, pickup_scene
 
 from elbows_sim import make_sim
 
@@ -25,7 +25,7 @@ def source_episodes(source):
                 yield ep, archive[f"{ep}_state"], archive[f"{ep}_action"]
 
 
-def convert(source, rollout, output, export):
+def convert(source, rollout, output, export, surface_height_m=None):
     output.mkdir(parents=True, exist_ok=False)
     settings = json.loads((rollout / "base-35mm-inference/result.json").read_text())["settings"]
     scale, offset = np.array(settings["scale"]), np.array(settings["offset"])
@@ -57,16 +57,18 @@ def convert(source, rollout, output, export):
                 trajectories[ep] = (q, (action - offset) / scale, end)
         finally:
             kinematics.close()
-        surface = float(
-            np.median(
-                [
-                    info["grasp"]["pinch_xyz_m"][2]
-                    for info in episodes.values()
-                    if info["split"] == "train" and "grasp" in info
-                ]
+        surface = surface_height_m
+        if surface is None:
+            surface = float(
+                np.median(
+                    [
+                        info["grasp"]["pinch_xyz_m"][2]
+                        for info in episodes.values()
+                        if info["split"] == "train" and "grasp" in info
+                    ]
+                )
+                - BRICK_HALF_HEIGHT_M
             )
-            - 0.005
-        )
         raised = raised_work_surface(scene, surface, Path(tmp) / "raised.xml")
         sim = make_sim("mujoco", raised, num_envs=1)
         try:
@@ -107,6 +109,8 @@ def convert(source, rollout, output, export):
             {
                 "source_revision": REVISION,
                 "surface_height_m": surface,
+                "brick_height_m": 2 * BRICK_HALF_HEIGHT_M,
+                "jaw_brick_sliding_friction": JAW_BRICK_SLIDING_FRICTION,
                 "tool_offset_m": pinch.tolist(),
                 "episodes": episodes,
             },
@@ -125,5 +129,8 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--rollout", type=Path, default=Path("runs/so101-lego-rollout"))
     parser.add_argument("--export-clips", action="store_true")
+    parser.add_argument(
+        "--surface-height-m", type=float, help="Reuse a previous table fit for a matched physics comparison"
+    )
     args = parser.parse_args()
-    convert(args.source, args.rollout, args.output, args.export_clips)
+    convert(args.source, args.rollout, args.output, args.export_clips, args.surface_height_m)
