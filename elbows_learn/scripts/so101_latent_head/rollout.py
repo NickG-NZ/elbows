@@ -28,7 +28,10 @@ def scene_file(path):
     tree.find(".//texture[@name='wood']").set("rgb1", "0.055 0.055 0.055")
     tree.find(".//material[@name='table']").attrib.update(reflectance="0", specular="0")
     camera = world.find("camera[@name='front']")
-    camera.attrib.update(pos="0.405 0 0.48", xyaxes="0 1 0 -0.923 0 0.385", fovy="49")
+    # Fit the back and right table edges with a 5° rightward bearing and a 25° tilt from vertical.
+    camera.attrib.update(
+        pos="0.42954 -0.00174 0.48", xyaxes="-0.00332 0.99908 0.04274 -0.90477 -0.02120 0.42538", fovy="49"
+    )
     ET.SubElement(
         tree.find("asset"), "material", name="wall_paint", rgba="0.86 0.87 0.87 1", emission="0.32", specular="0"
     )
