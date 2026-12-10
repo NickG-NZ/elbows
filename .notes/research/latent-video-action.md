@@ -192,3 +192,16 @@ To reproduce the recorded camera's oblique view, keep its simulated height at 0.
 At the native 4:3 aspect ratio, the back edge slopes down to the right by 2.09° in the recording, 0° in the previous simulation and 2.08° in the revised view. The right edge angles outward from vertical by 12.87°, 12.0° and 12.8°, respectively. Training episode 0 also shows a roughly 2.1° back-edge slope. The side-by-side image and ten-second video in `runs/so101-lego-rollout/camera-angle-comparison/` show the recorded demonstration and both cameras viewing the same simulated command replay.
 
 Move the simulated robot mount 25 mm toward the back of the table (world −x). With the same starting joint angles and camera, the gripper reference projects 14.8 pixels higher and 0.3 pixels to the right in the 400 × 300 image, closer to the recorded starting height. The 25 mm offset is a visual estimate. The ten-second comparison in `runs/so101-lego-rollout/base-position-comparison/` replays the original joint commands from both mount positions.
+
+### Closed-loop inference at 25 mm and 35 mm
+
+Move the base another 10 mm back and run the frozen epoch-21 head at both offsets. Each run uses the oblique camera, off-white arm, identical joint and brick starts, and 20 s of simulated control at 30 Hz. Each command is inferred from that rollout's own images, joint measurements and command history. Both runs also include a stationary hold control. [25 mm run](https://modal.com/apps/nick-3/main/ap-ehHhObdLDh6oTJHGl8IOKU) · [35 mm run](https://modal.com/apps/nick-3/main/ap-EAywuWUGPYmUQ1q2wSBHiu)
+
+| Start | 25 mm offset | 35 mm offset |
+| --- | --- | --- |
+| A, near demo 3 | Closest brick 52.2 mm. Shoulder tracking stop at 1.37 s. | Closest brick 51.9 mm. Shoulder tracking stop at 1.53 s. |
+| B, near demo 91 | Closest brick 60.5 mm. Wrist tracking stop at 2.03 s. | Closest brick 70.1 mm. Completed the 20 s window. Commands exceeded the gripper's lower limit on 598 ticks and the elbow's upper limit on 569 ticks. |
+
+Distances are from the gripper reference to the nearest brick center. Times start at the first policy decision. In all four trials the closest approach occurred during the initial observation window, before the head issued its first command. Every brick's maximum displacement and lift rounded to 0.0 mm at 0.1 mm precision. Pickup success was 0/2 at each offset. Both holds left the bricks at rest. The checkpoint hash and the eight-window numerical parity check matched across runs.
+
+The raw videos, per-tick traces and metrics are in `runs/so101-lego-rollout/base-25mm-inference/` and `base-35mm-inference/` under the same parent. The 35 mm directory also contains `matched-inference.mp4`, with starts A and B in rows and mount offsets in columns. For a fresh run at the current 35 mm offset, use `modal run elbows_learn/scripts/so101_latent_head/rollout_modal.py --output runs/lego-35mm-repeat`. Revision `38a19ee` supplies the matched 25 mm scene.
