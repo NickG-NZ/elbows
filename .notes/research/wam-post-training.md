@@ -33,8 +33,22 @@ of demos, training cost and per-chunk latency.
 | 3 | Video LoRA, pretrained action head with LoRA | LoRA on both branches, new SO-101 layers | ~$40–160 |
 | 4 | Full fine-tune (reference) | Whole 6B transformer, as in the paper | multi-GPU, 5–10× option 2 |
 
-Costs are estimates from parameter counts (2.4M samples, 25–35% GPU utilization), not measurements. A short
-profiling run should replace them before budgeting further.
+Costs for options 2 to 4 are estimates from parameter counts (2.4M samples, 25–35% GPU utilization). Option 1
+is now measured (below) and is about 3× slower than estimated, which puts it at roughly $180 for 2.4M samples.
+
+**Measured, option 1 (2026-12-10).** LeRobot 0.7.0 on one Modal H100, LEGO pickup data (90 training episodes,
+front and side cameras at 224×224 each), batch 8, bf16, no gradient checkpointing, defaults otherwise
+(33-frame window subsampled to 9 video frames, 32-step action horizon). 1,020,912,646 trainable of 6,020,700,358
+parameters; only the action input/output layers and the state encoder were reinitialized from `fastwam_base`.
+Steady state 0.55 s per step (data loading 0.005 s), **14.4 samples/s**, 46.6 GB peak allocated (49 GB per
+nvidia-smi). Model loading took about 3.5 min, plus 15 s for data workers to start. At $3.95/h that is about
+52k samples per GPU-hour, or about $76 per million samples; 10 epochs of the LEGO training split (~500k samples)
+is about 10 h, roughly $40. Action loss fell from 2.0 to about 0.5 in 60 steps (sanity check only). Run log:
+Modal app `ap-` link in the local `runs/fastwam-lego-profile-3/`.
+
+Speedups to test before long runs: precompute VAE latents (LeRobot encodes both cameras for all 9 frames on
+every step), shrink the future video window when the video loss is off (`action_video_freq_ratio=8` gives 5
+frames), batch 16 (memory allows it), and the Faster-WAM single-layer head.
 
 **Implementation.** LeRobot 0.7.0's `fastwam` policy covers options 1 to 3 without code changes:
 `--policy.freeze_video_expert=true` with `loss.lambda_video=0` (option 1) and `--peft.*` LoRA (options 2 and 3).

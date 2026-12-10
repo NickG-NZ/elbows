@@ -36,7 +36,7 @@ weights_volume = modal.Volume.from_name("elbows-fastwam-weights", create_if_miss
 image = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install("ffmpeg", "git")
-    .uv_pip_install("lerobot[fastwam,dataset]==0.7.0")
+    .uv_pip_install("lerobot[fastwam,dataset,training]==0.7.0")
     .env({"HF_HOME": HF_HOME})
 )
 runs_volume = modal.Volume.from_name("elbows-fastwam-runs", create_if_missing=True)
@@ -105,9 +105,7 @@ def profile_frozen_video(run_name: str, steps: int, batch_size: int) -> dict:
         f"--steps={steps}",
         "--log_freq=5",
         "--save_checkpoint=false",
-        "--eval_freq=0",
         "--num_workers=8",
-        "--wandb.enable=false",
         f"--output_dir={output_dir}",
         f"--job_name={run_name}",
     ]

@@ -374,3 +374,10 @@ For a head that predicts offsets from its previous target, score a one-second re
 ## 2026-12-10: verify contact before labeling a real-to-sim pickup
 
 The minimum pinch height during a recorded jaw closure gives a candidate block position. The SO-100 recording mapped through our SO-101 calibration put that center about 25 mm above the expected resting height. Fit the shared work-surface offset on training recordings, then replay the motion with a free block. For converted action supervision, save the commands actually issued in simulation and require sustained airborne contact with the two jaws. Preserve source-episode splits even when a clip starts shortly before the grasp.
+
+## 2026-12-10: LeRobot 0.7.0 training flags for Modal runs
+
+`lerobot-train` in 0.7.0 needs the `training` extra (`accelerate`) as well as the policy extra, and it rejects
+the older `--eval_freq` and `--wandb.*` flags: logging moved to `--trackio.*` (off by default) and environment
+evaluation to `--env_eval_freq`. Both failures happen only after a GPU container starts, so fill weights and
+datasets on CPU functions first and run training with `HF_HUB_OFFLINE=1`.
