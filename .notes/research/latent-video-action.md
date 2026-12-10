@@ -127,3 +127,35 @@ Values are means across three seeds. From the selected epoch to epoch 200, train
 Continuing the recent joint velocity still gave the lowest overall test arm MAE (0.316). On the 59 moving windows, the selected heads scored 0.657 for observations alone and 0.626 with the recorded future, against 0.657 for recent velocity. These runs measure one-step imitation on routine pickups. The future frames come from the demonstrator. The next data-scaling experiment should increase the number of independent training demonstrations while keeping validation and test episodes fixed and selecting the epoch again.
 
 Reproduce with `modal run elbows_learn/scripts/so101_latent_head/modal_app.py --adequacy`. The run directory `runs/so101-lego-adequacy/` contains the per-epoch curves, test metrics and six selected checkpoints. Run `python elbows_learn/scripts/so101_latent_head/plot_adequacy.py runs/so101-lego-adequacy` to render the figure. [Training and selection code](../../elbows_learn/scripts/so101_latent_head/adequacy.py) · [Completed Modal run](https://modal.com/apps/nick-3/main/ap-gCDFavuarbHH6WqY5GtRge)
+
+### All eligible ticks and dense robot history
+
+Train on the 90 LEGO demonstrations outside the existing eight validation and four test episodes. Use every tick with seven preceding ticks and eight following ticks in the same episode. This gives 48,759 training, 4,195 validation and 2,381 test windows. A matched control uses 6,270 windows from the original 12 training episodes. Compared with the earlier pilot, the shared window ends at +8 because the causal heads only need labels through that tick.
+
+Each head sees frozen FLUX features from the same high-angle camera at ticks −7 and 0. Supply either robot positions and commands at those two ticks, or all eight state/command pairs through tick 0. Predict either a single six-joint offset or eight offsets, each relative to the latest issued command. Each of the eight outputs has its own training-set normalization per joint. The eight-step head predicts out to 267 ms and can issue its first command at the next 33 ms tick. All inputs are causal. The study measures offline command prediction.
+
+Use seed 42, AdamW at 0.001, weight decay 0.01 and batches of 64. Compare models on the first command by averaging validation Huber loss equally over six joints and eight episodes. Save the minimum and stop after eight epochs without a new minimum or at 60 epochs. Score the four test episodes once the four models have selected their checkpoints.
+
+| Model or baseline | Best / final epoch | Next-tick arm MAE | Next-tick gripper MAE |
+| --- | ---: | ---: | ---: |
+| 12 demos, two history ticks, one output | 12 / 20 | 0.349 | 0.556 |
+| 90 demos, two history ticks, one output | 13 / 21 | 0.238 | 0.423 |
+| 90 demos, eight history ticks, one output | 21 / 29 | 0.215 | 0.372 |
+| 90 demos, eight history ticks, eight outputs | 20 / 28 | 0.247 | 0.408 |
+| Hold latest command | — | 0.566 | 0.515 |
+| Continue mean velocity over seven ticks | — | 0.316 | 0.536 |
+| Continue velocity from the last tick | — | 0.133 | 0.289 |
+
+The table shows MAE on all 2,381 test windows in dataset command units. At the partway check, the eight-history one-step head's first-command validation Huber had fallen from 0.0986 to 0.0601 by epoch 8. It reached 0.0508 at epoch 21 and ended at 0.0524. More demonstrations reduced test arm error by 32% with the two-tick architecture held fixed. Dense robot history reduced it by a further 10%. Last-tick velocity still achieved lower first-command loss on each of the four test episodes. The eight-output head overtook last-tick velocity on test arm MAE at horizons 7 and 8. At tick 8, its arm/gripper errors were 2.397/3.371 versus 2.707/4.487 for last-tick velocity.
+
+The prespecified whole-arm onset, braking and reversal criteria found zero test windows. In a post-hoc diagnostic, compare each joint's three-tick mean velocity on either side of the decision. Define quiet as at most 0.05 and active as at least 0.15 times that joint's training-set RMS one-tick command change. Onset goes from quiet to active, braking from active to quiet, and reversal changes sign while active on both sides. Only evaluation labels use subsequent commands. The table scores the affected joint at the first predicted tick. Multiple joints can change during the same tick.
+
+| Joint event | Joint-ticks | Dense one-step head MAE | Last-tick velocity MAE | Hold MAE |
+| --- | ---: | ---: | ---: | ---: |
+| Onset | 376 | 0.247 | 0.187 | 0.254 |
+| Braking | 395 | 0.247 | 0.187 | 0.082 |
+| Reversal | 159 | 0.379 | 0.376 | 0.225 |
+
+These diagnostic events are command changes during routine pickups. The four test episodes and one training seed limit precision. No closed-loop disturbance or object-catching trials were performed. A follow-up could predict an offset from last-tick velocity and compare vision against a robot-history-only head on identical events.
+
+Run `modal run elbows_learn/scripts/so101_latent_head/modal_app.py --dense`. The four checkpoints, curves and test metrics are in `runs/so101-lego-dense/`. To reproduce the joint diagnostic, run `joint_events.py RUN_DIRECTORY FEATURE_CACHE` with the test episode feature files from the Modal data volume. [Training recipe](../../elbows_learn/scripts/so101_latent_head/dense_experiment.py) · [Joint diagnostic](../../elbows_learn/scripts/so101_latent_head/joint_events.py) · [Completed Modal run](https://modal.com/apps/nick-3/main/ap-TCGohtOSni5DlL8aGQtUl3)

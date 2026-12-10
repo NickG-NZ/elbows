@@ -26,6 +26,8 @@ gpu = (
     .add_local_file(HERE / "lego_data.py", "/opt/pilot/lego_data.py")
     .add_local_file(HERE / "experiment.py", "/opt/pilot/experiment.py")
     .add_local_file(HERE / "adequacy.py", "/opt/pilot/adequacy.py")
+    .add_local_file(HERE / "dense_data.py", "/opt/pilot/dense_data.py")
+    .add_local_file(HERE / "dense_experiment.py", "/opt/pilot/dense_experiment.py")
     .add_local_file(
         HERE.parent.parent / "src/elbows_learn/reactive/latent_head.py",
         "/opt/elbows/elbows_learn/reactive/latent_head.py",
@@ -34,13 +36,25 @@ gpu = (
 
 
 @app.function(image=cpu, volumes={"/data": data_volume}, timeout=1200, max_containers=1)
-def prepare(adequacy: bool = False):
+def prepare(adequacy: bool = False, all_episodes: bool = False):
     import sys
 
     sys.path.insert(0, "/opt/pilot")
     from lego_data import TEST, TRAIN, VALIDATION, fetch_and_prepare
 
-    fetch_and_prepare(Path(DATA), (*TRAIN, *TEST, *(VALIDATION if adequacy else ())))
+    episodes = tuple(range(102)) if all_episodes else (*TRAIN, *TEST, *(VALIDATION if adequacy else ()))
+    fetch_and_prepare(Path(DATA), episodes)
+    data_volume.commit()
+
+
+@app.function(image=gpu, volumes={"/models": weights, "/data": data_volume}, gpu="H100", timeout=3600, memory=32768)
+def encode_frames():
+    data_volume.reload()
+    subprocess.run(
+        [f"{FLUX_ROOT}/.venv/bin/python", "/opt/pilot/dense_data.py", DATA],
+        env={**os.environ, "HF_HUB_OFFLINE": "1"},
+        check=True,
+    )
     data_volume.commit()
 
 
@@ -56,13 +70,14 @@ def prepare(adequacy: bool = False):
     max_containers=1,
     scaledown_window=2,
 )
-def pilot(adequacy: bool = False):
+def pilot(adequacy: bool = False, dense: bool = False):
     data_volume.reload()
     with tempfile.TemporaryDirectory() as tmp:
+        script = "dense_experiment" if dense else "adequacy" if adequacy else "experiment"
         subprocess.run(
             [
                 f"{FLUX_ROOT}/.venv/bin/python",
-                "/opt/pilot/adequacy.py" if adequacy else "/opt/pilot/experiment.py",
+                f"/opt/pilot/{script}.py",
                 DATA,
                 tmp,
             ],
@@ -73,21 +88,26 @@ def pilot(adequacy: bool = False):
 
 
 @app.local_entrypoint()
-def main(output: str = "", adequacy: bool = False):
-    dest = Path(output or ("runs/so101-lego-adequacy" if adequacy else "runs/so101-lego-head"))
+def main(output: str = "", adequacy: bool = False, dense: bool = False):
+    if dense and adequacy:
+        raise ValueError("Select one experiment")
+    recipe = "dense" if dense else "adequacy" if adequacy else "head"
+    dest = Path(output or f"runs/so101-lego-{recipe}")
     if dest.exists():
         raise FileExistsError(f"Choose a new output directory: {dest}")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    prepare.remote(adequacy)
+    prepare.remote(adequacy, all_episodes=dense)
+    if dense:
+        encode_frames.remote()
     job = pilot.with_options(timeout=15 * 60) if adequacy else pilot
-    outputs = job.remote(adequacy)
+    outputs = job.remote(adequacy, dense)
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         staged = Path(tmp) / "outputs"
         staged.mkdir()
         for name, content in outputs.items():
             (staged / name).write_bytes(content)
         staged.rename(dest)
-    if adequacy:
+    if adequacy or dense:
         print(f"Saved training curves, metrics, and validation-selected checkpoints to {dest}")
     else:
         print((dest / "metrics.json").read_text())

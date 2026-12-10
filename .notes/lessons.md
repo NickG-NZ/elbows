@@ -336,3 +336,9 @@ from link flex. The later camera and encoder sample was taken after the arm had 
 At long reach, a small amount of shoulder play can produce a large vertical error at the fingertips.
 When comparing a rollout with hardware, capture the image and encoder pose together under the same
 load. Treat the 13 mm as an observation at that pose. Backlash angle and contact force were not measured.
+
+## 2026-12-09: frozen FLUX frame encoding
+
+The pinned FLUX `load_video_vae` returns an inference wrapper. Calling PyTorch's `.eval()` on it
+raises `AttributeError`. Call its `encode_frame` method directly under inference mode. For overlapping
+observation windows, cache one independently encoded spatial map per source frame.
