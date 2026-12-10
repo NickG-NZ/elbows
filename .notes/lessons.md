@@ -342,3 +342,12 @@ load. Treat the 13 mm as an observation at that pose. Backlash angle and contact
 The pinned FLUX `load_video_vae` returns an inference wrapper. Calling PyTorch's `.eval()` on it
 raises `AttributeError`. Call its `encode_frame` method directly under inference mode. For overlapping
 observation windows, cache one independently encoded spatial map per source frame.
+
+## 2026-12-09: check joint units when deploying a head trained on FLUX features
+
+The LEGO head inherits the demonstration dataset's command coordinates. The five measured arm
+joints had different minimum increments (0.049–0.088 native units) and the recorded elbow
+command reached exactly 100. For this evaluation we used each motor's calibrated range to
+convert radians to normalized LeRobot units. The pretrained FLUX node's degree scales would
+assign different values to the same pose. A numerical round trip tests the conversion arithmetic.
+Physical alignment across two separately calibrated arms is a separate source of uncertainty.

@@ -10,7 +10,7 @@ ROOT = "/opt/flux-action"
 SOURCE = "aea7863fbbbda1e282fa7bde2054e290bf09b3f8"
 DEPLOY = Path(__file__).resolve().parent.parent
 MODULE = "/opt/elbows/elbows_learn/deploy"
-image = (
+base_image = (
     modal.Image.from_registry("nvidia/cuda:12.8.1-devel-ubuntu22.04", add_python="3.12")
     .apt_install("git", "build-essential")
     .uv_pip_install("uv==0.9.13")
@@ -21,6 +21,7 @@ image = (
     )
     .env({"HF_HOME": "/models/hf", "PYTHONPATH": "/opt/elbows", "PYTHONUNBUFFERED": "1"})
 )
+image = base_image
 for file in ("protocol.py", "transport.py", "flux/client.py", "flux/policy_server.py"):
     image = image.add_local_file(DEPLOY / file, f"{MODULE}/{file}")
 app = modal.App("elbows-flux", image=image)
