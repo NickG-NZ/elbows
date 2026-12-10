@@ -2,13 +2,14 @@
 
 Can we train a manipulation policy with RL on top of a pretrained vision backbone, starting from behavior cloning (BC) where that helps? This tests hypothesis 2 in the [overview](overview.md): RL in a good simulator lets robots discover better strategies. It also practises RL post-training of a pretrained policy.
 
-Status (2026-12-10): privileged-state PPO teachers for `so101_catch_roll` trained (run 1, v2-v4; results below).
-v4 is the best: 89% at rest, 7% fell, almost no table contact. No vision student yet.
+Status (2026-12-10): privileged-state PPO teachers for `so101_catch_roll` trained (run 1, v2-v5; results below).
+v4 is the best: 89% at rest, 7% fell, almost no table contact. v5's settle penalty calmed the arm but
+cost success (80%). No vision student yet.
 
 Code:
 - Task and scene: `elbows_sim/src/elbows_sim/tasks/so101_catch_roll.py`, `scenes/arm_tabletop_roll.xml`; per-env
   object size and mass in `backends/mujoco_bodies.py`.
-- Training: generic PPO in `elbows_learn/src/elbows_learn/rl/`; recipes `so101_catch_roll_ppo`, `_v2` and `_smoke` in
+- Training: generic PPO in `elbows_learn/src/elbows_learn/rl/`; recipes `so101_catch_roll_ppo`, `_v2` to `_v5` and `_smoke` in
   `elbows_learn/src/elbows_learn/rl/recipes/so101_catch_roll_ppo.py`.
 - Runs (local): `runs/so101_catch_roll_ppo-s0/`.
 - Vision students and generalist object-conditioned policies will go in `elbows_learn/src/elbows_learn/reactive/`
@@ -177,6 +178,33 @@ Same 256 starts as above:
 - Remaining "still moving" episodes end just over the 0.03 m/s threshold (0.031-0.044); remaining falls are fast
   rolls (0.7-0.9 s to the edge at up to 0.5 m/s) that reach the edge as or before the arm arrives.
 - Example videos (local, `runs/` is not committed): [grid of 9 episodes](../../runs/so101_catch_roll_ppo_v4-s0/examples/grid.mp4), [stills](../../runs/so101_catch_roll_ppo_v4-s0/examples/contact_sheet.png), one clip per episode in `runs/so101_catch_roll_ppo_v4-s0/examples/`.
+
+### v5 (2026-12-10): settle penalty
+
+v4 kept moving after stopping the object: with the object at rest its joints averaged 1.93 rad/s (65% of those steps
+over 1 rad/s), and it set a resting object moving again in 17% of episodes. v5 is v4 plus a settle penalty,
+`0.1 * rest * sum(joint_vel**2)`, where `rest` is the existing rest term (~0 while the object moves, ~1 once still).
+Plateau-stopped at 8M steps; best checkpoint 4.9M. Same 256 starts:
+
+| 3 s episodes | At rest | Still moving | Fell | Fell, never touched | Fell: toward / away | Fell: left / right | Non-object contact (steps; median, max force) |
+|---|---|---|---|---|---|---|---|
+| v4 | 89% | 4% | 7% | 3% | 11% / 4% | 7% / 10% | 1%; 9 N, 67 N |
+| v5 | 80% | 9% | 11% | 8% | 11% / 10% | 13% / 12% | 52%; 10 N, 107 N |
+
+4 s episodes: v5 82% at rest, 12% fell. Arm with the object at rest: mean 0.72 rad/s (v4 1.93), 18% of steps over
+1 rad/s (v4 65%); while the object moves, 2.28 rad/s (v4 4.23).
+
+- The penalty did what it says: the arm is much calmer once the object stops, and also slower while catching.
+- But v5 is worse overall, and the strategy changed: instead of v4's level barrier just above the table, the arm
+  reaches down and presses the gripper onto the table next to or onto the object. Leaning on the table is a cheap
+  way to be still (contact costs ~0.2 per step at 10 N), so table contact is back to 52% of steps.
+- "Objects rested then set moving again" rose to 55% of episodes (v4 17%). This counts any rise above 0.05 m/s after
+  first dropping below 0.03 m/s; the pinned objects jitter under the gripper (the "still moving" episodes end at
+  0.07-0.14 m/s with the gripper on them), so it mostly measures that, not kicks.
+- It plateaued early (best at 4.9M, against v4 at 13.3M). One seed each, so part of the gap may be seed noise.
+- v4 remains the best policy. Likely next: a much smaller settle penalty (~0.02), or penalize action changes rather
+  than joint speed, and/or a larger contact penalty so leaning on the table stops paying.
+- Example videos (local): [grid of 9 episodes](../../runs/so101_catch_roll_ppo_v5-s0/examples/grid.mp4), [stills](../../runs/so101_catch_roll_ppo_v5-s0/examples/contact_sheet.png), one clip per episode in `runs/so101_catch_roll_ppo_v5-s0/examples/`.
 
 ## Open decisions
 
