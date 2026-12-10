@@ -36,11 +36,14 @@ of demos, training cost and per-chunk latency.
 Costs are estimates from parameter counts (2.4M samples, 25–35% GPU utilization), not measurements. A short
 profiling run should replace them before budgeting further.
 
-**Implementation for option 1.** The FastWAM trainer trains all of `model.dit`; freezing the video expert and
-turning off the video loss needs a small trainer change. Precompute VAE latents and text embeddings so the text
-encoder never loads.
+**Implementation.** LeRobot 0.7.0's `fastwam` policy covers options 1 to 3 without code changes:
+`--policy.freeze_video_expert=true` with `loss.lambda_video=0` (option 1) and `--peft.*` LoRA (options 2 and 3).
+With `action_dim`/`proprio_dim` changed, it loads `lerobot/fastwam_base` and reinitializes only the
+shape-mismatched action and state layers. LeRobot encodes frames with the VAE on every step and still runs the
+video expert over the full future window when the video loss is off; precomputing latents is a later
+optimization. Profiling recipe: `elbows_learn/scripts/fastwam_so101/modal_app.py`.
 
-**Data.** Start with the LEGO pickup recordings the [latent video-action project](latent-video-action.md)
+**Data.** The LEGO set is too small for a meaningful FastWAM result; use it only to test the pipeline. Start with the LEGO pickup recordings the [latent video-action project](latent-video-action.md)
 already uses (`sandhyavs/lego-pickup-clean-100`: 102 SO-100 episodes, 30 Hz, two external cameras, one task)
 and its existing train/validation/test episode split. The project's MuJoCo LEGO scene replays these episodes and
 scores closed-loop pickups, so stage 1 gets a simulated success metric and a direct comparison with the small
@@ -55,6 +58,11 @@ demos from our setup. The custom arm's forearm roll needs padding.
   width 256 without text cross-attention (~110M), and a ~1–10M head outside the shared attention that reads
   cached video features (the [latent video-action controller](latent-video-action.md)). Smaller heads may
   generalize as well from few demos and cut the 20-step denoising cost.
+- **Faster-WAM depth.** Faster-WAM (arXiv 2608.02365, not the unrelated hustvl paper 2608.04404) uses a
+  single-layer, ~28.6M action expert that mixes keys and values from all 30 video layers per head (Lite
+  KV-Fusion), optionally with no text or state input to the action expert. LeRobot implements it as
+  `--policy.action_expert_layers=1 --policy.lite_kv_fusion=true` (plus `retracted_1d_rope` and
+  `world_model_only_conditioning`), initialized from `fastwam_base`. It is the cheapest head-size point to test.
 - **Action head initialization.** Wan-interpolated (FastWAM default) vs. random vs. the LIBERO-trained head.
 - **Proprioception.** One cross-attended token from a single timestep vs. a short state history fed to the
   action tokens.
