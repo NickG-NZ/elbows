@@ -23,6 +23,7 @@ def scene_file(path):
 
     tree = ET.parse(ARM_TABLETOP_PICK)
     world = tree.find("worldbody")
+    world.find("site[@name='robot_mount']").set("pos", "-0.025 0 0")
     world.remove(world.find("body[@name='cube']"))
     world.remove(world.find("body[@name='plate']"))
     tree.find(".//texture[@name='wood']").set("rgb1", "0.055 0.055 0.055")
