@@ -4,8 +4,10 @@ Public datasets to pretrain or fine-tune on. Stock SO-101 data is 6-D (5 joints 
 extra forearm-roll joint would need padding or a separate action head. Only the LeRobot community mix and the
 two SO-101 datasets below contain SO-100/SO-101 data; none of the large cross-embodiment datasets does.
 Details are from dataset cards, papers and the Hugging Face API as of 2026-12-02 (SO-101 sets) and 2026-12-09
-(the rest). Sizes are self-reported, and trajectory counts are not comparable across datasets (RoboAtom, for
-example, counts AgiBot World Beta and Galaxea very differently from their authors).
+(the rest). Sizes are self-reported, and trajectory counts are not comparable across datasets: compare hours.
+RoboAtom's recount (Table 1, arXiv 2610.40207) keeps the authors' hours but finds AgiBot World Beta's
+"1M trajectories" are 1,001,552 sub-task segments in 141,563 full trajectories, and Galaxea's "100k" are
+108,775 segments in 19,183 trajectories.
 
 Data use for a FastWAM-style model: the video loss can use any manipulation video, including other robots and
 humans, while the action loss needs consistent actions for our embodiment. FastWAM itself used no robot
@@ -20,9 +22,9 @@ pretraining: Wan2.2 was fine-tuned directly on LIBERO or RoboTwin demos.
 | so101_pick_place_unified_success_v3 | real | SO-101 | 128 episodes | Apache 2.0 | yes |
 | Open X-Embodiment | real (60 pooled datasets) | 22, mostly single arms | 1M+ trajectories | CC-BY 4.0 | no |
 | OXE-AugE | real video, robot repainted | 9 single arms | 4.4M+ trajectories, ~1 TB | CC BY 4.0 | no |
-| AgiBot World Beta | real | AgiBot G1 mobile bimanual humanoid | 1.0M trajectories, 2,976 h, ~44 TB | CC BY-NC-SA 4.0 | no |
+| AgiBot World Beta | real | AgiBot G1 mobile bimanual humanoid | 142k trajectories (1.0M segments), 2,976 h, ~44 TB | CC BY-NC-SA 4.0 | no |
 | DROID | real | Franka Panda | 76k successes, 350 h, 564 scenes | CC-BY 4.0 | no |
-| Galaxea Open-World | real | Galaxea R1 Lite mobile bimanual | 100k trajectories, 500+ h, ~13 TB | CC BY-NC-SA 4.0 | no |
+| Galaxea Open-World | real | Galaxea R1 Lite mobile bimanual | 19k trajectories (109k segments), 500 h, ~13 TB | CC BY-NC-SA 4.0 | no |
 | RoboAtom-Data | annotations over real + sim | 32 | 1.45M trajectories, 16.9k h | MIT | no |
 | GR00T X-Embodiment-Sim | sim | GR1 humanoid, Panda, G1 | ~345k trajectories, ~1.9 TB | CC-BY 4.0 | no |
 | GR00T-Teleop-G1 | real | Unitree G1 | 1,000 trajectories | CC-BY 4.0 | no |
@@ -87,7 +89,7 @@ arXiv 2503.06669
 - Real teleoperation in replicated real-life scenes. Gated on HF (auto-approve).
 - AgiBot G1 mobile dual-arm humanoid: two 7-DoF arms, waist, mobile base; gripper, 6-DoF dexterous hand or
   visuo-tactile gripper. 100 robots.
-- Beta: 1,001,552 trajectories, 2,976 h, 217 tasks, 106 scenes in 5 domains, 3,000+ objects; ~44 TB
+- Beta: 1,001,552 claimed trajectories (RoboAtom: 141,563 trajectories, 1,001,552 segments), 2,976 h, 217 tasks, 106 scenes in 5 domains, 3,000+ objects; ~44 TB
   (GitHub), ~50 TB on HF. Alpha: curated subset, 92k trajectories, 236 h, 36 tasks, ~8.5 TB.
 - 8 cameras (front RGB-D, fisheye, per-end-effector, rear). Joint and end-effector state; 30 Hz action chunks.
   Convertible to LeRobot v2.1. CC BY-NC-SA 4.0. Alpha Dec 2024, Beta Mar 2025.
@@ -109,7 +111,7 @@ https://huggingface.co/datasets/OpenGalaxea/Galaxea-Open-World-Dataset · arXiv 
 
 - Real mobile manipulation by teleoperation, one embodiment: Galaxea R1 Lite (two 6-DoF arms, 3-DoF torso,
   omnidirectional base). The Fast-WAM real-robot experiment used this robot.
-- 500+ h, 100k trajectories (paper; RoboAtom counts 19k), 150 task categories, 50 scenes, 1,600+ objects.
+- 500+ h, 100k claimed trajectories (RoboAtom: 19,183 trajectories, 108,775 segments), 150 task categories, 50 scenes, 1,600+ objects.
   ~13 TB on HF in 227 task archives. Gated.
 - Stereo head camera + 2 RealSense D405 wrist cameras; subtask language in Chinese and English.
   LeRobot v2.1 (also RLDS). CC BY-NC-SA 4.0. Sep 2025.
@@ -123,6 +125,9 @@ https://huggingface.co/datasets/InternRobotics/RoboAtom · arXiv 2610.40207
   embodiments. Sources include AgiBot World Beta and 2026, Galaxea, RoboMIND (1.0, 2.0), RH20T, RoboCOIN, LIBERO,
   RoboCasa and RoboTwin 2.0.
 - JSONL, ~16.7 GB. MIT. Oct 2026.
+- Released annotations may cover only part of a source: the appendix reportedly lists AgiBot World Beta at
+  2,227 of 2,976 h and AgiBot World 2026 at 24 of 592 h (unverified, from a summary of Appendix A.2; the
+  paper does not explain the gap with Table 1).
 
 ## Simulated and synthetic
 
