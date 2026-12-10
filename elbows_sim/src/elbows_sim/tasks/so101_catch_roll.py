@@ -10,6 +10,13 @@ position; the object's position, velocity, angular velocity, axis direction, siz
 step the object is on the table and at rest (or, with `smooth_rest_speed`, more the slower it is), charges for its
 speed, adds a small term for keeping the gripper near it, and costs jerky or fast arm motion. An object falling off
 ends the episode with a penalty.
+
+With `approach_reward`, a shaping term also guides the gripper toward where the object is about to be. It is
+potential-based (each step pays the change in a potential), so going back and forth earns nothing and the best
+behaviour is unchanged; it only helps exploration find the object. The potential is minus the gripper's distance
+beyond `approach_radius` from a lead point `approach_lead` seconds ahead of the object, weighted by how much the
+object still needs stopping (1 while it moves, fading to 0 at rest). Inside the radius, and once the object is at
+rest, the term is zero.
 """
 
 from __future__ import annotations
@@ -87,6 +94,10 @@ class So101CatchRoll(Task):
         velocity_penalty: float = 0.001,
         action_rate_penalty: float = 0.01,
         self_collision: bool = True,
+        # Approach shaping (see the module docstring); 0 turns it off.
+        approach_reward: float = 0.0,
+        approach_lead: float = 0.25,  # seconds ahead of the object
+        approach_radius: float = 0.05,  # metres; no guidance inside this
     ):
         robot = so101_robot(urdf, actuators, self_collision=self_collision)
         joints = urdf_joints(robot.urdf)
@@ -123,6 +134,9 @@ class So101CatchRoll(Task):
         self.proximity_reward = proximity_reward
         self.velocity_penalty = velocity_penalty
         self.action_rate_penalty = action_rate_penalty
+        self.approach_reward = approach_reward
+        self.approach_lead = approach_lead
+        self.approach_radius = approach_radius
 
     @property
     def num_joints(self) -> int:
@@ -133,6 +147,8 @@ class So101CatchRoll(Task):
         self.joint_middle = self.joint_middle.to(device)
         self.joint_half_range = self.joint_half_range.to(device)
         self.previous_action = torch.zeros(num_envs, self.num_joints, device=device)
+        # The approach potential after the previous step; NaN right after a reset (no shaping on the first step).
+        self.approach_potential = torch.full((num_envs,), math.nan, device=device)
         # Each env's object: radius, half-length (m) and mass (kg).
         self.object_shape = torch.zeros(num_envs, 3, device=device)
 
@@ -176,6 +192,7 @@ class So101CatchRoll(Task):
         sim.set_joint_state(env_ids, start, torch.zeros_like(start))
         # As if the previous step had held the start pose, so the first step's change isn't arbitrary.
         self.previous_action[env_ids] = sim.action_of(start)
+        self.approach_potential[env_ids] = math.nan
 
     # --- observation ---------------------------------------------------------------------------------------------
     def observe(self, sim: Sim) -> dict[str, Float[Tensor, "num_envs obs_dim"]]:
@@ -213,6 +230,20 @@ class So101CatchRoll(Task):
         """Whether the object hasn't dropped below the table top (it may be held above it)."""
         return position[:, 2] > -0.02
 
+    def _approach_potential(self, sim: Sim) -> Float[Tensor, " num_envs"]:
+        """Minus the gripper's distance beyond `approach_radius` from the object's lead point on the table,
+        weighted by how far the object is from rest."""
+        state = sim.body_state(OBJECT)
+        position, velocity = state[:, :3], state[:, 7:10]
+        lead = position + self.approach_lead * velocity
+        lower = torch.tensor([TABLE_X[0], TABLE_Y[0]], device=lead.device)
+        upper = torch.tensor([TABLE_X[1], TABLE_Y[1]], device=lead.device)
+        lead = torch.cat([torch.max(torch.min(lead[:, :2], upper), lower), position[:, 2:]], dim=-1)
+        distance = (lead - sim.frame_pos(GRIPPER_FRAME)).norm(dim=-1)
+        rest_speed = self.smooth_rest_speed or self.rest_speed
+        needs_stopping = 1 - torch.exp(-((velocity.norm(dim=-1) / rest_speed) ** 2))
+        return -needs_stopping * (distance - self.approach_radius).clamp(min=0)
+
     def reward(self, sim: Sim, action: Float[Tensor, "num_envs num_joints"]) -> Float[Tensor, " num_envs"]:
         position, speed = self._object(sim)
         on_table = self._on_table(position)
@@ -221,6 +252,11 @@ class So101CatchRoll(Task):
         else:
             rest = on_table.float() * torch.exp(-((speed / self.smooth_rest_speed) ** 2))
         gap = (position - sim.frame_pos(GRIPPER_FRAME)).norm(dim=-1)
+        approach = torch.zeros_like(speed)
+        if self.approach_reward:
+            potential = self._approach_potential(sim)
+            approach = (potential - self.approach_potential).nan_to_num(0.0)
+            self.approach_potential = potential
         reward = (
             rest
             - self.speed_penalty * speed.clamp(max=1.0) * on_table.float()
@@ -228,6 +264,7 @@ class So101CatchRoll(Task):
             - self.fall_penalty * (~on_table).float()
             - self.velocity_penalty * (sim.joint_vel() ** 2).sum(-1)
             - self.action_rate_penalty * ((action - self.previous_action) ** 2).sum(-1)
+            + self.approach_reward * approach
         )
         self.previous_action = action.detach().clone()
         return reward

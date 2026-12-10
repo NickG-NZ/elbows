@@ -101,3 +101,40 @@ def test_resized_body_matches_a_model_compiled_at_that_size():
         ours, theirs = getattr(resized, name), getattr(compiled, name)
         if isinstance(ours, np.ndarray) and ours.dtype.kind in "fi" and ours.shape == theirs.shape:
             np.testing.assert_allclose(ours, theirs, rtol=1e-6, err_msg=name)
+
+
+def test_approach_shaping_vanishes_at_rest_and_near_the_object():
+    env = make_env(approach_reward=1.0, approach_radius=0.05)
+    env.reset(seed=0)
+    task, sim, ids = env.task, env.sim, torch.arange(N)
+    gripper = sim.frame_pos(task.scene.frames[0])
+    quaternion = horizontal_axis_quaternion(torch.tensor([[0.0, 1.0, 0.0]]).repeat(N, 1))
+
+    def place(position, velocity):
+        sim.set_body_state(OBJECT, ids, torch.cat([position, quaternion, velocity, torch.zeros(N, 3)], dim=-1))
+
+    far = torch.tensor([0.3, 0.2, 0.03]).repeat(N, 1)
+    rolling = torch.tensor([0.3, 0.0, 0.0]).repeat(N, 1)
+    place(far, torch.zeros(N, 3))
+    assert torch.all(task._approach_potential(sim) == 0), "an object at rest needs no approach"
+    place(far, rolling)
+    assert torch.all(task._approach_potential(sim) < -0.05), "a moving object far from the gripper pulls"
+    place(gripper - task.approach_lead * rolling, rolling)  # its lead point on the gripper
+    assert torch.all(task._approach_potential(sim) == 0), "no guidance inside the radius"
+    env.close()
+
+
+def test_approach_shaping_sums_to_the_change_in_potential():
+    """Potential-based: over steps without a reset, the shaping adds up to the last potential minus the first."""
+    shaped, plain = make_env(approach_reward=1.0), make_env()
+    for env in (shaped, plain):
+        env.reset(seed=1)
+    hold = shaped.sim.action_of(shaped.sim.joint_pos())
+    potentials, difference = [], torch.zeros(N)
+    for _ in range(20):  # 0.4 s: no roll reaches the edge this soon
+        difference += shaped.step(hold).reward - plain.step(hold).reward
+        potentials.append(shaped.task.approach_potential.clone())
+    assert torch.all(potentials[-1] != potentials[0]), "the objects should be moving"
+    torch.testing.assert_close(difference, potentials[-1] - potentials[0], atol=1e-4, rtol=0)
+    for env in (shaped, plain):
+        env.close()

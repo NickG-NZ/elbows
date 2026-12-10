@@ -6,6 +6,8 @@ students; the arm moves as robotd drives it (the task's default actuators). Plan
     uv run elbows-learn train so101_catch_roll_ppo
 """
 
+import dataclasses
+
 from ..ppo import PPOConfig
 from .base import Recipe
 
@@ -39,6 +41,19 @@ SO101_CATCH_ROLL_PPO_V2 = Recipe(
     eval_episodes=128,
     task_kwargs={"smooth_rest_speed": 0.05, "max_episode_steps": 200},
     ppo=SO101_CATCH_ROLL_PPO.ppo,
+)
+
+# v1 never touched the object in half its falls, and its action noise had collapsed (std 0.37 -> 0.17) with no
+# entropy bonus. v3 is v2 plus potential-based approach shaping toward where the object is about to be (off near the
+# object and once it rests) and an entropy bonus.
+SO101_CATCH_ROLL_PPO_V3 = Recipe(
+    name="so101_catch_roll_ppo_v3",
+    task="so101_catch_roll",
+    description="so101_catch_roll_ppo_v2 with approach shaping toward the object's lead point and an entropy bonus.",
+    num_envs=128,
+    eval_episodes=128,
+    task_kwargs={**SO101_CATCH_ROLL_PPO_V2.task_kwargs, "approach_reward": 10.0},
+    ppo=dataclasses.replace(SO101_CATCH_ROLL_PPO.ppo, ent_coef=0.005),
 )
 
 SO101_CATCH_ROLL_PPO_SMOKE = Recipe(
