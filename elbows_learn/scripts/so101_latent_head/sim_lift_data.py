@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from placement import LIFT_HEIGHT_M
 from rollout import FPS, pickup_scene
 from scripted_expert import SETUP, STARTS, ArmIK, run
 
@@ -16,7 +17,6 @@ from elbows_sim import make_sim
 
 # Split by entire episodes. Both start families occur in each partition.
 SPLITS = {"train": (16, 5101), "validation": (4, 5102), "test": (6, 5103)}
-LIFT_HEIGHT_M = 0.015
 
 
 def cases():
@@ -70,6 +70,7 @@ def generate(output: Path, with_images: bool):
                     frames,
                     initial_q=case["initial_q"],
                     brick_jitter_xy=case["brick_jitter_xy"],
+                    check_placement=True,
                 )
                 target = result["target"]
                 end = next(i for i, r in enumerate(rows) if r["phase"] == "open")
@@ -79,6 +80,7 @@ def generate(output: Path, with_images: bool):
                 states = np.array([r["q_before"] for r in rows[:end]], dtype=np.float32)
                 commands = np.array([r["command"] for r in rows[:end]], dtype=np.float32)
                 record = {**case, "target": target, "fps": FPS, "ticks": end, "placement": result["success"], **score}
+                record["placement_check"] = result["placement_check"]
                 if frames is not None and len(frames) != len(rows):
                     raise ValueError("Frame/command count mismatch")
                 if with_images:

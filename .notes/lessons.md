@@ -375,6 +375,8 @@ For a head that predicts offsets from its previous target, score a one-second re
 
 The minimum pinch height during a recorded jaw closure gives a candidate block position. The SO-100 recording mapped through our SO-101 calibration put that center about 25 mm above the expected resting height. Fit the shared work-surface offset on training recordings, then replay the motion with a free block. For converted action supervision, save the commands actually issued in simulation and require sustained airborne contact with the two jaws. Preserve source-episode splits even when a clip starts shortly before the grasp.
 
+Score the first loss of jaw contact against the intended release, then replay until the arm withdraws and the brick settles. A brick can slip from closed jaws and bounce into the tray. In the 12 mm brick study, six converted clips ended in the tray that way or otherwise failed the controlled-release check. Keep the full ending in demonstration videos.
+
 ## 2026-12-10: LeRobot 0.7.0 training flags for Modal runs
 
 `lerobot-train` in 0.7.0 needs the `training` extra (`accelerate`) as well as the policy extra, and it rejects

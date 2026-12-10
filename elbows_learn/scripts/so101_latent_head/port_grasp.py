@@ -10,9 +10,10 @@ from pathlib import Path
 import imageio.v2 as imageio
 import numpy as np
 import torch
+from placement import LIFT_HEIGHT_M, BrickContacts, score_placement
 from rollout import BRICK_HALF_HEIGHT_M, FPS, pickup_scene
 from scripted_expert import TIP
-from sim_lift_data import LIFT_HEIGHT_M, lift_score
+from sim_lift_data import lift_score
 
 from elbows_sim import make_sim
 
@@ -59,7 +60,7 @@ def infer_grasp(sim, measured, jaw, offset):
     }
 
 
-def replay(sim, cfg, q, commands, grasp, start, end, surface=0.0, *, retarget=False, example=None):
+def replay(sim, cfg, q, commands, grasp, start, end, surface=0.0, *, retarget=False, example=None, release_tick=None):
     ids = torch.tensor([0])
     lower, upper = np.array(cfg["lower"]), np.array(cfg["upper"])
     start_q = np.clip(q[start], lower, upper)
@@ -89,11 +90,13 @@ def replay(sim, cfg, q, commands, grasp, start, end, surface=0.0, *, retarget=Fa
     errors = np.zeros(6, dtype=int)
     stop = None
     blocks, tips, contacts = [], [], []
+    mesh_contacts, jaw_targets = [], []
     # This diagnostic uses the MuJoCo backend. Only contacts on the target brick
     # count, so an airborne brick on the rim or touching the arm cannot pass.
     model, data = sim.model, sim.datas[0]
     brick_id = model.body("blue").id
     jaws = {model.body(n).id for n in ("gripper_link", "moving_jaw_so101_v1_link")}
+    probe = BrickContacts(sim, "blue")
     for t in range(start, end):
         target = np.clip(commands[t + 1], lower, upper)
         measured = sim.joint_pos()[0].numpy()
@@ -121,12 +124,16 @@ def replay(sim, cfg, q, commands, grasp, start, end, surface=0.0, *, retarget=Fa
         errors = np.where(err > np.deg2rad(cfg["tracking_error_deg"]), errors + 1, 0)
         blocks.append(sim.body_state("blue")[0, :3].numpy())
         tips.append(sim.frame_pos(TIP)[0].numpy())
-        pairs = model.geom_bodyid[data.contact.geom[: data.ncon]]
+        geom_pairs = data.contact.geom[: data.ncon]
+        pairs = model.geom_bodyid[geom_pairs]
         partners = {int(b) for pair in pairs if brick_id in pair for b in pair if b != brick_id}
         contacts.append(partners == jaws)
+        mesh_contacts.append(probe.read())
+        jaw_targets.append(active[5])
         if np.any(errors >= np.ceil(FPS * cfg["tracking_error_s"])):
             stop = {"tick": t, "joint": cfg["joints"][errors.argmax()]}
             break
+    only_jaw_meshes, jaw_support, tray_floor = np.asarray(mesh_contacts).T
     if examples:
         frames, q_before, previous, issued = map(np.stack, zip(*examples, strict=True))
         np.savez_compressed(
@@ -139,6 +146,8 @@ def replay(sim, cfg, q, commands, grasp, start, end, surface=0.0, *, retarget=Fa
             brick_after=np.stack(blocks),
             tip_after=np.stack(tips),
             only_both_jaws_after=contacts,
+            jaw_support_after=jaw_support,
+            tray_floor_only_after=tray_floor,
             source_tick=np.arange(start, start + len(frames)),
         )
         with imageio.get_writer(
@@ -150,7 +159,8 @@ def replay(sim, cfg, q, commands, grasp, start, end, surface=0.0, *, retarget=Fa
         ) as writer:
             for frame in frames:
                 writer.append_data(frame)
-    airborne = (np.stack(blocks)[:, 2] > resting_z + LIFT_HEIGHT_M) & np.asarray(contacts)
+    block_positions, tool_positions = np.stack(blocks), np.stack(tips)
+    airborne = (block_positions[:, 2] > resting_z + LIFT_HEIGHT_M) & np.asarray(contacts)
     boundaries = np.diff(np.r_[False, airborne, False].astype(int))
     runs = np.flatnonzero(boundaries == -1) - np.flatnonzero(boundaries == 1)
     contact_ticks = int(runs.max(initial=0))
@@ -159,7 +169,19 @@ def replay(sim, cfg, q, commands, grasp, start, end, surface=0.0, *, retarget=Fa
         "last_tick": start + len(blocks) - 1,
         "tracking_stop": stop,
         "longest_airborne_two_jaw_ticks": contact_ticks,
-        **lift_score(np.stack(blocks), np.stack(tips), resting_z),
+        **lift_score(block_positions, tool_positions, resting_z),
+        **score_placement(
+            block_positions,
+            tool_positions,
+            airborne & only_jaw_meshes,
+            jaw_support,
+            tray_floor,
+            jaw_targets,
+            start,
+            surface,
+            # At controller transition t the recorded reference is sample t+1.
+            release_tick - 1 if release_tick is not None else None,
+        ),
     }
 
 

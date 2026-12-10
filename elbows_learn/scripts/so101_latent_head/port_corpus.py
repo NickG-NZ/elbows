@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 from lego_data import REVISION, TEST, VALIDATION
 from port_grasp import infer_grasp, raised_work_surface, replay, tool_offset
-from rollout import BRICK_HALF_HEIGHT_M, JAW_BRICK_SLIDING_FRICTION, pickup_scene
+from rollout import BRICK_HALF_HEIGHT_M, FPS, JAW_BRICK_SLIDING_FRICTION, pickup_scene
 
 from elbows_sim import make_sim
 
@@ -25,7 +25,7 @@ def source_episodes(source):
                 yield ep, archive[f"{ep}_state"], archive[f"{ep}_action"]
 
 
-def convert(source, rollout, output, export, surface_height_m=None):
+def convert(source, rollout, output, export, surface_height_m=None, *, brief_lift=False):
     output.mkdir(parents=True, exist_ok=False)
     settings = json.loads((rollout / "base-35mm-inference/result.json").read_text())["settings"]
     scale, offset = np.array(settings["scale"]), np.array(settings["offset"])
@@ -52,8 +52,14 @@ def convert(source, rollout, output, export, surface_height_m=None):
                     info["reason"] = "No first closure through threshold"
                     continue
                 info["grasp"] = grasp
-                reopen = np.flatnonzero(state[grasp["closed"] :, 5] >= 20)
-                end = min(len(state) - 1, grasp["closed"] + int(reopen[0]) if len(reopen) else len(state) - 1)
+                closed = grasp["closed"]
+                reopen = np.flatnonzero(state[closed:, 5] >= 20)
+                end = closed + int(reopen[0]) if len(reopen) else len(state) - 1
+                opening = np.flatnonzero((action[closed:end, 5] <= 12) & (action[closed + 1 : end + 1, 5] > 12))
+                release_tick = closed + 1 + int(opening[-1]) if len(reopen) and len(opening) else None
+                info["source_release_tick"] = release_tick
+                if not brief_lift:
+                    end = min(len(state) - 1, end + FPS * 3 // 2)
                 trajectories[ep] = (q, (action - offset) / scale, end)
         finally:
             kinematics.close()
@@ -76,17 +82,22 @@ def convert(source, rollout, output, export, surface_height_m=None):
                 info = episodes[ep]
                 grasp = info["grasp"]
                 start = max(0, grasp["last_open"] - 12)
-                info["recorded_commands"] = replay(sim, settings, q, command, grasp, 0, end, surface)
+                release = info["source_release_tick"]
+                info["recorded_commands"] = replay(
+                    sim, settings, q, command, grasp, 0, end, surface, release_tick=release
+                )
                 chosen = None
                 for name, begin in (("from_start", 0), ("near_close", start)):
-                    score = replay(sim, settings, q, command, grasp, begin, end, surface, retarget=True)
+                    score = replay(
+                        sim, settings, q, command, grasp, begin, end, surface, retarget=True, release_tick=release
+                    )
                     info[name] = score
-                    if (
-                        chosen is None
-                        and score["lifted"]
-                        and score["longest_airborne_two_jaw_ticks"] >= 3
-                        and score["tracking_stop"] is None
-                    ):
+                    success = (
+                        score["lifted"] and score["longest_airborne_two_jaw_ticks"] >= 3
+                        if brief_lift
+                        else score["placed"]
+                    )
+                    if chosen is None and success and score["tracking_stop"] is None:
                         chosen = (name, begin)
                 if chosen is not None:
                     name, begin = chosen
@@ -95,7 +106,17 @@ def convert(source, rollout, output, export, surface_height_m=None):
                         dest = output / info["split"] / f"episode-{ep:03d}"
                         dest.parent.mkdir(exist_ok=True)
                         reproduced = replay(
-                            sim, settings, q, command, grasp, begin, end, surface, retarget=True, example=dest
+                            sim,
+                            settings,
+                            q,
+                            command,
+                            grasp,
+                            begin,
+                            end,
+                            surface,
+                            retarget=True,
+                            example=dest,
+                            release_tick=release,
                         )
                         if reproduced != info[name]:
                             raise ValueError(f"Camera replay differs from physics verification in {ep}")
@@ -108,6 +129,7 @@ def convert(source, rollout, output, export, surface_height_m=None):
         json.dumps(
             {
                 "source_revision": REVISION,
+                "acceptance": "brief_lift" if brief_lift else "placed",
                 "surface_height_m": surface,
                 "brick_height_m": 2 * BRICK_HALF_HEIGHT_M,
                 "jaw_brick_sliding_friction": JAW_BRICK_SLIDING_FRICTION,
@@ -129,8 +151,11 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--rollout", type=Path, default=Path("runs/so101-lego-rollout"))
     parser.add_argument("--export-clips", action="store_true")
+    parser.add_argument("--brief-lift", action="store_true", help="Reproduce the original short pickup diagnostic")
     parser.add_argument(
         "--surface-height-m", type=float, help="Reuse a previous table fit for a matched physics comparison"
     )
     args = parser.parse_args()
-    convert(args.source, args.rollout, args.output, args.export_clips, args.surface_height_m)
+    convert(
+        args.source, args.rollout, args.output, args.export_clips, args.surface_height_m, brief_lift=args.brief_lift
+    )

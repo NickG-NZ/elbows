@@ -98,7 +98,7 @@ def scene_file(path):
             )
     tray = ET.SubElement(world, "body", name="basket", pos=f"{BASKET[0]} {BASKET[1]} 0")
     tan = "0.63 0.44 0.24 1"
-    ET.SubElement(tray, "geom", type="cylinder", size=f"{RADIUS} 0.002", pos="0 0 0.002", rgba=tan)
+    ET.SubElement(tray, "geom", name="basket_floor", type="cylinder", size=f"{RADIUS} 0.002", pos="0 0 0.002", rgba=tan)
     for angle in np.arange(24) * 2 * np.pi / 24:
         pos = f"{RADIUS * np.cos(angle)} {RADIUS * np.sin(angle)} 0.012"
         ET.SubElement(

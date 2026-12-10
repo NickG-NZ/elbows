@@ -12,7 +12,8 @@ import imageio.v2 as imageio
 import numpy as np
 import torch
 from elbows_sim.core.sim import Sim
-from rollout import BASKET, BRICKS, FPS, inside_basket, pickup_scene, reset_pickup
+from placement import LIFT_HEIGHT_M, BrickContacts, score_placement
+from rollout import BASKET, BRICK_HALF_HEIGHT_M, BRICKS, FPS, inside_basket, pickup_scene, reset_pickup
 
 from elbows_sim import make_sim
 
@@ -90,10 +91,22 @@ def pick_plan(ik: ArmIK, brick: np.ndarray):
     ], withdraw
 
 
-def run(sim: Sim, ik: ArmIK, rig: dict, layout: str, video=None, *, initial_q=None, brick_jitter_xy=None):
+def run(
+    sim: Sim,
+    ik: ArmIK,
+    rig: dict,
+    layout: str,
+    video=None,
+    *,
+    initial_q=None,
+    brick_jitter_xy=None,
+    check_placement=False,
+):
     start = np.array(STARTS[layout] if initial_q is None else initial_q)
     reset_pickup(sim, [start], [0] if layout == "b" else [], brick_jitter_xy=brick_jitter_xy)
     target = min(BRICKS, key=lambda name: np.linalg.norm(sim.frame_pos(name)[0].numpy()[:2] - BASKET))
+    probe = BrickContacts(sim, target) if check_placement else None
+    contacts = []
     initial = sim.body_state(target)[0, :3].numpy().copy()
     stages, withdraw = pick_plan(ik, initial.astype(float))
     previous = start
@@ -122,6 +135,8 @@ def run(sim: Sim, ik: ArmIK, rig: dict, layout: str, video=None, *, initial_q=No
         action = sim.action_of(torch.as_tensor(command[None], dtype=torch.float32))
         sim.set_action(action)
         sim.step()
+        if probe is not None:
+            contacts.append(probe.read())
         measured = sim.joint_pos()[0].numpy()
         error = np.abs(command - measured)
         error_ticks = np.where(error > error_limit, error_ticks + 1, 0)
@@ -190,6 +205,20 @@ def run(sim: Sim, ik: ArmIK, rig: dict, layout: str, video=None, *, initial_q=No
         "final_second_max_motion_mm": max_settled_motion * 1000,
         "max_tracking_error_deg": float(np.rad2deg(np.abs(tracking_errors)).max()),
     }
+    if probe is not None:
+        only_jaws, supported, on_floor = np.asarray(contacts).T
+        release_tick = next(i for i, row in enumerate(trace) if row["phase"] == "open")
+        result["placement_check"] = score_placement(
+            positions,
+            np.array([r["tip"] for r in trace]),
+            only_jaws & (positions[:, 2] > BRICK_HALF_HEIGHT_M + LIFT_HEIGHT_M),
+            supported,
+            on_floor,
+            [r["command"][5] for r in trace],
+            0,
+            0.0,
+            release_tick,
+        )
     return result, trace
 
 
@@ -221,11 +250,11 @@ def main():
                             output_params=["-movflags", "+faststart"],
                         )
                     )
-                results[layout], trace = run(sim, ik, rig, layout, video)
+                results[layout], trace = run(sim, ik, rig, layout, video, check_placement=True)
                 (args.output / f"start-{layout}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in trace))
     (args.output / "result.json").write_text(json.dumps(results, indent=2, allow_nan=False) + "\n")
     print(json.dumps(results, indent=2))
-    if not all(r["success"] for r in results.values()):
+    if not all(r["success"] and r["placement_check"]["placed"] for r in results.values()):
         raise SystemExit(1)
 
 
