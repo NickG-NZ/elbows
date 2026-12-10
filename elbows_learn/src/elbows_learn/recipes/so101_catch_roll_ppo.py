@@ -1,6 +1,7 @@
 """PPO on elbows_sim's `so101_catch_roll`: stop a rolling cylinder of random size and mass before it falls off the
 table, from privileged state (exact object pose, velocity, size and mass). A state teacher for later vision
-students; the arm moves as robotd drives it (the task's default actuators).
+students; the arm moves as robotd drives it (the task's default actuators). Plan and results:
+.notes/research/rl-policies.md.
 
     uv run elbows-learn train so101_catch_roll_ppo
 """

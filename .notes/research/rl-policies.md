@@ -2,7 +2,19 @@
 
 Can we train a manipulation policy with RL on top of a pretrained vision backbone, starting from behavior cloning (BC) where that helps? This tests hypothesis 2 in the [overview](overview.md): RL in a good simulator lets robots discover better strategies. It also practises RL post-training of a pretrained policy.
 
-Status (2026-12-09): planning only. No code or training runs yet.
+Status (2026-12-09): privileged-state PPO teacher for `so101_catch_roll` trained (run 1, results below); v2
+recipe ready, not yet run. No vision student yet.
+
+Code:
+- Task and scene: `elbows_sim/src/elbows_sim/tasks/so101_catch_roll.py`, `scenes/arm_tabletop_roll.xml`; per-env
+  object size and mass in `backends/mujoco_bodies.py`.
+- Training: generic PPO in `elbows_learn/src/elbows_learn/rl/`; recipes `so101_catch_roll_ppo`, `_v2` and `_smoke` in
+  `elbows_learn/src/elbows_learn/recipes/so101_catch_roll_ppo.py`.
+- Runs (local): `runs/so101_catch_roll_ppo-s0/`.
+- Vision students and generalist object-conditioned policies will go in `elbows_learn/src/elbows_learn/reactive/`
+  alongside the other reactive models, with their recipes in `recipes/`.
+
+Overlaps the [System 1](system-1.md) stabilization goal: catching a rolling cylinder is one of its examples.
 
 ## How vision RL post-training is usually done
 
