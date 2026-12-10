@@ -218,3 +218,38 @@ A 30 Hz scripted SO-101 controller picked up the green brick and dropped it into
 In an independent headless replay, MuJoCo reported contact with both jaws at the release command in each trial. For the final 30 ticks, the brick touched only the basket. The open gripper finished about 96 mm away. The largest commanded-to-measured joint error was 8.0° in either run. These are two deterministic layouts used to tune the expert. They establish feasibility for this evaluation scene. The gap between these results and the frozen policy's 0/2 still leaves both visual and control errors as possible explanations.
 
 From the repository root, run `uv run python elbows_learn/scripts/so101_latent_head/scripted_expert.py runs/lego-expert-repeat` with a fresh output path. Add `--no-video` for a headless check. The script produces a per-start trace and a results file. Frame *t* and `q_before` precede command *t*, while `measured`, `tip` and `bricks` follow its physics step. The local run, contact audit and side-by-side video are in `runs/so101-lego-rollout/scripted-expert-35mm/`.
+
+### Diagnosing the frozen pickup head
+
+**Can the command history cause drift even with the original camera?** Start 78 non-overlapping one-second predictions across the four held-out SO-100 episodes. Initialize each with eight genuine command and measured-state samples. Supply the real camera frames and recorded measured joints on every subsequent tick. In one condition, feed the head the demonstrator's previous commands. In the other, put the model's issued commands back into that same input. Integrate the predicted deltas from the same initial target in both conditions, with the dataset's normalized position bounds. Score the distance to the demonstrator's target after 30 ticks. The measured robot follows the recording throughout this offline intervention, so a second test lets the simulated robot respond to the policy.
+
+The difference is visible even at rest. Over the first one-second prediction in episode 3, the demonstrator issued the same target on every tick. With the genuine frames, genuine measured poses and its own previous commands, the head moved its commanded wrist flex by 30.8 normalized units. At the start of episode 91 the recorded target also stayed fixed, while the predicted wrist roll moved by 10.4 units. Arm units span −100 to 100 and gripper units span 0 to 100.
+
+| Inputs to the frozen one-step head | Arm error at 1 tick | At 8 ticks | At 30 ticks |
+| --- | ---: | ---: | ---: |
+| Demonstrator's command history | 0.20 | 1.27 | 3.56 |
+| Head's own command history | 0.20 | 2.71 | 21.93 |
+| Hold the initial target | 0.54 | 4.21 | 13.78 |
+
+Entries are mean absolute endpoint errors per arm joint, in native dataset units, pooled by window. With its own commands, the head first does worse than holding at tick 18 (0.60 s). The one-second difference between supplied histories has the same sign in each of the four episodes. This establishes amplification of command errors with genuine visual inputs.
+
+For the already-trained eight-step head, keep its weights fixed and execute 1, 4 or 8 of its predicted commands before replanning. One-second arm error on the same replay windows is 18.99, 13.17 and 10.73, respectively. All eight targets in a plan are relative to the command active when the plan was predicted. Eight-step execution still issues targets at 30 Hz, with a new plan every 267 ms.
+
+In the full 20-second MuJoCo trials, executing eight commands per plan produced zero pickups from two starts. The tracking guard took over 0.60 s after the first policy decision on A (shoulder lift) and 0.80 s on B (elbow flex). All three bricks stayed at rest to 0.1 mm in both trials. Neither trial clipped a proposed target before the stop. These results establish a second limitation beyond accumulation of one-step command errors. The simulated actuators could not track the chunked commands under the same guard the scripted expert passed. [Eight-step replay and simulation](https://modal.com/apps/nick-3/main/ap-GjyGNcmz4GZwHUR5n9Uk0S)
+
+**What changes when only the pictures change?** For episodes 3 and 91, render the SO-101 at each recorded measured joint pose using the existing calibration map. Keep the recorded joint/command inputs and labels fixed. During the first motion, replacing real images with renders increased one-tick arm error from 0.293 to 0.322 in episode 3 and from 0.305 to 0.367 in episode 91 (32 windows each). In the first stationary second with the policy feeding back its commands, the same visual substitution changed arm endpoint error from 10.21 to 6.87 in episode 3 and from 4.11 to 4.73 in episode 91. The camera affects the output. Its effect on accumulated error depended on the start. The render substitutes the simulated arm, camera and brick layout together. The original extrinsics and brick poses are unknown, and this comparison covers the start and first movement only.
+
+**Can the one-step policy complete part of a successful pickup?** Replay the scripted expert up to each handoff in the 35 mm scene. Give the frozen head the preceding eight measured states and active commands, then let it drive the simulated arm with live images and joint feedback for the remaining trial. The fully scripted control reproduced both placements. Independent branches on the same two layouts gave the following results for the green brick.
+
+| First policy decision | Start A | Start B |
+| --- | --- | --- |
+| Early approach, tick 8 | No lift | No lift |
+| Gripper positioned, tick 152 | Jaw closed 13.1° in eight ticks, versus expert's 1.6°. Tracking stop after 10 ticks. | Jaw closed 13.0°, versus 1.6°. Tracking stop after 10 ticks. |
+| Expert has closed the gripper, tick 180 | Peak lift 4.0 mm. Tool 74 mm from the successful path after one second. | Peak lift 4.1 mm. Tool 92 mm from the successful path after one second. |
+| Brick already over basket, tick 208 | Placed. Jaw closed 4.3° over eight ticks. | Placed. Jaw closed 5.0° over eight ticks. |
+
+The expert opens the jaw 7.1° during those eight release ticks. A separate headless control simply held the tick-207 command for the remainder of the episode and scored placement from both starts. The release-stage result therefore gives no evidence that the head learned when to open. Across the earlier handoffs the policy placed the target in zero of six trials. These are repeated interventions on two layouts, and the scripted expert uses a different movement strategy from the human demonstrations. [One-step interventions](https://modal.com/apps/nick-3/main/ap-KXPnQBqw3EfO62j2BLHqYr)
+
+**Research decision.** Give command feedback and trackability priority in the next model comparison. With the encoder, data and action horizon fixed, test replacing the previous issued target as the origin of the prediction with the current measured joint position. Both versions then output ordinary joint targets. Score them at 30 Hz on stationary holds, handoffs before closing and lifting, and complete placements, including fresh brick positions. This tests whether re-anchoring reduces drift while preserving the ability to move intentionally.
+
+The local artifacts are in `runs/so101-lego-rollout/failure-diagnosis/`. The experiment used simulator revision `b89bc1f` and the original 35 mm evaluation settings. Reproduce with `uv run modal run elbows_learn/scripts/so101_latent_head/diagnose_pickup_modal.py --output runs/lego-diagnosis/result.json`. Add `--chunk` and select a distinct output path for the eight-step checkpoint. [Diagnostic implementation](../../elbows_learn/scripts/so101_latent_head/diagnose_pickup.py) · [Chunk comparison](../../elbows_learn/scripts/so101_latent_head/diagnose_chunk.py)
