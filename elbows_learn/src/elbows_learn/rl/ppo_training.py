@@ -57,13 +57,21 @@ class Rollout:
     rewards: Float[Tensor, "rollout_steps num_envs"]
     dones: Float[Tensor, "rollout_steps num_envs"]
     values: Float[Tensor, "rollout_steps num_envs"]
+    # Mirror images of the observations (normalised) and actions, with `PPOConfig.mirror`.
+    mirrored_observations: Float[Tensor, "rollout_steps num_envs obs_dim"] | None = None
+    mirrored_actions: Float[Tensor, "rollout_steps num_envs act_dim"] | None = None
 
     @classmethod
-    def allocate(cls, steps: int, num_envs: int, obs_dim: int, act_dim: int, device: torch.device) -> Rollout:
+    def allocate(
+        cls, steps: int, num_envs: int, obs_dim: int, act_dim: int, device: torch.device, mirror: bool = False
+    ) -> Rollout:
         def zeros(*shape: int) -> Tensor:
             return torch.zeros(steps, num_envs, *shape, device=device)
 
-        return cls(zeros(obs_dim), zeros(act_dim), zeros(), zeros(), zeros(), zeros())
+        rollout = cls(zeros(obs_dim), zeros(act_dim), zeros(), zeros(), zeros(), zeros())
+        if mirror:
+            rollout.mirrored_observations, rollout.mirrored_actions = zeros(obs_dim), zeros(act_dim)
+        return rollout
 
 
 class BestPolicy:
@@ -100,7 +108,11 @@ def collect(
     episode_stats: dict[str, list[Float[Tensor, " finished"]]] = {}
     with torch.no_grad():
         for t in range(cfg.rollout_steps):
-            model.norm.update(observation)
+            if cfg.mirror:
+                mirrored = env.mirror_observation({cfg.obs_key: observation})[cfg.obs_key]
+                model.norm.update(torch.cat([observation, mirrored]))  # symmetric statistics
+            else:
+                model.norm.update(observation)
             normalised = model.norm(observation)
             dist = model.dist(normalised)
             action = dist.sample()
@@ -110,6 +122,10 @@ def collect(
             rollout.actions[t] = action
             rollout.log_probs[t] = dist.log_prob(action).sum(-1)
             rollout.values[t] = value
+            if cfg.mirror:
+                assert rollout.mirrored_observations is not None and rollout.mirrored_actions is not None
+                rollout.mirrored_observations[t] = model.norm(mirrored)
+                rollout.mirrored_actions[t] = env.mirror_action(action)
             rollout.rewards[t] = result.reward + cfg.gamma * value * result.truncated.float()
             rollout.dones[t] = (result.terminated | result.truncated).float()
             for key, values in result.info.get("episode", {}).items():
@@ -151,6 +167,13 @@ def update(
     old_log_probs = rollout.log_probs.reshape(batch)
     flat_advantages = advantages.reshape(batch)
     flat_returns = returns.reshape(batch)
+    if rollout.mirrored_observations is not None and rollout.mirrored_actions is not None:
+        observations = torch.cat([observations, rollout.mirrored_observations.reshape(batch, -1)])
+        actions = torch.cat([actions, rollout.mirrored_actions.reshape(batch, -1)])
+        old_log_probs, flat_advantages, flat_returns = (
+            x.repeat(2) for x in (old_log_probs, flat_advantages, flat_returns)
+        )
+        batch *= 2
     minibatch = batch // cfg.minibatches
     totals = {"pg_loss": 0.0, "vf_loss": 0.0, "entropy": 0.0, "approx_kl": 0.0, "clip_frac": 0.0}
     updates = 0
@@ -214,7 +237,7 @@ def train_ppo(
     act_dim = env.spec.action_dim
     model = ActorCritic(obs_dim, act_dim, cfg.hidden, cfg.init_log_std).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg.lr)
-    rollout = Rollout.allocate(cfg.rollout_steps, env.num_envs, obs_dim, act_dim, device)
+    rollout = Rollout.allocate(cfg.rollout_steps, env.num_envs, obs_dim, act_dim, device, mirror=cfg.mirror)
     best = BestPolicy(cfg.patience)
     evaluating = evaluate is not None and cfg.eval_every > 0
 

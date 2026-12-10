@@ -138,3 +138,63 @@ def test_approach_shaping_sums_to_the_change_in_potential():
     torch.testing.assert_close(difference, potentials[-1] - potentials[0], atol=1e-4, rtol=0)
     for env in (shaped, plain):
         env.close()
+
+
+def test_mirror_image_of_a_state_evolves_as_the_mirror_image():
+    """Start one env in the mirror image of another's state, drive it with mirrored actions: its observations stay
+    the mirror image of the other's (to within contact chaos)."""
+    original, mirrored = make_env(), make_env()
+    for env in (original, mirrored):
+        env.reset(seed=3)
+    ids = torch.arange(N)
+    sign = torch.tensor(So101CatchRoll.mirror_joint_signs)
+    mirrored.sim.set_joint_state(ids, sign * original.sim.joint_pos(), sign * original.sim.joint_vel())
+    state = original.sim.body_state(OBJECT).clone()
+    # Reflection through the x-z plane: y, the quaternion's x and z, vy, and the angular velocity's x and z flip.
+    state[:, [1, 4, 6, 8, 10, 12]] *= -1
+    mirrored.sim.set_body_state(OBJECT, ids, state)
+    shape = original.task.object_shape
+    size = torch.stack([shape[:, 0], shape[:, 1], torch.zeros(N)], dim=-1)
+    mirrored.sim.set_body_size_and_mass(OBJECT, ids, size, shape[:, 2])
+    mirrored.task.object_shape[:] = shape
+    mirrored.task.previous_action[:] = original.mirror_action(original.task.previous_action)
+
+    def gap(a, b):
+        return (original.mirror_observation(a)["policy"] - b["policy"]).abs().max().item()
+
+    # The gripper frame sits a few hundredths of a millimetre off the symmetry plane.
+    assert gap(original.task.observe(original.sim), mirrored.task.observe(mirrored.sim)) < 1e-4
+    generator = torch.Generator().manual_seed(0)
+    for _ in range(5):
+        action = torch.rand(N, 6, generator=generator) * 1.6 - 0.8
+        a, b = original.step(action), mirrored.step(original.mirror_action(action))
+    assert gap(a.obs, b.obs) < 0.01
+    torch.testing.assert_close(a.reward, b.reward, atol=1e-3, rtol=0)
+    # Mirroring twice is the identity.
+    observation = a.obs
+    twice = original.mirror_observation(original.mirror_observation(observation))
+    torch.testing.assert_close(twice["policy"], observation["policy"], atol=1e-5, rtol=0)
+    for env in (original, mirrored):
+        env.close()
+
+
+def test_contact_force_counts_the_table_but_not_the_allowed_object():
+    env = make_env()
+    env.reset(seed=0)
+    sim, ids = env.sim, torch.arange(N)
+    assert torch.all(sim.robot_contact_force((OBJECT,)) == 0), "the ready pose touches nothing"
+
+    # The object inside the gripper: a robot contact, but with the allowed body.
+    gripper = sim.frame_pos(env.task.scene.frames[0])
+    quaternion = horizontal_axis_quaternion(torch.tensor([[0.0, 1.0, 0.0]]).repeat(N, 1))
+    sim.set_body_state(OBJECT, ids, torch.cat([gripper, quaternion, torch.zeros(N, 6)], dim=-1))
+    assert torch.all(sim.robot_contact_force(()) > 0)
+    assert torch.all(sim.robot_contact_force((OBJECT,)) == 0)
+
+    # Object out of the way, arm driven down into the table.
+    far = torch.tensor([0.35, 0.3, 0.03]).repeat(N, 1)
+    sim.set_body_state(OBJECT, ids, torch.cat([far, quaternion, torch.zeros(N, 6)], dim=-1))
+    for _ in range(60):
+        env.step(torch.tensor([[0.0, 1.0, 1.0, 1.0, 0.0, 0.0]]).repeat(N, 1))
+    assert torch.all(sim.robot_contact_force((OBJECT,)) > 1.0)
+    env.close()

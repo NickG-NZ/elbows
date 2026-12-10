@@ -17,11 +17,18 @@ behaviour is unchanged; it only helps exploration find the object. The potential
 beyond `approach_radius` from a lead point `approach_lead` seconds ahead of the object, weighted by how much the
 object still needs stopping (1 while it moves, fading to 0 at rest). Inside the radius, and once the object is at
 rest, the term is zero.
+
+With `contact_penalty`, the robot pays for touching anything but the object (the table, other objects, itself) in
+proportion to the contact force, so hard hits cost more than grazes, whatever the environment holds.
+
+The task is left-right symmetric (`mirror_observation`): the arm's base yaw and wrist roll flip sign in the mirror
+image. The SO-101's gripper is not quite symmetric (one jaw is fixed), so the mirror image is approximate there.
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from pathlib import Path
 
 import torch
@@ -70,6 +77,7 @@ def distance_to_table_edge(position: Float[Tensor, "n 2"], direction: Float[Tens
 
 class So101CatchRoll(Task):
     instruction = "stop the rolling object before it falls off the table"
+    mirror_joint_signs = (-1.0, 1.0, 1.0, 1.0, -1.0, 1.0)  # shoulder_pan and wrist_roll flip
 
     def __init__(
         self,
@@ -98,6 +106,8 @@ class So101CatchRoll(Task):
         approach_reward: float = 0.0,
         approach_lead: float = 0.25,  # seconds ahead of the object
         approach_radius: float = 0.05,  # metres; no guidance inside this
+        # Per step, per 10 N of the robot's contact force with anything but the object (capped at 50 N); 0: off.
+        contact_penalty: float = 0.0,
     ):
         robot = so101_robot(urdf, actuators, self_collision=self_collision)
         joints = urdf_joints(robot.urdf)
@@ -137,6 +147,7 @@ class So101CatchRoll(Task):
         self.approach_reward = approach_reward
         self.approach_lead = approach_lead
         self.approach_radius = approach_radius
+        self.contact_penalty = contact_penalty
 
     @property
     def num_joints(self) -> int:
@@ -146,6 +157,9 @@ class So101CatchRoll(Task):
         super().bind(num_envs, device)
         self.joint_middle = self.joint_middle.to(device)
         self.joint_half_range = self.joint_half_range.to(device)
+        # The mirror image of the normalised joint positions: sign * position + offset.
+        sign = torch.tensor(self.mirror_joint_signs, device=device)
+        self.mirror_position_offset = (sign - 1) * self.joint_middle / self.joint_half_range
         self.previous_action = torch.zeros(num_envs, self.num_joints, device=device)
         # The approach potential after the previous step; NaN right after a reset (no shaping on the first step).
         self.approach_potential = torch.full((num_envs,), math.nan, device=device)
@@ -220,6 +234,32 @@ class So101CatchRoll(Task):
         ]
         return {"policy": torch.cat(parts, dim=-1)}
 
+    def mirror_observation(
+        self,
+        observation: dict[str, Float[Tensor, "batch obs_dim"]],
+        mirror_action: Callable[[Float[Tensor, "batch num_joints"]], Float[Tensor, "batch num_joints"]],
+    ) -> dict[str, Float[Tensor, "batch obs_dim"]]:
+        """Reflect through the x-z plane: y flips for positions and velocities, x and z for the angular velocity
+        (a pseudovector), and the base yaw and wrist roll joints flip sign."""
+        x = observation["policy"]
+        j = self.num_joints
+        sign = torch.tensor(self.mirror_joint_signs, device=x.device)
+        flip_y = torch.tensor([1.0, -1.0, 1.0], device=x.device)
+        flip_xz = torch.tensor([-1.0, 1.0, -1.0], device=x.device)
+        parts = [
+            sign * x[:, :j] + self.mirror_position_offset.to(x.device),  # joint positions
+            sign * x[:, j : 2 * j],  # joint velocities
+            mirror_action(x[:, 2 * j : 3 * j]),  # previous action
+            flip_y * x[:, 3 * j : 3 * j + 3],  # gripper position
+            flip_y * x[:, 3 * j + 3 : 3 * j + 6],  # object position
+            flip_y * x[:, 3 * j + 6 : 3 * j + 9],  # object velocity
+            flip_xz * x[:, 3 * j + 9 : 3 * j + 12],  # object angular velocity
+            flip_y * x[:, 3 * j + 12 : 3 * j + 15],  # object axis
+            x[:, 3 * j + 15 : 3 * j + 18],  # object shape
+            flip_y * x[:, 3 * j + 18 : 3 * j + 21],  # object - gripper
+        ]
+        return {"policy": torch.cat(parts, dim=-1)}
+
     # --- outcome -------------------------------------------------------------------------------------------------
     def _object(self, sim: Sim) -> tuple[Float[Tensor, "num_envs 3"], Float[Tensor, " num_envs"]]:
         """The object's position and speed."""
@@ -253,6 +293,9 @@ class So101CatchRoll(Task):
             rest = on_table.float() * torch.exp(-((speed / self.smooth_rest_speed) ** 2))
         gap = (position - sim.frame_pos(GRIPPER_FRAME)).norm(dim=-1)
         approach = torch.zeros_like(speed)
+        contact = torch.zeros_like(speed)
+        if self.contact_penalty:
+            contact = (sim.robot_contact_force(allowed_bodies=(OBJECT,)) / 10.0).clamp(max=5.0)
         if self.approach_reward:
             potential = self._approach_potential(sim)
             approach = (potential - self.approach_potential).nan_to_num(0.0)
@@ -265,6 +308,7 @@ class So101CatchRoll(Task):
             - self.velocity_penalty * (sim.joint_vel() ** 2).sum(-1)
             - self.action_rate_penalty * ((action - self.previous_action) ** 2).sum(-1)
             + self.approach_reward * approach
+            - self.contact_penalty * contact
         )
         self.previous_action = action.detach().clone()
         return reward

@@ -1,11 +1,15 @@
 import dataclasses
 import json
+import math
 
 import torch
 from elbows_learn.plots import plot_training
 from elbows_learn.rl import MLPPolicy, PPOConfig, train_ppo
+from elbows_learn.rl.ppo import ActorCritic
+from elbows_learn.rl.ppo_training import Rollout, collect
 from elbows_sim.evaluate import evaluate
 from elbows_sim.tasks import Reach
+from elbows_sim.tasks.so101_catch_roll import So101CatchRoll
 
 from elbows_sim import TaskEnv, make_sim
 
@@ -84,3 +88,24 @@ def test_plots_a_run(tmp_path):
     log.write_text("\n".join(json.dumps(row) for row in rows))
     out = plot_training(log, tmp_path / "reward.png")
     assert out.stat().st_size > 1000
+
+
+def test_mirror_augmentation_doubles_the_batch_with_mirror_images():
+    torch.manual_seed(0)
+    task = So101CatchRoll()
+    env = TaskEnv(task, make_sim("mujoco", task.scene, num_envs=4), seed=0)
+    cfg = PPOConfig(rollout_steps=3, mirror=True)
+    obs_dim, act_dim = env.spec.observations["policy"].shape[0], env.spec.action_dim
+    model = ActorCritic(obs_dim, act_dim)
+    rollout = Rollout.allocate(3, 4, obs_dim, act_dim, torch.device("cpu"), mirror=True)
+    collect(env, model, rollout, env.reset()["policy"], cfg)
+    assert rollout.mirrored_actions is not None and rollout.mirrored_observations is not None
+    torch.testing.assert_close(env.mirror_action(rollout.mirrored_actions), rollout.actions)
+    # The normaliser saw both images, so a mirrored observation's shared dimensions match the original's.
+    shape = slice(obs_dim - 6, obs_dim - 3)
+    torch.testing.assert_close(rollout.mirrored_observations[..., shape], rollout.observations[..., shape])
+
+    rows = []
+    train_ppo(env, dataclasses.replace(cfg, total_steps=3 * 4 * 2), rows.append)
+    assert all(math.isfinite(r["pg_loss"]) for r in rows if "pg_loss" in r)
+    env.close()

@@ -56,6 +56,19 @@ SO101_CATCH_ROLL_PPO_V3 = Recipe(
     ppo=dataclasses.replace(SO101_CATCH_ROLL_PPO.ppo, ent_coef=0.005),
 )
 
+# v3 fixed the left side but the right became its weak side, its action std grew from 0.37 to 0.78 under the entropy
+# bonus, and the arm touched the table in 36% of steps (median 10 N, up to 190 N). v4 trains on mirror images too,
+# cuts the entropy bonus to 0.001, and charges for the robot's contact force with anything but the object.
+SO101_CATCH_ROLL_PPO_V4 = Recipe(
+    name="so101_catch_roll_ppo_v4",
+    task="so101_catch_roll",
+    description="so101_catch_roll_ppo_v3 with mirror augmentation, a smaller entropy bonus and a contact penalty.",
+    num_envs=128,
+    eval_episodes=128,
+    task_kwargs={**SO101_CATCH_ROLL_PPO_V3.task_kwargs, "contact_penalty": 0.2},
+    ppo=dataclasses.replace(SO101_CATCH_ROLL_PPO_V3.ppo, ent_coef=0.001, mirror=True),
+)
+
 SO101_CATCH_ROLL_PPO_SMOKE = Recipe(
     name="so101_catch_roll_ppo_smoke",
     task="so101_catch_roll",

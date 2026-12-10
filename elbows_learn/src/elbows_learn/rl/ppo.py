@@ -28,6 +28,10 @@ class PPOConfig:
     hidden: tuple[int, ...] = (128, 128)
     init_log_std: float = -0.5
     obs_key: str = "policy"
+    # Symmetry augmentation: also train on each sample's left-right mirror image (the env's `mirror_observation`
+    # and `mirror_action`), with the original's advantage, return and old log-probability, as in Mittal et al.,
+    # "Symmetry Considerations for Learning Task Symmetric Robot Policies" (2024). Doubles each update's batch.
+    mirror: bool = False
     # Stop an iteration's update epochs once the policy's approximate KL from the rollout policy exceeds this
     # (None: never). Keeps a single iteration from moving the policy too far.
     target_kl: float | None = 0.05

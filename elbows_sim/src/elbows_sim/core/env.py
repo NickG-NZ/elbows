@@ -49,6 +49,13 @@ class VecEnv(ABC):
     def close(self) -> None:
         pass
 
+    # Left-right mirror images, for symmetric tasks (e.g. symmetry augmentation in training).
+    def mirror_observation(self, observation: Obs) -> Obs:
+        raise NotImplementedError(f"{type(self).__name__} doesn't support mirroring")
+
+    def mirror_action(self, action: Float[Tensor, "batch action_dim"]) -> Float[Tensor, "batch action_dim"]:
+        raise NotImplementedError(f"{type(self).__name__} doesn't support mirroring")
+
 
 class TaskEnv(VecEnv):
     """Generic glue between a Task and any Sim backend."""
@@ -60,6 +67,7 @@ class TaskEnv(VecEnv):
         self.rng = torch.Generator().manual_seed(seed)
         self.episode_len = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
         self.episode_return = torch.zeros(self.num_envs, device=self.device)
+        self._mirror_action_map: tuple[Tensor, Tensor] | None = None
         self.spec = EnvSpec(
             observations=task.observation_spec(),
             action_dim=len(task.scene.actuated_joints),
@@ -95,6 +103,28 @@ class TaskEnv(VecEnv):
             info["episode"] = episode
             self._reset_envs(ids)
         return StepResult(self.task.observe(self.sim), reward, terminated, truncated, info)
+
+    def mirror_action(self, action: Float[Tensor, "batch action_dim"]) -> Float[Tensor, "batch action_dim"]:
+        """The action whose joint targets are the mirror image of `action`'s. Exact for unclamped actions too, as
+        long as each joint's action-to-target mapping is linear (checked on first use)."""
+        if self._mirror_action_map is None:
+            signs = self.task.mirror_joint_signs
+            if signs is None:
+                raise NotImplementedError(f"{type(self.task).__name__} doesn't support mirroring")
+            sign = torch.tensor(signs, dtype=torch.float32, device=self.device)
+            zero = torch.zeros(1, len(signs), device=self.device)
+            offset = self.sim.action_of(sign * self.sim.target_of(zero))
+            probe = torch.tensor([[-0.5], [0.5]], device=self.device).expand(2, len(signs))
+            if not torch.allclose(
+                self.sim.action_of(sign * self.sim.target_of(probe)), sign * probe + offset, atol=1e-5
+            ):
+                raise ValueError("mirroring actions needs a linear action-to-target mapping on every joint")
+            self._mirror_action_map = (sign, offset)
+        sign, offset = self._mirror_action_map
+        return sign * action + offset
+
+    def mirror_observation(self, observation: Obs) -> Obs:
+        return self.task.mirror_observation(observation, self.mirror_action)
 
     def render(
         self, camera: str | None = None, env_ids: Int[Tensor, " num_ids"] | None = None, **kw

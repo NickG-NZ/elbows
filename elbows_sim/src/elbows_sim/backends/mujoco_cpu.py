@@ -200,6 +200,25 @@ class MujocoSim(Sim):
                 out[i, 1] = (pen & (r1 ^ r2)).sum()
         return self._tensor(out)
 
+    def robot_contact_force(self, allowed_bodies: tuple[str, ...] = ()) -> Float[Tensor, " num_envs"]:
+        self._sync()
+        allowed = np.zeros(self.model.nbody, bool)
+        for name in allowed_bodies:
+            allowed[self._id(mujoco.mjtObj.mjOBJ_BODY, name)] = True
+        rb, gb = self._robot_body, self.model.geom_bodyid
+        out = np.zeros(self.num_envs)
+        wrench = np.zeros(6)
+        for i, d in enumerate(self.datas):
+            if not d.ncon:
+                continue
+            b1, b2 = gb[d.contact.geom[: d.ncon, 0]], gb[d.contact.geom[: d.ncon, 1]]
+            robot = rb[b1] | rb[b2]
+            counted = robot & ~allowed[b1] & ~allowed[b2] & (d.contact.dist[: d.ncon] < 0)
+            for j in np.flatnonzero(counted):
+                mujoco.mj_contactForce(self.model, d, int(j), wrench)
+                out[i] += wrench[0]
+        return self._tensor(out)
+
     def joint_limits(self) -> Float[Tensor, "num_joints 2"]:
         return self._limits
 

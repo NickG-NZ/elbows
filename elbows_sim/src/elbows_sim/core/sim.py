@@ -122,6 +122,11 @@ class Sim(ABC):
         mass, with the inertia of a uniform solid. Holds until set again; `reset` keeps it."""
         raise NotImplementedError(f"{type(self).__name__} can't vary body size and mass")
 
+    def robot_contact_force(self, allowed_bodies: tuple[str, ...] = ()) -> Float[Tensor, " num_envs"]:
+        """Total normal force (N) of the robot's contacts with anything except `allowed_bodies`: the rest of the
+        scene and the robot itself. Zeros for scenes without a URDF robot."""
+        raise NotImplementedError(f"{type(self).__name__} doesn't measure contact forces")
+
     # --- sensors ---------------------------------------------------------------------------------
     @abstractmethod
     def render(
