@@ -28,6 +28,9 @@ A well-executed project demonstrating:
 6. Most learning should come from RL, not behavior cloning. BC has worked poorly here so far. Demonstrations of a
    specific task belong in the policy's context, or at least in separate weights updated online, not baked into the
    base weights. (Added 2026-12-10.)
+7. A learned System 0 router, a cheap model that runs on every fresh observation, could switch between low-level
+   skills (e.g. hand control from a pickup to a catch the moment something starts to fall). See the router in
+   [system-1.md](system-1.md). (Added 2026-12-11.)
 
 Public datasets are available, but collecting large amounts of our own robot data is impractical. Closing the sim-to-real gap could make simulated interaction our main source of practice. Keep two routes open: use simulation RL to post-train a pretrained behavior model (VLA, WAM or video-action model), or train the full policy with RL in simulation. Evaluate both by what transfers to hardware and how much real data that takes.
 
