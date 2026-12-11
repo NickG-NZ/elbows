@@ -29,6 +29,7 @@ pretraining: Wan2.2 was fine-tuned directly on LIBERO or RoboTwin demos.
 | GR00T X-Embodiment-Sim | sim | GR1 humanoid, Panda, G1 | ~345k trajectories, ~1.9 TB | CC-BY 4.0 | no |
 | GR00T-Teleop-G1 | real | Unitree G1 | 1,000 trajectories | CC-BY 4.0 | no |
 | EgoSuite-Open100K | human egocentric video | humans (no robot actions) | 100k h claimed, 10k h released | commercial training, no resale | n/a |
+| FORM-HOI (NVIDIA) | human multiview stereo video + 4D annotations | humans (no robot actions released yet) | paper 5,325 episodes, 43.6 h; released preview 4,135 episodes, 29.1 h, ~4.5 TB | CC BY 4.0 | n/a |
 | LIBERO | sim, human teleop | Franka (unverified) | 130 tasks × 50 demos | not stated | no |
 | RoboTwin 2.0 | sim, generated | 4 to 5 dual-arm setups | 100k+ trajectories | MIT | no |
 
@@ -180,3 +181,26 @@ https://huggingface.co/blog/LightwheelAI/egosuite-open100k
   full-body-pose variants, and EgoDemo (50 h sample, ~1.5 TB). 21 keypoints per hand, 22 full-body keypoints.
 - LeRobot v3.0 and MCAP. Gated with manual review. License allows commercial training, not redistribution.
 - Candidate for video-only co-training and for learning from human hand demonstrations.
+
+### FORM-HOI (NVIDIA, Dec 2026)
+https://huggingface.co/datasets/nvidia/form-hoi · https://arxiv.org/abs/2612.15683 ·
+https://nvidia-isaac.github.io/FORM-HOI/
+
+- Exocentric, markerless 4D capture of people handling everyday objects: four synchronized stereo pairs at the
+  corners of a 3–4 m square. Paper: 50 subjects, 96 objects in 77 categories, 5,325 episodes, 43.6 h.
+- Released v0.1.0 is a preview without the held-out objects: 4,135 episodes, 29.1 h, 22 subjects, 61 objects,
+  ~4.5 TB. CC BY 4.0, commercial use allowed. More is promised.
+- Per episode: 4 RGB streams (1536×1152, MP4), 4 depth streams (768×576), human and object masks, camera
+  calibration, whole-body motion (SOMA and MHR parameters, not SMPL-X or MANO), per-frame metric 6-DoF object
+  pose, a textured metric object mesh, symmetry axes and quality-flag intervals. Against Vicon: about 1 cm
+  body and 0.25–0.6 cm object error.
+- Tasks are whole-body loco-manipulation with one rigid object per episode and a short text description:
+  carrying jugs, baskets and boxes, dragging chairs, sitting on stools. Tabletop one-hand pick-and-place is a
+  small subset, and many objects are too large for the SO-101 gripper.
+- Robot use in the paper: body motion retargeted to a Unitree G1 with Dex3 hands, then a simulation policy
+  (CHORD) trained to track the retarget and object trajectory. Object-tracking success rose from 10.7% without
+  the human reference to 78.3% with it. The retargets, contact labels (palm within 2 cm of the object) and
+  simulation-ready objects are not released yet.
+- For us: metric object trajectories plus hand trajectories suit the human-demonstration hypothesis and
+  video co-training of a WAM, and the object meshes could seed simulated scenes. A parallel-gripper mapping
+  (grasp width, approach pose) would be our own work.
