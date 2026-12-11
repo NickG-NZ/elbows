@@ -37,7 +37,7 @@ def inside_basket(positions):
     )
 
 
-def scene_file(path):
+def scene_file(path, brick_names=BRICKS):
     tree = ET.parse(ARM_TABLETOP_PICK)
     world = tree.find("worldbody")
     world.find("site[@name='robot_mount']").set("pos", "-0.035 0 0")
@@ -74,7 +74,9 @@ def scene_file(path):
             conaffinity="0",
         )
     contact = ET.SubElement(tree.getroot(), "contact")
-    for name, color in zip(BRICKS, ["0.03 0.19 0.83", "0.98 0.52 0.41", "0.30 0.84 0.18"], strict=True):
+    colors = ("0.03 0.19 0.83", "0.98 0.52 0.41", "0.30 0.84 0.18")
+    for i, name in enumerate(brick_names):
+        color = colors[i % len(colors)]
         body = ET.SubElement(world, "body", name=name, pos=f"0.2 0 {BRICK_HALF_HEIGHT_M}")
         ET.SubElement(body, "freejoint")
         ET.SubElement(
@@ -126,15 +128,15 @@ def pickup_robot(work):
     return so101_robot(path, actuators="actuators_robotd.toml")
 
 
-def pickup_scene(work, joints):
+def pickup_scene(work, joints, brick_names=BRICKS):
     xml = work / "scene.xml"
-    scene_file(xml)
+    scene_file(xml, brick_names)
     return SceneSpec(
         "lego_pick",
         {"mjcf": xml},
         tuple(joints),
-        frames=(*BRICKS, "gripper_frame_link"),
-        bodies=BRICKS,
+        frames=(*brick_names, "gripper_frame_link"),
+        bodies=tuple(brick_names),
         cameras=("front",),
         physics_dt=1 / (FPS * 6),
         decimation=6,
@@ -142,14 +144,16 @@ def pickup_scene(work, joints):
     )
 
 
-def reset_pickup(sim, starts, shifted_ids, *, brick_jitter_xy=None):
+def reset_pickup(sim, starts, shifted_ids, *, brick_jitter_xy=None, objects=None):
     ids = torch.arange(len(starts))
     commands = torch.as_tensor(np.asarray(starts), dtype=torch.float32)
     sim.reset(ids)
     sim.set_joint_state(ids, commands, torch.zeros_like(commands))
-    for name, xy in zip(BRICKS, [(0.175, -0.067), (0.175, -0.025), (0.222, -0.033)], strict=True):
+    if objects is None:
+        objects = dict(zip(BRICKS, ((0.175, -0.067, 0.0), (0.175, -0.025, 0.0), (0.222, -0.033, 0.0)), strict=True))
+    for name, (x, y, yaw) in objects.items():
         state = sim.body_state(name).clone()
-        state[:, :3] = torch.tensor([*xy, BRICK_HALF_HEIGHT_M])
+        state[:, :7] = torch.tensor([x, y, BRICK_HALF_HEIGHT_M, np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)])
         state[shifted_ids, 0] += 0.012
         state[shifted_ids, 1] -= 0.01
         if brick_jitter_xy is not None:

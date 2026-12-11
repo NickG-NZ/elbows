@@ -8,7 +8,7 @@ from pathlib import Path
 
 import modal
 from elbows_learn.deploy.flux.server import ROOT as FLUX_ROOT
-from elbows_learn.deploy.flux.server import image as flux_image
+from elbows_learn.deploy.flux.server import base_image as flux_image
 from elbows_learn.deploy.flux.server import volume as weights
 
 HERE = Path(__file__).resolve().parent
@@ -30,6 +30,7 @@ gpu = (
     .add_local_file(HERE / "adequacy.py", "/opt/pilot/adequacy.py")
     .add_local_file(HERE / "dense_data.py", "/opt/pilot/dense_data.py")
     .add_local_file(HERE / "dense_experiment.py", "/opt/pilot/dense_experiment.py")
+    .add_local_file(HERE / "augmented_real.py", "/opt/pilot/augmented_real.py")
     .add_local_file(
         HERE.parent.parent / "src/elbows_learn/reactive/latent_head.py",
         "/opt/elbows/elbows_learn/reactive/latent_head.py",
@@ -70,16 +71,26 @@ def encode_frames():
     max_containers=1,
     scaledown_window=2,
 )
-def pilot(adequacy: bool = False, dense: bool = False):
+def pilot(adequacy: bool = False, dense: bool = False, augmented: bool = False, local_demos: list[bytes] | None = None):
     data_volume.reload()
     with tempfile.TemporaryDirectory() as tmp:
-        script = "dense_experiment" if dense else "adequacy" if adequacy else "experiment"
+        script = (
+            "augmented_real" if augmented else "dense_experiment" if dense else "adequacy" if adequacy else "experiment"
+        )
+        extra = []
+        if local_demos:
+            local = Path(tmp) / "reviewed"
+            local.mkdir()
+            for i, data in enumerate(local_demos):
+                (local / f"{i:04d}.npz").write_bytes(data)
+            extra = [str(local)]
         subprocess.run(
             [
                 f"{FLUX_ROOT}/.venv/bin/python",
                 f"/opt/pilot/{script}.py",
                 DATA,
                 tmp,
+                *extra,
             ],
             env={**os.environ, "HF_HUB_OFFLINE": "1"},
             check=True,
@@ -88,26 +99,35 @@ def pilot(adequacy: bool = False, dense: bool = False):
 
 
 @app.local_entrypoint()
-def main(output: str = "", adequacy: bool = False, dense: bool = False):
-    if dense and adequacy:
+def main(output: str = "", adequacy: bool = False, dense: bool = False, augmented: bool = False, local_demos: str = ""):
+    if sum((dense, adequacy, augmented)) > 1:
         raise ValueError("Select one experiment")
-    recipe = "dense" if dense else "adequacy" if adequacy else "head"
+    recipe = "augmented" if augmented else "dense" if dense else "adequacy" if adequacy else "head"
     dest = Path(output or f"runs/so101-lego-{recipe}")
     if dest.exists():
         raise FileExistsError(f"Choose a new output directory: {dest}")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    prepare.remote(adequacy, all_episodes=dense)
-    if dense:
+    local_files = []
+    if local_demos:
+        if not augmented:
+            raise ValueError("Use --augmented with a directory of reviewed training episodes")
+        local_files = [p.read_bytes() for p in sorted(Path(local_demos).glob("*.npz"))]
+        if not local_files:
+            raise ValueError("No reviewed NPZ demonstrations found")
+    prepare.remote(adequacy, all_episodes=dense or augmented)
+    if dense or augmented:
         encode_frames.remote()
     job = pilot.with_options(timeout=15 * 60) if adequacy else pilot
-    outputs = job.remote(adequacy, dense)
+    if augmented:
+        job = pilot.with_options(timeout=5400)
+    outputs = job.remote(adequacy, dense, augmented, local_files)
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         staged = Path(tmp) / "outputs"
         staged.mkdir()
         for name, content in outputs.items():
             (staged / name).write_bytes(content)
         staged.rename(dest)
-    if adequacy or dense:
+    if adequacy or dense or augmented:
         print(f"Saved training curves, metrics, and validation-selected checkpoints to {dest}")
     else:
         print((dest / "metrics.json").read_text())

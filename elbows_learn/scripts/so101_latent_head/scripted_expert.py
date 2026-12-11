@@ -27,6 +27,10 @@ SETUP = Path(__file__).resolve().parents[3] / "hardware/setups/so101/setup.toml"
 OPEN = 0.45
 
 
+class UnreachablePose(ValueError):
+    """A requested manipulation waypoint is outside the IK tolerance."""
+
+
 class ArmIK:
     """Solve for the gripper reference and jaw orientation using a separate kinematics instance."""
 
@@ -42,13 +46,14 @@ class ArmIK:
         rot = self.sim.frame_rot(TIP)[0].numpy().astype(float)
         return np.r_[self.sim.frame_pos(TIP)[0].numpy(), 0.06 * rot[:, 2], 0.045 * rot[:, 0]]
 
-    def solve(self, xyz, tilt_deg, seed=None):
+    def solve(self, xyz, tilt_deg, seed=None, *, yaw=0.0, verify=False):
         # Pitch in the radial plane of this five-axis arm. Close across the brick's short side.
         radial = np.asarray(xyz[:2]) - self.sim.frame_pos("base_link")[0].numpy()[:2]
         radial /= np.linalg.norm(radial)
         tilt = np.deg2rad(tilt_deg)
         down = np.r_[radial * np.sin(tilt), -np.cos(tilt)]
-        jaw = np.array([0.0, 1.0, 0.0]) - down * down[1]
+        axis = np.array([-np.sin(yaw), np.cos(yaw), 0.0])
+        jaw = axis - down * np.dot(axis, down)
         jaw /= np.linalg.norm(jaw)
         goal = np.r_[xyz, 0.06 * down, 0.045 * jaw]
         q = np.array([0.0, -0.45, 0.78, 1.4, 0.0]) if seed is None else seed.copy()
@@ -60,6 +65,10 @@ class ArmIK:
             if np.linalg.norm(new_q - q) < 1e-5:
                 break
             q = new_q
+        if verify:
+            pose = self.pose(q)
+            if np.linalg.norm(xyz - pose[:3]) > 0.009 or np.dot(pose[6:] / 0.045, jaw) < 0.94:
+                raise UnreachablePose("Waypoint position or jaw orientation out of tolerance")
         return q
 
 
@@ -71,17 +80,17 @@ class Stage:
     dwell: int
 
 
-def pick_plan(ik: ArmIK, brick: np.ndarray):
+def pick_plan(ik: ArmIK, brick: np.ndarray, yaw=0.0, verify=False):
     # The tool reference is on the fixed jaw. Offset it to put the brick between the two jaws.
-    grasp = np.r_[brick[:2] + [0, 0.011], 0.002]
+    grasp = np.r_[brick[:2] + 0.011 * np.array([-np.sin(yaw), np.cos(yaw)]), 0.002]
     destination = BASKET + [0, 0.005]
     # Lift and turn in one motion, keeping the angled pinch as the brick crosses the rim.
     crossing = np.r_[0.31 * grasp[:2] + 0.69 * destination, 0.061]
-    above = ik.solve(grasp + [0, 0, 0.065], 22)
-    pinch = ik.solve(grasp, 22, above)
-    carry = ik.solve(crossing, 26, pinch)
-    over_basket = ik.solve(np.r_[destination, 0.042], 31, carry)
-    withdraw = ik.solve(np.r_[destination, 0.105], 35, over_basket)
+    above = ik.solve(grasp + [0, 0, 0.065], 22, yaw=yaw, verify=verify)
+    pinch = ik.solve(grasp, 22, above, yaw=yaw, verify=verify)
+    carry = ik.solve(crossing, 26, pinch, yaw=yaw, verify=verify)
+    over_basket = ik.solve(np.r_[destination, 0.042], 31, carry, yaw=yaw, verify=verify)
+    withdraw = ik.solve(np.r_[destination, 0.105], 35, over_basket, yaw=yaw, verify=verify)
     return [
         Stage("approach", np.r_[above, OPEN], 90, 10),
         Stage("descend", np.r_[pinch, OPEN], 37, 15),
@@ -101,14 +110,18 @@ def run(
     initial_q=None,
     brick_jitter_xy=None,
     check_placement=False,
+    objects=None,
 ):
     start = np.array(STARTS[layout] if initial_q is None else initial_q)
-    reset_pickup(sim, [start], [0] if layout == "b" else [], brick_jitter_xy=brick_jitter_xy)
-    target = min(BRICKS, key=lambda name: np.linalg.norm(sim.frame_pos(name)[0].numpy()[:2] - BASKET))
+    reset_pickup(sim, [start], [0] if layout == "b" else [], brick_jitter_xy=brick_jitter_xy, objects=objects)
+    names = BRICKS if objects is None else tuple(objects)
+    target = min(names, key=lambda name: np.linalg.norm(sim.frame_pos(name)[0].numpy()[:2] - BASKET))
     probe = BrickContacts(sim, target) if check_placement else None
     contacts = []
     initial = sim.body_state(target)[0, :3].numpy().copy()
-    stages, withdraw = pick_plan(ik, initial.astype(float))
+    stages, withdraw = pick_plan(
+        ik, initial.astype(float), yaw=0 if objects is None else objects[target][2], verify=objects is not None
+    )
     previous = start
     command = sim.joint_pos()[0].numpy().copy()
     trim = np.zeros(5)
@@ -151,7 +164,7 @@ def run(
                 "applied": sim.target_of(action)[0].tolist(),
                 "measured": measured.tolist(),
                 "tip": sim.frame_pos(TIP)[0].tolist(),
-                "bricks": {name: sim.body_state(name)[0, :3].tolist() for name in BRICKS},
+                "bricks": {name: sim.body_state(name)[0, :3].tolist() for name in names},
             }
         )
 

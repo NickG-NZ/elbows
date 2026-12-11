@@ -383,3 +383,7 @@ Score the first loss of jaw contact against the intended release, then replay un
 the older `--eval_freq` and `--wandb.*` flags: logging moved to `--trackio.*` (off by default) and environment
 evaluation to `--env_eval_freq`. Both failures happen only after a GPU container starts, so fill weights and
 datasets on CPU functions first and run training with `HF_HUB_OFFLINE=1`.
+
+## 2026-12-10 — Record policy videos in the scored simulation runtime
+
+For SO-101 validation scene 602010020, the same checkpoint and expert approach produced an established lift at tick 201 and jaw release at tick 215 on both Modal and the Mac. Only the Modal run passed the final settling check. Rendering, numerical inference and simulation can differ across runtimes. Capture the video in the scored runtime and verify the contact and settling outcome on that recording before labeling it a successful placement.

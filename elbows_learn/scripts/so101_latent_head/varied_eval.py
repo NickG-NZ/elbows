@@ -1,0 +1,155 @@
+"""Closed-loop placement and matched target-movement tests. The learner sees RGB and joint history."""
+
+import copy
+import json
+import math
+import sys
+from pathlib import Path
+
+import imageio.v2 as imageio
+import numpy as np
+import torch
+from placement import LIFT_HEIGHT_M, BrickContacts, score_placement
+from rollout import BASKET, BRICK_HALF_HEIGHT_M, FPS, RADIUS
+from scripted_expert import TIP
+from varied_bc import HISTORY, load_policy
+from varied_pickup import HEIGHT, WIDTH, environment, execute, reset_case
+
+
+def paired_cases(case):
+    """Keep arm, colors and distractors fixed; move or rotate the same nearest brick."""
+    target = case["target"]
+    initial = np.asarray(case["objects"][target])
+    neighbors = [np.array(v[:2]) for n, v in case["objects"].items() if n != target]
+    variants = {"original": case}
+    rng = np.random.default_rng(case["seed"])
+    for angle in rng.permutation(np.arange(16) * np.pi / 8):
+        xy = initial[:2] + 0.035 * np.array([np.cos(angle), np.sin(angle)])
+        radius = np.linalg.norm(xy - BASKET)
+        if (xy < [0.145, -0.115]).any() or (xy > [0.29, 0.085]).any() or radius < RADIUS + 0.027:
+            continue
+        if any(np.linalg.norm(xy - v) < 0.043 or radius >= np.linalg.norm(v - BASKET) for v in neighbors):
+            continue
+        moved = copy.deepcopy(case)
+        moved["objects"][target][:2] = xy.tolist()
+        variants["moved"] = moved
+        break
+    turned = copy.deepcopy(case)
+    delta = math.radians(30 if case["seed"] % 2 else -30)
+    turned["objects"][target][2] = (initial[2] + delta + np.pi / 2) % np.pi - np.pi / 2
+    variants["rotated"] = turned
+    return variants
+
+
+@torch.inference_mode()
+def rollout(net, case, video=None, stride=4, expert_prefix=()):
+    sim, _, rig, _ = environment(len(case["objects"]))
+    reset_case(sim, case)
+    target = min(case["objects"], key=lambda n: np.linalg.norm(np.array(case["objects"][n][:2]) - BASKET))
+    probe = BrickContacts(sim, target)
+    q = sim.joint_pos()[0].numpy().copy()
+    active = q.copy()
+    lower, upper = np.array(rig["plan"]["q_min"]), np.array(rig["plan"]["q_max"])
+    cap = rig["safety"]["max_speed_rad_s"] / FPS
+    robot = []
+    blocks = []
+    tips = []
+    contacts = []
+    targets = []
+    error_ticks = np.zeros(6, int)
+    limited = 0
+    stop = None
+    approach = None
+    for i in range(360):
+        robot.append(np.r_[q, active])
+        policy_tick = i - len(expert_prefix)
+        infer = policy_tick >= 0 and policy_tick % stride == 0
+        if i == 0 or infer or video is not None:
+            rgb = sim.render("front", width=WIDTH, height=HEIGHT)[0].numpy()
+        if i == 0:
+            first = torch.from_numpy(rgb.copy())[None]
+        if video is not None:
+            video.append_data(rgb)
+        if infer:
+            live = torch.from_numpy(rgb.copy())[None]
+            history = torch.from_numpy(np.array([robot[max(0, i + d)] for d in HISTORY], dtype=np.float32))[None]
+            delta, _ = net(first, live, history)
+            chunk = q[None] + delta[0, :stride].numpy()
+        desired = expert_prefix[i] if policy_tick < 0 else chunk[policy_tick % stride]
+        if not np.isfinite(desired).all():
+            raise FloatingPointError("Nonfinite policy command")
+        nxt = np.clip(np.clip(desired, active - cap, active + cap), lower, upper)
+        limited += int(np.any(np.abs(nxt - desired) > 1e-6))
+        active = nxt
+        sim.set_action(sim.action_of(torch.as_tensor(active[None], dtype=torch.float32)))
+        sim.step()
+        q = sim.joint_pos()[0].numpy().copy()
+        blocks.append(sim.body_state(target)[0, :3].numpy().copy())
+        tips.append(sim.frame_pos(TIP)[0].numpy().copy())
+        contacts.append(probe.read())
+        targets.append(active[5])
+        if i == 151:
+            axis = sim.frame_rot(TIP)[0, :2, 0].numpy()
+            approach = {"tip_xy": tips[-1][:2].tolist(), "jaw_angle": float(np.arctan2(axis[1], axis[0]) - np.pi / 2)}
+        error = np.abs(q - active) > np.deg2rad(rig["safety"]["max_tracking_error_deg"])
+        error_ticks = np.where(error, error_ticks + 1, 0)
+        if error_ticks.max() >= np.ceil(FPS * rig["safety"]["tracking_error_s"]):
+            stop = i
+            break
+    only, jaws, floor = np.asarray(contacts).T
+    b, t = np.asarray(blocks), np.asarray(tips)
+    airborne = only & (b[:, 2] > BRICK_HALF_HEIGHT_M + LIFT_HEIGHT_M)
+    score = score_placement(b, t, airborne, jaws, floor, targets, 0, 0.0, 0)
+    return {
+        **score,
+        "placed": bool(score["placed"] and stop is None),
+        "tracking_stop": stop,
+        "peak_mm": float(1000 * (b[:, 2].max() - BRICK_HALF_HEIGHT_M)),
+        "min_tip_distance_mm": float(1000 * np.linalg.norm(t - b, axis=1).min()),
+        "limit_ticks": limited,
+        "approach": approach,
+        "steps": len(b),
+        "expert_prefix_ticks": len(expert_prefix),
+    }
+
+
+def evaluate(case, checkpoint, out, paired, clip, stride=4, archive=None, handoff="start"):
+    torch.set_num_threads(1)
+    net = load_policy(checkpoint)
+    variants = paired_cases(case) if paired else {"original": case}
+    prefix = ()
+    if handoff != "start":
+        if paired:
+            raise ValueError("Expert prefix must match the original scene")
+        with np.load(archive) as expert_clip:
+            start = int(np.flatnonzero(expert_clip["phase"] == handoff)[0])
+            prefix = expert_clip["command"][:start]
+    records = {}
+    for name, c in variants.items():
+        expert = execute(c)
+        if clip and name == "original":
+            with imageio.get_writer(
+                out / "rollout.mp4",
+                fps=30,
+                codec="libx264",
+                macro_block_size=1,
+                output_params=["-movflags", "+faststart"],
+            ) as writer:
+                policy = rollout(net, c, writer, stride, prefix)
+        else:
+            policy = rollout(net, c, stride=stride, expert_prefix=prefix)
+        records[name] = {"target": c["objects"][case["target"]], "policy": policy, "expert": expert["status"]}
+    (out / "scores.json").write_text(json.dumps({"seed": case["seed"], "results": records}, allow_nan=False))
+
+
+if __name__ == "__main__":
+    evaluate(
+        json.loads(Path(sys.argv[1]).read_text()),
+        Path(sys.argv[2]),
+        Path(sys.argv[3]),
+        sys.argv[4] == "1",
+        sys.argv[5] == "1",
+        int(sys.argv[6]),
+        Path(sys.argv[7]) if len(sys.argv) > 7 else None,
+        sys.argv[8] if len(sys.argv) > 8 else "start",
+    )
