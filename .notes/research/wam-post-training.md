@@ -62,6 +62,37 @@ LeRobot trainer), 48 GB peak. That is about $15 per million samples; 10 epochs o
 
 Further speedups to try: `fp32_attention=false`, `torch.compile`, and the Faster-WAM single-layer head.
 
+**First trained policy, side camera only (2026-12-10).** The MuJoCo LEGO scene renders one camera, fitted to the
+recording's side view, so this run trains on `observation.images.side` alone at 288×384 (4:3, a 48×1×18×24
+latent; new cache `.../wan22-ti2v-5b-vae-side-288x384`). The equivalence check still holds (state, actions and
+padding exact; prediction max difference 0.028 against mean magnitude 0.31). Ten epochs over the 90 training
+episodes (15,659 steps at batch 32, 80 samples/s, 1.9 h, about $8) with validation loss on every 4th frame of the
+eight validation episodes every 500 steps, fixed noise and timesteps. Validation loss fell from 2.09 to a minimum
+of 0.139 at step 3,000 (1.9 epochs) and rose steadily to 0.237 by the end while training loss kept falling to
+0.038: the 1B head overfits 90 demonstrations within two epochs. The step-3,000 checkpoint is selected.
+
+Offline test score: every 15th frame of the four test episodes (164 windows), 10 denoising steps, mean absolute
+error against the recorded commands in the dataset's units (arm −100..100, gripper 0..100):
+
+| | Arm, first 8 | Gripper, first 8 | Arm, 32-step chunk | Gripper, chunk |
+| --- | --- | --- | --- | --- |
+| FastWAM, step 3,000 | 3.85 | 3.57 | 7.07 | 6.37 |
+| Hold the measured state | 4.43 | 5.21 | 9.57 | 8.64 |
+
+Closed loop in the MuJoCo LEGO scene (20 s, the latent-head rollout's two demonstration start poses × four
+brick layouts, replanning every 8 ticks from the newest frame and measured joints, the same speed limit, joint
+bounds and tracking guard): **0/8 placements, and no brick moved** (0.0 mm travel in every trial). From pose A
+the arm reaches over the bricks, hovers above the pink one without closing, swings to the tray as if placing,
+then lifts away; four of the eight trials ended in the tracking guard. From pose B it stays near the start
+and keeps requesting shoulder-lift and elbow targets past the joint limits (429 and 175 of 600 ticks clipped
+in one trial), never opening the gripper. The policy reproduces the task's coarse sequence from one start
+but not the grasp. The visual gap between the recording and the render, the SO-100-to-SO-101 joint mapping and
+90 demonstrations all remain possible causes; the small latent heads also scored 0/2 in this scene. Batched
+inference for nine environments took 0.53 s per chunk on an H100. Modal runs:
+[training](https://modal.com/apps/nick-3/main/ap-Gl7Tt1tE8h2N9UFTdmyMuj),
+[closed loop](https://modal.com/apps/nick-3/main/ap-DhL7nW4rlXc9a33zJ5koMn); local outputs in
+`runs/fastwam-lego-side/` and `runs/fastwam-lego-side-sim/` (per-trial MP4s and traces).
+
 **Implementation.** LeRobot 0.7.0's `fastwam` policy covers options 1 to 3 without code changes:
 `--policy.freeze_video_expert=true` with `loss.lambda_video=0` (option 1) and `--peft.*` LoRA (options 2 and 3).
 With `action_dim`/`proprio_dim` changed, it loads `lerobot/fastwam_base` and reinitializes only the
