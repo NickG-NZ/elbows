@@ -81,6 +81,18 @@ SO101_CATCH_ROLL_PPO_V5 = Recipe(
     ppo=SO101_CATCH_ROLL_PPO_V4.ppo,
 )
 
+# v5 holds the arm much stiller once the object rests (0.7 rad/s against 1.9) but leans the gripper on the table to do
+# it (non-object contact in 52% of steps, against 1%). v6 raises the contact penalty so leaning stops paying.
+SO101_CATCH_ROLL_PPO_V6 = Recipe(
+    name="so101_catch_roll_ppo_v6",
+    task="so101_catch_roll",
+    description="so101_catch_roll_ppo_v5 with a larger contact penalty.",
+    num_envs=128,
+    eval_episodes=128,
+    task_kwargs={**SO101_CATCH_ROLL_PPO_V5.task_kwargs, "contact_penalty": 0.5},
+    ppo=SO101_CATCH_ROLL_PPO_V5.ppo,
+)
+
 SO101_CATCH_ROLL_PPO_SMOKE = Recipe(
     name="so101_catch_roll_ppo_smoke",
     task="so101_catch_roll",

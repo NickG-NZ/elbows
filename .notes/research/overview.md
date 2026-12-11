@@ -25,6 +25,9 @@ A well-executed project demonstrating:
 3. People demonstrating tasks with their own hands can show viable maneuvers, especially fast ones, without teleoperation.
 4. Robots should learn new tasks from a handful of examples.
 5. Reactive System 1 policies should pursue a goal while responding to unexpected changes in the scene.
+6. Most learning should come from RL, not behavior cloning. BC has worked poorly here so far. Demonstrations of a
+   specific task belong in the policy's context, or at least in separate weights updated online, not baked into the
+   base weights. (Added 2026-12-10.)
 
 Public datasets are available, but collecting large amounts of our own robot data is impractical. Closing the sim-to-real gap could make simulated interaction our main source of practice. Keep two routes open: use simulation RL to post-train a pretrained behavior model (VLA, WAM or video-action model), or train the full policy with RL in simulation. Evaluate both by what transfers to hardware and how much real data that takes.
 
