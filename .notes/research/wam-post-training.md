@@ -4,6 +4,24 @@ Can a pretrained world action model (WAM) learn SO-101 skills from a small set o
 with RL in simulation? FastWAM is the starting model. Part of the [research overview](overview.md); datasets are
 in [dataset notes](datasets.md), upstream integrations in [fine-tuning notes](../fine-tuning-pretrained.md).
 
+## Status (paused 2026-12-13)
+
+- **Done.** A stage 1, option 1 pipeline (frozen video expert, action expert trained from cached latents) with
+  validation-based checkpoint selection, offline test scoring and closed-loop scoring in the MuJoCo LEGO scene.
+  It runs about 5× faster than LeRobot's trainer.
+- **First result.** Trained on 90 real LEGO pickups, the policy beats holding the measured state offline but placed
+  0/8 bricks in simulation, and the action expert overfits within two epochs. The visual gap between recording
+  and render, the SO-100-to-SO-101 joint mapping and the small dataset are confounded, so this does not yet say
+  whether FastWAM is a good base.
+- **Next step when resumed.** Train on the simulated expert placements from the
+  [latent video-action project](latent-video-action.md) (`elbows-so101-varied-placements` volume, 250 verified
+  placements, 210/20/20 scene split). They are rendered by the scored camera with native SO-101 joints, which
+  removes the first two confounds, and a from-scratch camera CNN gives a baseline of 5/20 test placements
+  unassisted. The stored frames are 128×96 (an 8×6 Wan latent), so first re-run the deterministic expert on the
+  accepted seeds at 384×288, convert to the cached-latent format, train about 5 epochs (about $5 on one H100) and
+  score on the same 20 test scenes, unassisted and with the expert approach handoff. If FastWAM clearly beats
+  5/20, move to stage 2 (filtered BC on its own rollouts); if not, try the smaller heads below first.
+
 ## FastWAM in brief
 
 - **Model.** Wan2.2-TI2V-5B video transformer plus a ~1B action transformer in one Mixture-of-Transformers
@@ -28,15 +46,37 @@ of demos, training cost and per-chunk latency.
 
 | # | Option | Trainable | Estimated cost per run (1× H100 on Modal) |
 | --- | --- | --- | --- |
-| 1 | **Video frozen, action head fully trained (start here)** | ~1.02B action transformer + new SO-101 action and state layers; no video loss | ~$12–60 |
+| 1 | **Video frozen, action head fully trained (start here)** | ~1.02B action transformer + new SO-101 action and state layers; no video loss | ~$15 per million samples (measured, cached path) |
 | 2 | Video LoRA, action head fully trained | ~20M+ LoRA on video, action head, video loss on | ~$40–160 |
 | 3 | Video LoRA, pretrained action head with LoRA | LoRA on both branches, new SO-101 layers | ~$40–160 |
 | 4 | Full fine-tune (reference) | Whole 6B transformer, as in the paper | multi-GPU, 5–10× option 2 |
 
 Costs for options 2 to 4 are estimates from parameter counts (2.4M samples, 25–35% GPU utilization). Option 1
-is now measured (below) and is about 3× slower than estimated, which puts it at roughly $180 for 2.4M samples.
+through LeRobot's trainer measured about 3× slower than estimated ($76 per million samples); the cached path
+below brings it to about $15.
 
-**Measured, option 1 (2026-12-10).** LeRobot 0.7.0 on one Modal H100, LEGO pickup data (90 training episodes,
+### Code and storage
+
+Recipes are in `elbows_learn/scripts/fastwam_so101/`; `modal_app.py`'s docstring has the commands.
+
+- `policy.py`: builds FastWAM through LeRobot (`lerobot/fastwam_base` weights, SO-101 action and state sizes,
+  unused cameras dropped) and runs its cached inference graph for training and chunk sampling.
+- `latent_cache.py`: encodes every frame once with the Wan VAE, plus raw state, actions and text context.
+- `train_cached.py`: equivalence check against LeRobot's training path, training, validation-loss checkpoint
+  selection (`best.pt`, `last.pt`) and offline test scoring.
+- `sim_rollout.py`: closed-loop trials in the latent video-action project's MuJoCo LEGO scene.
+- Modal volumes: `elbows-fastwam-data` (converted dataset, latent caches under `latent-cache/`),
+  `elbows-fastwam-weights` (base weights) and `elbows-fastwam-runs` (checkpoints and metrics). Local outputs are in `runs/fastwam-lego-*` (not committed).
+
+**Implementation.** LeRobot 0.7.0's `fastwam` policy covers options 1 to 3 without code changes:
+`--policy.freeze_video_expert=true` with `loss.lambda_video=0` (option 1) and `--peft.*` LoRA (options 2 and 3).
+With `action_dim`/`proprio_dim` changed, it loads `lerobot/fastwam_base` and reinitializes only the
+shape-mismatched action and state layers. LeRobot encodes frames with the VAE on every step and still runs the
+video expert over the full future window when the video loss is off, which the cached path below avoids.
+
+### Results
+
+**LeRobot's trainer, both cameras (2026-12-10).** LeRobot 0.7.0 on one Modal H100, LEGO pickup data (90 training episodes,
 front and side cameras at 224×224 each), batch 8, bf16, no gradient checkpointing, defaults otherwise
 (33-frame window subsampled to 9 video frames, 32-step action horizon). 1,020,912,646 trainable of 6,020,700,358
 parameters; only the action input/output layers and the state encoder were reinitialized from `fastwam_base`.
@@ -93,18 +133,13 @@ inference for nine environments took 0.53 s per chunk on an H100. Modal runs:
 [closed loop](https://modal.com/apps/nick-3/main/ap-DhL7nW4rlXc9a33zJ5koMn); local outputs in
 `runs/fastwam-lego-side/` and `runs/fastwam-lego-side-sim/` (per-trial MP4s and traces).
 
-**Implementation.** LeRobot 0.7.0's `fastwam` policy covers options 1 to 3 without code changes:
-`--policy.freeze_video_expert=true` with `loss.lambda_video=0` (option 1) and `--peft.*` LoRA (options 2 and 3).
-With `action_dim`/`proprio_dim` changed, it loads `lerobot/fastwam_base` and reinitializes only the
-shape-mismatched action and state layers. LeRobot encodes frames with the VAE on every step and still runs the
-video expert over the full future window when the video loss is off, which the cached path above avoids.
-Recipes: `elbows_learn/scripts/fastwam_so101/modal_app.py`.
+### Data
 
-**Data.** The LEGO set is too small for a meaningful FastWAM result; use it only to test the pipeline. Start with the LEGO pickup recordings the [latent video-action project](latent-video-action.md)
-already uses (`sandhyavs/lego-pickup-clean-100`: 102 SO-100 episodes, 30 Hz, two external cameras, one task)
-and its existing train/validation/test episode split. The project's MuJoCo LEGO scene replays these episodes and
-scores closed-loop pickups, so stage 1 gets a simulated success metric and a direct comparison with the small
-latent heads. `ddduk/so101_pick_place_unified_success_v3` (128 episodes, Apache 2.0) is a second option. Neither
+The LEGO set (`sandhyavs/lego-pickup-clean-100`: 102 SO-100 episodes, 30 Hz, two external cameras, one task) is
+too small for a meaningful FastWAM result and serves to test the pipeline; it uses the latent video-action
+project's train/validation/test episode split, and that project's MuJoCo LEGO scene replays its episodes and
+scores closed-loop pickups. The simulated expert placements (see Status) are the next training set.
+`ddduk/so101_pick_place_unified_success_v3` (128 episodes, Apache 2.0) is a real-data alternative. None of these
 matches our rig's cameras and scene; closing that gap needs simulation demos rendered from our viewpoints or real
 demos from our setup. The custom arm's forearm roll needs padding.
 
