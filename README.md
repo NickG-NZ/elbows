@@ -28,7 +28,7 @@ It is rarely clear which of those differences impact a given task most.
 
 - **Model the gap.** Tools to measure where and why simulation and reality diverge, and which
   discrepancies change policy behaviour.
-- **Overcome it with learning.** Architecting and training learning-based methods that close the gap in both the simulation and policy. These include learned physics and world models, neural online system identification and RL policies.
+- **Overcome it with learning.** Architecting and training models that close the gap in both the simulation and policy. These include learned physics, neural online system identification and RL policies.
 - **Deployment.** A clean runtime built on Rust for hard real-time deployment with ultra low latency on-device IPC and cross device message passing. Building the runtime software alongside the simulation and policy training accelerates iteration loops for closing the sim to real gap.
 
 To move quickly, much of the experimentation is run by autonomous research agents. They work in
