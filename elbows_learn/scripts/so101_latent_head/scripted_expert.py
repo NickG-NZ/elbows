@@ -116,20 +116,37 @@ def run(
     reset_pickup(sim, [start], [0] if layout == "b" else [], brick_jitter_xy=brick_jitter_xy, objects=objects)
     names = BRICKS if objects is None else tuple(objects)
     target = min(names, key=lambda name: np.linalg.norm(sim.frame_pos(name)[0].numpy()[:2] - BASKET))
-    probe = BrickContacts(sim, target) if check_placement else None
-    contacts = []
     initial = sim.body_state(target)[0, :3].numpy().copy()
     stages, withdraw = pick_plan(
         ik, initial.astype(float), yaw=0 if objects is None else objects[target][2], verify=objects is not None
     )
-    previous = start
-    command = sim.joint_pos()[0].numpy().copy()
+    return follow_plan(
+        sim,
+        rig,
+        names,
+        target,
+        stages,
+        withdraw,
+        start,
+        sim.joint_pos()[0].numpy().copy(),
+        check_placement=check_placement,
+        video=video,
+    )
+
+
+def follow_plan(
+    sim, rig, names, target, stages, withdraw, previous, command, *, check_placement=True, video=None, error_ticks=None
+):
+    """Execute from the current physics state, preserving the active target and tracking counters at handoff."""
+    initial = sim.body_state(target)[0, :3].numpy().copy()
+    probe = BrickContacts(sim, target) if check_placement else None
+    contacts = []
     trim = np.zeros(5)
     release = None
     trace = []
     safety = rig["safety"]
     error_limit = np.deg2rad(safety["max_tracking_error_deg"])
-    error_ticks = np.zeros(6, dtype=int)
+    error_ticks = np.zeros(6, dtype=int) if error_ticks is None else error_ticks.copy()
 
     def step(phase, goal):
         nonlocal trim, command, error_ticks

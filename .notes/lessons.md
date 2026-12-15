@@ -387,3 +387,5 @@ datasets on CPU functions first and run training with `HF_HUB_OFFLINE=1`.
 ## 2026-12-10 — Record policy videos in the scored simulation runtime
 
 For SO-101 validation scene 602010020, the same checkpoint and expert approach produced an established lift at tick 201 and jaw release at tick 215 on both Modal and the Mac. Only the Modal run passed the final settling check. Rendering, numerical inference and simulation can differ across runtimes. Capture the video in the scored runtime and verify the contact and settling outcome on that recording before labeling it a successful placement.
+
+In a second Modal evaluation at 30 Hz, the original policy changed from three to four placements on the same 20 validation seeds. Scene 602030059 lifted one tick earlier and passed the placement check on the repeat. For small paired comparisons, run every checkpoint for a given scene on the same worker and capture video as part of the scored rollout. Count gains and losses on individual scenes alongside the totals.

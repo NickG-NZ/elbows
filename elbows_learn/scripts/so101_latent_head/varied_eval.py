@@ -42,7 +42,7 @@ def paired_cases(case):
 
 
 @torch.inference_mode()
-def rollout(net, case, video=None, stride=4, expert_prefix=()):
+def rollout(net, case, video=None, stride=4, expert_prefix=(), before_command=None):
     sim, _, rig, _ = environment(len(case["objects"]))
     reset_case(sim, case)
     target = min(case["objects"], key=lambda n: np.linalg.norm(np.array(case["objects"][n][:2]) - BASKET))
@@ -60,6 +60,7 @@ def rollout(net, case, video=None, stride=4, expert_prefix=()):
     limited = 0
     stop = None
     approach = None
+    closing = None
     for i in range(360):
         robot.append(np.r_[q, active])
         policy_tick = i - len(expert_prefix)
@@ -79,6 +80,16 @@ def rollout(net, case, video=None, stride=4, expert_prefix=()):
         if not np.isfinite(desired).all():
             raise FloatingPointError("Nonfinite policy command")
         nxt = np.clip(np.clip(desired, active - cap, active + cap), lower, upper)
+        if before_command is not None and before_command(sim, i, q, active, nxt, error_ticks):
+            return {"handoff_tick": i}
+        if closing is None and active[5] >= 0.35 > nxt[5]:
+            pos = sim.frame_pos(TIP)[0].numpy()
+            brick = sim.frame_pos(target)[0].numpy()
+            axis = sim.frame_rot(target)[0, :2, 1].numpy()
+            closing = {
+                "tick": i,
+                "tool_to_expert_pinch_xy_mm": float(1000 * np.linalg.norm(pos[:2] - brick[:2] - 0.011 * axis)),
+            }
         limited += int(np.any(np.abs(nxt - desired) > 1e-6))
         active = nxt
         sim.set_action(sim.action_of(torch.as_tensor(active[None], dtype=torch.float32)))
@@ -108,6 +119,7 @@ def rollout(net, case, video=None, stride=4, expert_prefix=()):
         "min_tip_distance_mm": float(1000 * np.linalg.norm(t - b, axis=1).min()),
         "limit_ticks": limited,
         "approach": approach,
+        "closing": closing,
         "steps": len(b),
         "expert_prefix_ticks": len(expert_prefix),
     }
