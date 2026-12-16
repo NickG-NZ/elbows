@@ -2,9 +2,10 @@
 
 Can we train a manipulation policy with RL on top of a pretrained vision backbone, starting from behavior cloning (BC) where that helps? This tests hypothesis 2 in the [overview](overview.md): RL in a good simulator lets robots discover better strategies. It also practises RL post-training of a pretrained policy.
 
-Status (2026-12-10): privileged-state PPO teachers for `so101_catch_roll` trained (run 1, v2-v5; results below).
-v4 is the best: 89% at rest, 7% fell, almost no table contact. v5's settle penalty calmed the arm but
-cost success (80%). No vision student yet.
+Status (2026-12-10): privileged-state PPO teachers for `so101_catch_roll` trained (run 1, v2-v6; results below).
+v4 is the best: 89% at rest, 7% fell, almost no table contact; 83% under the rig's domain randomisation. v5's
+settle penalty calmed the arm but cost success; v6 (v5 under randomisation, 3 seeds) reached 69-75% under it. No vision
+student yet.
 
 Code:
 - Task and scene: `elbows_sim/src/elbows_sim/tasks/so101_catch_roll.py`, `scenes/arm_tabletop_roll.xml`; per-env
@@ -246,7 +247,27 @@ v4 and v5 under the same randomisation (`evaluate.py --rig`, 256 starts, 3 s; no
 (89%), 12% fell (7%); v5 47% (80%), 39% fell (11%). v4's barrier is robust; v5's pinning depends on the exact
 friction and contact softness it trained with. With the object at rest, v4's arm moves at 2.25 rad/s (1.95 nominal).
 
-Results: pending (seeds 0-2 training).
+Results (2026-12-15). Each seed plateau-stopped at 7-11M steps. 256 starts, 3 s episodes:
+
+| Policy | Rig: at rest | Rig: fell (untouched) | Nominal: at rest | Nominal: fell (untouched) | Non-object contact (rig) | Arm with object at rest (rig, 4 s) |
+|---|---|---|---|---|---|---|
+| v4 | **83%** | 12% (4%) | **89%** | 7% (3%) | 1% of steps | 2.25 rad/s; 29% set moving again |
+| v6 seed 0 | 71% | 14% (8%) | 53% | 19% (14%) | 8% | 1.36 rad/s; 30% |
+| v6 seed 1 | 75% | 11% (6%) | 64% | 14% (10%) | 5% | 0.77 rad/s; 36% |
+| v6 seed 2 | 69% | 16% (6%) | 51% | 26% (7%) | 4% | 0.94 rad/s; 23% |
+
+- v6 is worse than v4 under the randomisation it trained on, and much worse in nominal sim. v4, trained without
+  randomisation, remains the best policy in both.
+- v6 does worse in nominal sim than under the randomisation. Nominal friction (object 0.8, table 1.0) lies outside
+  v6's training range, and there rolls slow down less (the coupling above), so v6 meets faster, longer rolls than it
+  trained on. Most of its extra nominal falls are misses (untouched).
+- The larger contact penalty kept table contact low (4-8% of steps, against v5's 56%), and the settle penalty still
+  calms the arm (0.8-1.4 rad/s against v4's 2.25), but a resting object is set moving again about as often as v4.
+- Seed spread is large: 69-75% under the randomisation, 51-64% nominal. Single-seed differences of ~10 points
+  (v4 against v5) need more seeds before they count.
+- Confounded: v6 changed three things from v4 (settle penalty, contact penalty 0.5, randomisation). v5 already
+  showed the settle penalty costing ~9 points nominally.
+- Example videos (seed 1, under the randomisation): [grid](../../runs/so101_catch_roll_ppo_v6-s1/examples/grid.mp4), [stills](../../runs/so101_catch_roll_ppo_v6-s1/examples/contact_sheet.png).
 
 ## Open decisions
 
