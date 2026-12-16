@@ -32,9 +32,13 @@ class SetpointProfile:
         self.max_speed = np.where(max_speed > 0, max_speed, np.inf)
         self.max_acceleration = np.where(max_acceleration > 0, max_acceleration, np.inf)
         self.unlimited = (max_speed <= 0) & (max_acceleration <= 0)
-        self.response_frequency = np.zeros(joints) if response_frequency is None else response_frequency
-        self.response_damping = np.ones(joints) if response_damping is None else response_damping
-        self.responding = self.response_frequency > 0
+        frequency = np.zeros(joints) if response_frequency is None else np.asarray(response_frequency, float)
+        damping = np.ones(joints) if response_damping is None else np.asarray(response_damping, float)
+        self.responding = frequency > 0
+        # Each env's own response, starting from the joints' (`set_response` varies it per env).
+        self.base_response_frequency, self.base_response_damping = frequency, damping
+        self.response_frequency = np.tile(frequency, (num_envs, 1))
+        self.response_damping = np.tile(damping, (num_envs, 1))
         self.position = np.zeros((num_envs, joints))
         self.velocity = np.zeros((num_envs, joints))
         self.response_position = np.zeros((num_envs, joints))
@@ -50,6 +54,11 @@ class SetpointProfile:
         self.velocity[env_ids] = 0.0
         self.response_position[env_ids] = positions
         self.response_velocity[env_ids] = 0.0
+
+    def set_response(self, env_ids: list[int], frequency_scale: np.ndarray, damping_scale: np.ndarray) -> None:
+        """Scale the envs' response frequency and damping [len(env_ids), joints] from the joints' own."""
+        self.response_frequency[env_ids] = self.base_response_frequency * frequency_scale
+        self.response_damping[env_ids] = self.base_response_damping * damping_scale
 
     def step(self, goal: np.ndarray, dt: float) -> np.ndarray:
         """Advance both stages toward `goal` by `dt` seconds; the setpoints the servos track."""

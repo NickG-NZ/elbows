@@ -9,9 +9,10 @@ cost success (80%). No vision student yet.
 Code:
 - Task and scene: `elbows_sim/src/elbows_sim/tasks/so101_catch_roll.py`, `scenes/arm_tabletop_roll.xml`; per-env
   object size and mass in `backends/mujoco_bodies.py`.
-- Training: generic PPO in `elbows_learn/src/elbows_learn/rl/`; recipes `so101_catch_roll_ppo`, `_v2` to `_v5` and `_smoke` in
+- Training: generic PPO in `elbows_learn/src/elbows_learn/rl/`; recipes `so101_catch_roll_ppo`, `_v2` to `_v6` and `_smoke` in
   `elbows_learn/src/elbows_learn/rl/recipes/so101_catch_roll_ppo.py`.
-- Runs (local): `runs/so101_catch_roll_ppo-s0/`.
+- Runs (local): `runs/so101_catch_roll_ppo<version>-s<seed>/`. Evaluation and example videos:
+  `elbows_learn/scripts/so101_catch_roll/`.
 - Vision students and generalist object-conditioned policies will go in `elbows_learn/src/elbows_learn/reactive/`
   alongside the other reactive models. RL recipes live in `rl/recipes/`; where non-RL recipes go is open.
 
@@ -205,6 +206,35 @@ Plateau-stopped at 8M steps; best checkpoint 4.9M. Same 256 starts:
 - v4 remains the best policy. Likely next: a much smaller settle penalty (~0.02), or penalize action changes rather
   than joint speed, and/or a larger contact penalty so leaning on the table stops paying.
 - Example videos (local): [grid of 9 episodes](../../runs/so101_catch_roll_ppo_v5-s0/examples/grid.mp4), [stills](../../runs/so101_catch_roll_ppo_v5-s0/examples/contact_sheet.png), one clip per episode in `runs/so101_catch_roll_ppo_v5-s0/examples/`.
+
+### v6 (2026-12-15): rig randomisation, three seeds
+
+v5 plus a larger contact penalty (0.5 instead of 0.2, so leaning on the table stops paying) and domain randomisation
+for the SO-101 rig (`SO101_RIG_RANDOMISATION` in the recipe module), drawn per episode. Kept selective: only what we
+have measured or can bound, with a small margin.
+
+| Parameter | Range | Source |
+|---|---|---|
+| Command delay (`action_delay`) | 5-30 ms | Joint state up to 10 ms old (robotd publishes at 100 Hz; elbows-deploy is event-driven, ~1 ms), the plan applied at robotd's next 100 Hz cycle (0-10 ms), USB ~1 ms: ~2-22 ms (`.notes/lessons.md`, 2026-12-01). The 40 Hz velocity filter's ~10 ms lag is not modelled separately. |
+| Object observation delay (`object_delay`) | 20-80 ms | A 30 FPS camera tracker: frame age 0-33 ms plus ~5 ms delivery to a subscriber (rig notes, 2026-12-03/04). Exposure and USB latency are **not measured**; webcams often add 30-60 ms. Measure before the hardware test. |
+| Servo response (`servo_response_scale`) | frequency and damping each x0.8-1.2, per joint | Per-joint fits (`actuators_robotd.toml`) span 6.7-9.7 rad/s and damping 0.40-0.80, from one 10 s free-motion recording (RMSE 0.35-1.3 deg). |
+| Joint angle bias (`joint_offset`) | +-0.025 rad (1.4 deg) per joint | Backlash and printed-part flex shift readings by about a degree with load direction (rig notes, 2026-11-30). The gripper position in the observation stays exact. |
+| Object sliding friction | 0.2-0.5 | Smooth cylinders (plastic cup, glass, aluminium rod) on a desk: textbook dry values, not measured. |
+| Object rolling friction | 1e-4 to 4e-4 m | Around the scene's 3e-4 (a free roll slows ~0.1 m/s per second at 3 cm radius). Not measured; timing a free roll on the desk would pin it down. |
+| Robot friction | 0.25-0.5 | Printed PLA against smooth plastic, metal or wood. Not measured. |
+| Gripper contact softness (`gripper_timeconst`) | 20-50 ms | The printed gripper's designed-in compliance; MuJoCo's default is 20 ms. A placeholder until characterised. |
+
+With friction randomised, the table's own friction is set to 0.1 sliding and 0 rolling, because MuJoCo takes the
+larger of two geoms' values. The object's values then govern its contact with the table, and the robot's govern its
+contact with both. Mass (30-300 g) and size were already randomised.
+
+Not randomised: noise on the object's observed state (a tracker's would depend on the tracker), joint velocity noise,
+table tilt, servo torque limits and kp. Code: `Sim.set_action_delay`, `set_servo_response_scale` and
+`set_contact_properties` (MuJoCo CPU backend: `backends/mujoco_geoms.py`, `core/setpoint.py`); the task's
+`_randomise`. Evaluation scripts: `elbows_learn/scripts/so101_catch_roll/` (`evaluate.py`, `examples.py`; `--rig`
+evaluates under the same randomisation).
+
+Results: pending (seeds 0-2 training).
 
 ## Open decisions
 

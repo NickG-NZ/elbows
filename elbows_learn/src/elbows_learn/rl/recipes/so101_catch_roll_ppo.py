@@ -81,15 +81,35 @@ SO101_CATCH_ROLL_PPO_V5 = Recipe(
     ppo=SO101_CATCH_ROLL_PPO_V4.ppo,
 )
 
+# Domain randomisation for the SO-101 rig: measured values plus a small margin. Sources in
+# .notes/research/rl-policies.md (v6).
+SO101_RIG_RANDOMISATION = {
+    # State age (robotd publishes at 100 Hz) + plan applied at robotd's next 100 Hz cycle + USB: ~2-22 ms measured.
+    "action_delay": (0.005, 0.03),
+    # A 30 FPS camera tracker: frame age up to 33 ms + ~5 ms delivery measured; exposure and USB not yet measured.
+    "object_delay": (0.02, 0.08),
+    # Per-joint fitted responses span 6.7-9.7 rad/s and damping 0.40-0.80, from one 10 s recording.
+    "servo_response_scale": 0.2,
+    # Backlash and calibration: readings shift by about a degree with load direction.
+    "joint_offset": 0.025,
+    # A smooth cylinder (plastic, glass, aluminium) on the desk, and printed PLA against it.
+    "object_friction": (0.2, 0.5),
+    "object_rolling_friction": (1e-4, 4e-4),
+    "robot_friction": (0.25, 0.5),
+    # The printed gripper's designed-in compliance: softer jaw contacts, uncharacterised.
+    "gripper_timeconst": (0.02, 0.05),
+}
+
 # v5 holds the arm much stiller once the object rests (0.7 rad/s against 1.9) but leans the gripper on the table to do
-# it (non-object contact in 52% of steps, against 1%). v6 raises the contact penalty so leaning stops paying.
+# it (non-object contact in 52% of steps, against 1%). v6 raises the contact penalty so leaning stops paying, and
+# trains under the rig's randomisation, toward a first test on the arm.
 SO101_CATCH_ROLL_PPO_V6 = Recipe(
     name="so101_catch_roll_ppo_v6",
     task="so101_catch_roll",
-    description="so101_catch_roll_ppo_v5 with a larger contact penalty.",
+    description="so101_catch_roll_ppo_v5 with a larger contact penalty, under the SO-101 rig's domain randomisation.",
     num_envs=128,
     eval_episodes=128,
-    task_kwargs={**SO101_CATCH_ROLL_PPO_V5.task_kwargs, "contact_penalty": 0.5},
+    task_kwargs={**SO101_CATCH_ROLL_PPO_V5.task_kwargs, "contact_penalty": 0.5, **SO101_RIG_RANDOMISATION},
     ppo=SO101_CATCH_ROLL_PPO_V5.ppo,
 )
 

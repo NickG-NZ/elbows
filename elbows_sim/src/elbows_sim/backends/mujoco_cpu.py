@@ -19,6 +19,7 @@ from ..core.sim import Sim
 from ..core.spec import SceneSpec
 from ..formats.urdf import urdf_links
 from .mujoco_bodies import FreeBody
+from .mujoco_geoms import GeomContacts
 from .mujoco_model import load_model
 
 
@@ -29,6 +30,7 @@ def servo_limits(actuators: list, field: str, default: float = 0.0) -> np.ndarra
 
 class MujocoSim(Sim):
     REQUIRES = "mujoco"
+    MAX_DELAY_CONTROL_STEPS = 2  # the longest command delay, in control steps
 
     def __init__(self, scene: SceneSpec, num_envs: int, device: str | torch.device | None = None):
         super().__init__(scene, num_envs, torch.device(device or "cpu"))
@@ -64,6 +66,10 @@ class MujocoSim(Sim):
             servo_limits(servos, "response_damping", default=1.0),
         )
         self._goal = np.zeros((num_envs, len(scene.actuated_joints)))
+        # Command delay (`set_action_delay`): each env's in physics steps, and the goals of the last control steps,
+        # newest first, for envs whose delay reaches back past the current one.
+        self._delay_substeps = np.zeros(num_envs, int)
+        self._goal_history = np.zeros((self.MAX_DELAY_CONTROL_STEPS + 1, num_envs, len(scene.actuated_joints)))
 
         limited = m.jnt_limited[jids].astype(bool)
         rng = m.jnt_range[jids]
@@ -84,6 +90,7 @@ class MujocoSim(Sim):
         for cam in scene.cameras:
             self._id(mujoco.mjtObj.mjOBJ_CAMERA, cam)
         self._bodies = {name: FreeBody(m, name, num_envs) for name in scene.bodies}
+        self._contacts = GeomContacts(m, num_envs)
 
         self._robot_body = np.zeros(m.nbody, bool)  # bodies that came from the URDF
         if scene.robot is not None:
@@ -119,6 +126,7 @@ class MujocoSim(Sim):
         """Write env `i`'s own body sizes and masses into the shared model before using it for that env."""
         for body in self._bodies.values():
             body.apply(self.model, i)
+        self._contacts.apply(self.model, i)
 
     def _sync(self) -> None:
         for i in self._dirty:
@@ -138,8 +146,10 @@ class MujocoSim(Sim):
         a = self._np(action.clamp(-1, 1))
         ctrl = self._ctrl_offset + np.where(a < 0, self._ctrl_gain_neg, self._ctrl_gain_pos) * a
         self._goal = ctrl
-        if self._profile.active:
-            return  # `step` moves the setpoints toward it
+        self._goal_history[1:] = self._goal_history[:-1]
+        self._goal_history[0] = ctrl
+        if self._profile.active or self._delay_substeps.any():
+            return  # `step` applies it, through the setpoints and after any delay
         for d, c in zip(self.datas, ctrl):
             d.ctrl[self._act_ids] = c
 
@@ -152,10 +162,14 @@ class MujocoSim(Sim):
     def step(self) -> None:
         self._sync()
         m = self.model
-        if self._profile.active:
+        if self._profile.active or self._delay_substeps.any():
             # The setpoint profile is open-loop in the goals, so each substep's setpoints can be computed up front
             # and each env stepped through all its substeps in turn.
-            substeps = [self._profile.step(self._goal, self.scene.physics_dt) for _ in range(self.scene.decimation)]
+            goals = [self._delayed_goal(substep) for substep in range(self.scene.decimation)]
+            if self._profile.active:
+                substeps = [self._profile.step(goal, self.scene.physics_dt) for goal in goals]
+            else:
+                substeps = goals
             for i, d in enumerate(self.datas):
                 self._use_env_model(i)
                 for setpoints in substeps:
@@ -168,6 +182,48 @@ class MujocoSim(Sim):
                     mujoco.mj_step(m, d)
         for d in self.datas:
             mujoco.mj_kinematics(m, d)  # mj_step leaves positions one substep stale; refresh frames
+
+    def _delayed_goal(self, substep: int) -> np.ndarray:
+        """The goal each env's servos see at physics step `substep` of this control step: the one set
+        `_delay_substeps` physics steps earlier."""
+        decimation = self.scene.decimation
+        age = np.maximum(np.ceil((self._delay_substeps - substep) / decimation).astype(int), 0)
+        return self._goal_history[age, np.arange(self.num_envs)]
+
+    def set_action_delay(self, env_ids: Int[Tensor, " num_ids"], delay: Float[Tensor, " num_ids"]) -> None:
+        substeps = np.rint(self._np(delay) / self.scene.physics_dt).astype(int)
+        longest = self.MAX_DELAY_CONTROL_STEPS * self.scene.decimation
+        if np.any(substeps < 0) or np.any(substeps > longest):
+            raise ValueError(f"action delays must be within [0, {longest * self.scene.physics_dt:.3f}] s")
+        self._delay_substeps[env_ids.tolist()] = substeps
+
+    def set_servo_response_scale(
+        self,
+        env_ids: Int[Tensor, " num_ids"],
+        frequency: Float[Tensor, "num_ids num_joints"],
+        damping: Float[Tensor, "num_ids num_joints"],
+    ) -> None:
+        if not self._profile.responding.any():
+            raise ValueError("no actuator in this scene has a response stage to scale")
+        self._profile.set_response(env_ids.tolist(), self._np(frequency), self._np(damping))
+
+    def set_contact_properties(
+        self,
+        name: str,
+        env_ids: Int[Tensor, " num_ids"],
+        friction: Float[Tensor, "num_ids 3"] | None = None,
+        timeconst: Float[Tensor, " num_ids"] | None = None,
+    ) -> None:
+        friction_np = None if friction is None else self._np(friction)
+        timeconst_np = None if timeconst is None else self._np(timeconst)
+        for k, i in enumerate(env_ids.tolist()):
+            self._contacts.set(
+                name,
+                i,
+                None if friction_np is None else friction_np[k],
+                None if timeconst_np is None else float(timeconst_np[k]),
+            )
+            self._dirty.add(i)
 
     def joint_pos(self) -> Float[Tensor, "num_envs num_joints"]:
         return self._tensor(np.stack([d.qpos[self._qpos_adr] for d in self.datas]))
@@ -235,6 +291,7 @@ class MujocoSim(Sim):
             return
         self._profile.reset(env_ids, positions)
         self._goal[env_ids] = positions
+        self._goal_history[:, env_ids] = positions
 
     def set_joint_state(
         self,

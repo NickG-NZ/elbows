@@ -25,6 +25,17 @@ With `settle_penalty`, the arm pays for joint speed in proportion to how settled
 the object moves, 1 once it is at rest on the table), so once the object stops, so does the arm. Holding the object
 still costs nothing.
 
+Domain randomisation, all off by default and drawn per episode, covers what we have measured or can bound about
+the real rig (`.notes/research/rl-policies.md`, v6, gives the sources):
+- `action_delay`: the command path's latency, from the policy's state reading to the servos seeing its goal.
+- `object_delay`: the age of the observed object state, as a camera tracker would give it (rounded to control steps).
+- `servo_response_scale`: each joint's fitted servo response (`actuators_robotd.toml`) varies by up to this fraction.
+- `joint_offset`: a constant bias on each observed joint angle, for backlash and calibration error.
+- `object_friction`, `object_rolling_friction`, `robot_friction`: friction coefficients of the object (a smooth
+  plastic or metal cylinder) and the printed robot. The table's own friction is then set low, so that the object's
+  values govern its contact with the table (MuJoCo takes the larger of the two geoms' values).
+- `gripper_timeconst`: contact softness of the gripper's jaws, for the compliance designed into the printed gripper.
+
 The task is left-right symmetric (`mirror_observation`): the arm's base yaw and wrist roll flip sign in the mirror
 image. The SO-101's gripper is not quite symmetric (one jaw is fixed), so the mirror image is approximate there.
 """
@@ -42,12 +53,18 @@ from torch import Tensor
 from ..core.sim import Sim
 from ..core.spec import SceneSpec, TensorSpec
 from ..core.task import Task
-from ..formats.urdf import urdf_joints
+from ..formats.urdf import urdf_joints, urdf_links
 from ..robots.so101 import so101_robot
 from ..scenes import ARM_TABLETOP_ROLL
 from .pose import GRIPPER_FRAME
 
 OBJECT = "object"
+TABLE = "table"
+# The SO-101's gripper bodies, both jaws (the fixed one is part of the gripper link).
+GRIPPER_BODIES = ("gripper_link", "moving_jaw_so101_v1_link")
+# The table's friction (sliding, torsional, rolling) when friction is randomised: below any object or robot value, so
+# theirs govern their contacts with the table.
+LOW_TABLE_FRICTION = (0.1, 0.0, 0.0)
 # The table top's extent in the scene (z = 0), metres.
 TABLE_X = (-0.12, 0.40)
 TABLE_Y = (-0.32, 0.32)
@@ -114,6 +131,15 @@ class So101CatchRoll(Task):
         contact_penalty: float = 0.0,
         # Per step, times the sum of squared joint speeds (rad/s), times the rest term; 0: off.
         settle_penalty: float = 0.0,
+        # Domain randomisation (see the module docstring), drawn per episode; the defaults leave everything fixed.
+        action_delay: tuple[float, float] = (0.0, 0.0),  # s
+        object_delay: tuple[float, float] = (0.0, 0.0),  # s, rounded to control steps
+        servo_response_scale: float = 0.0,  # response frequency and damping times U(1 - it, 1 + it), per joint
+        joint_offset: float = 0.0,  # rad, U(-it, it) per joint
+        object_friction: tuple[float, float] | None = None,  # sliding
+        object_rolling_friction: tuple[float, float] | None = None,  # m
+        robot_friction: tuple[float, float] | None = None,  # sliding
+        gripper_timeconst: tuple[float, float] | None = None,  # s; MuJoCo's default is 0.02
     ):
         robot = so101_robot(urdf, actuators, self_collision=self_collision)
         joints = urdf_joints(robot.urdf)
@@ -155,6 +181,16 @@ class So101CatchRoll(Task):
         self.approach_radius = approach_radius
         self.contact_penalty = contact_penalty
         self.settle_penalty = settle_penalty
+        self.action_delay = action_delay
+        control_dt = self.scene.physics_dt * self.scene.decimation
+        self.object_delay_steps = tuple(round(t / control_dt) for t in object_delay)  # control steps
+        self.servo_response_scale = servo_response_scale
+        self.joint_offset = joint_offset
+        self.object_friction = object_friction
+        self.object_rolling_friction = object_rolling_friction
+        self.robot_friction = robot_friction
+        self.gripper_timeconst = gripper_timeconst
+        self.robot_links = tuple(urdf_links(robot.urdf))
 
     @property
     def num_joints(self) -> int:
@@ -172,6 +208,10 @@ class So101CatchRoll(Task):
         self.approach_potential = torch.full((num_envs,), math.nan, device=device)
         # Each env's object: radius, half-length (m) and mass (kg).
         self.object_shape = torch.zeros(num_envs, 3, device=device)
+        # The object's state over the last control steps, newest first, and how many steps old each env observes it.
+        self.object_history = torch.zeros(self.object_delay_steps[1] + 1, num_envs, 13, device=device)
+        self.object_delay = torch.zeros(num_envs, dtype=torch.long, device=device)
+        self.observed_joint_offset = torch.zeros(num_envs, self.num_joints, device=device)
 
     def observation_spec(self) -> dict[str, TensorSpec]:
         return {"policy": TensorSpec((3 * self.num_joints + 3 + 15 + 3,))}
@@ -214,12 +254,58 @@ class So101CatchRoll(Task):
         # As if the previous step had held the start pose, so the first step's change isn't arbitrary.
         self.previous_action[env_ids] = sim.action_of(start)
         self.approach_potential[env_ids] = math.nan
+        self._randomise(sim, env_ids, rng)
+        self.object_history[:, env_ids] = sim.body_state(OBJECT)[env_ids].to(self.device)
+
+    def _randomise(self, sim: Sim, env_ids: Int[Tensor, " num_ids"], rng: torch.Generator) -> None:
+        """Draw this episode's domain randomisation. Draws nothing for what is off, so seeds keep their episodes."""
+        n = len(env_ids)
+
+        def uniform(bounds: tuple[float, float], *shape: int) -> Tensor:
+            return bounds[0] + (bounds[1] - bounds[0]) * torch.rand(*shape if shape else (n,), generator=rng)
+
+        if self.action_delay != (0.0, 0.0):
+            sim.set_action_delay(env_ids, uniform(self.action_delay).to(sim.device))
+        if self.object_delay_steps != (0, 0):
+            low, high = self.object_delay_steps
+            self.object_delay[env_ids] = torch.randint(low, high + 1, (n,), generator=rng).to(self.device)
+        if self.servo_response_scale:
+            spread = (1 - self.servo_response_scale, 1 + self.servo_response_scale)
+            frequency, damping = uniform(spread, n, self.num_joints), uniform(spread, n, self.num_joints)
+            sim.set_servo_response_scale(env_ids, frequency.to(sim.device), damping.to(sim.device))
+        if self.joint_offset:
+            offset = uniform((-self.joint_offset, self.joint_offset), n, self.num_joints)
+            self.observed_joint_offset[env_ids] = offset.to(self.device)
+        if self.object_friction or self.object_rolling_friction or self.robot_friction:
+            table = torch.tensor(LOW_TABLE_FRICTION).expand(n, 3)
+            sim.set_contact_properties(TABLE, env_ids, friction=table.to(sim.device))
+        if self.object_friction or self.object_rolling_friction:
+            sliding = uniform(self.object_friction) if self.object_friction else torch.full((n,), 0.8)
+            rolling = uniform(self.object_rolling_friction) if self.object_rolling_friction else torch.full((n,), 3e-4)
+            friction = torch.stack([sliding, torch.full((n,), 0.005), rolling], dim=-1)
+            sim.set_contact_properties(OBJECT, env_ids, friction=friction.to(sim.device))
+        if self.robot_friction:
+            # Torsional and rolling friction don't apply to the robot's 3-dimensional contacts.
+            friction = torch.stack([uniform(self.robot_friction), torch.zeros(n), torch.zeros(n)], dim=-1)
+            for link in self.robot_links:
+                sim.set_contact_properties(link, env_ids, friction=friction.to(sim.device))
+        if self.gripper_timeconst:
+            timeconst = uniform(self.gripper_timeconst).to(sim.device)
+            for body in GRIPPER_BODIES:
+                sim.set_contact_properties(body, env_ids, timeconst=timeconst)
+
+    def advance(self, sim: Sim) -> None:
+        if len(self.object_history) > 1:
+            self.object_history = torch.cat([sim.body_state(OBJECT)[None].to(self.device), self.object_history[:-1]])
 
     # --- observation ---------------------------------------------------------------------------------------------
     def observe(self, sim: Sim) -> dict[str, Float[Tensor, "num_envs obs_dim"]]:
-        positions = (sim.joint_pos() - self.joint_middle) / self.joint_half_range
+        positions = (sim.joint_pos() + self.observed_joint_offset - self.joint_middle) / self.joint_half_range
         gripper = sim.frame_pos(GRIPPER_FRAME)
-        state = sim.body_state(OBJECT)
+        if len(self.object_history) > 1:
+            state = self.object_history[self.object_delay, torch.arange(self.num_envs, device=self.device)]
+        else:
+            state = sim.body_state(OBJECT)
         object_position, quaternion, velocity, angular_velocity = (
             state[:, :3],
             state[:, 3:7],

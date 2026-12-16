@@ -129,6 +129,34 @@ class Sim(ABC):
 
     # --- sensors ---------------------------------------------------------------------------------
     @abstractmethod
+    def set_action_delay(self, env_ids: Int[Tensor, " num_ids"], delay: Float[Tensor, " num_ids"]) -> None:
+        """Delay each env's actions by `delay` seconds (rounded to physics steps) before its actuators see them:
+        the latency of a robot's command path. Backends may cap it (MuJoCo CPU: two control steps)."""
+        raise NotImplementedError(f"{type(self).__name__} does not delay actions")
+
+    def set_servo_response_scale(
+        self,
+        env_ids: Int[Tensor, " num_ids"],
+        frequency: Float[Tensor, "num_ids num_joints"],
+        damping: Float[Tensor, "num_ids num_joints"],
+    ) -> None:
+        """Scale each env's position-servo response (`PositionServo.response_frequency` and `response_damping`)
+        from the actuators' own values, joint by joint."""
+        raise NotImplementedError(f"{type(self).__name__} does not vary servo responses")
+
+    def set_contact_properties(
+        self,
+        name: str,
+        env_ids: Int[Tensor, " num_ids"],
+        friction: Float[Tensor, "num_ids 3"] | None = None,
+        timeconst: Float[Tensor, " num_ids"] | None = None,
+    ) -> None:
+        """Set each env's contact properties for a geom, or all of a body's geoms, by name: friction (sliding,
+        torsional, rolling) and the contact time constant (s; larger is softer). None leaves one unchanged. Two
+        geoms in contact combine their values as the simulator does (MuJoCo: the larger friction, the mean time
+        constant)."""
+        raise NotImplementedError(f"{type(self).__name__} does not vary contact properties")
+
     def render(
         self, camera: str, env_ids: Int[Tensor, " num_ids"] | None = None, width: int = 256, height: int = 256
     ) -> UInt8[Tensor, "num_ids height width 3"]:

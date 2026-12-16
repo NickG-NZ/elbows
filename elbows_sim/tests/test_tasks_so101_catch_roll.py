@@ -220,3 +220,98 @@ def test_settle_penalty_charges_arm_motion_only_once_the_object_rests():
     assert torch.all(costs["rolling"] < 0.01 * costs["still"]), "while the object rolls, arm motion is free"
     for env in (shaped, plain):
         env.close()
+
+
+def test_action_delay_holds_back_the_command():
+    """One control step of delay: for that step the arm moves exactly as if it had been told to hold (env 2), then
+    it follows the command."""
+    env = make_env(start_noise=0.0)
+    env.reset(seed=0)
+    ids = torch.arange(N)
+    delay = torch.zeros(N)
+    delay[1] = env.sim.control_dt
+    env.sim.set_action_delay(ids, delay)
+    hold = env.sim.action_of(env.sim.joint_pos())
+    command = hold + 0.3
+    command[2] = hold[2]
+    trajectory = []
+    for _ in range(3):
+        env.sim.set_action(command)
+        env.sim.step()
+        trajectory.append(env.sim.joint_pos())
+    off_hold = [(q - q[2]).abs().sum(-1) for q in trajectory]  # each env's distance from the holding env
+    assert off_hold[0][1] < 1e-6 < off_hold[0][0]
+    assert off_hold[2][1] > 1e-4
+    env.close()
+
+
+def test_servo_response_scale_slows_the_response():
+    env = make_env(start_noise=0.0)
+    env.reset(seed=0)
+    ids = torch.arange(N)
+    scale = torch.ones(N, 6)
+    scale[1] = 0.5
+    env.sim.set_servo_response_scale(ids, scale, torch.ones(N, 6))
+    start = env.sim.joint_pos()
+    for _ in range(5):
+        env.sim.set_action(env.sim.action_of(start) + 0.3)
+        env.sim.step()
+    moved = (env.sim.joint_pos() - start).abs().sum(-1)
+    assert moved[1] < 0.6 * moved[0]
+    env.close()
+
+
+def test_sliding_friction_differs_per_env():
+    """A cylinder pushed along its own axis slides rather than rolls; it stops sooner on higher friction."""
+    env = make_env()
+    env.reset(seed=0)
+    ids = torch.arange(N)
+    env.sim.set_body_size_and_mass(OBJECT, ids, torch.tensor([0.03, 0.05, 0.0]).repeat(N, 1), torch.full((N,), 0.1))
+    env.sim.set_contact_properties("table", ids, friction=torch.tensor([0.1, 0.0, 0.0]).repeat(N, 1))
+    friction = torch.tensor([0.2, 0.005, 3e-4]).repeat(N, 1)
+    friction[1, 0] = 0.5
+    env.sim.set_contact_properties(OBJECT, ids, friction=friction)
+    axis = torch.tensor([[1.0, 0.0, 0.0]]).repeat(N, 1)
+    state = torch.cat(
+        [
+            torch.tensor([0.0, 0.25, 0.03]).repeat(N, 1),
+            horizontal_axis_quaternion(axis),
+            torch.tensor([0.6, 0.0, 0.0]).repeat(N, 1),
+            torch.zeros(N, 3),
+        ],
+        dim=-1,
+    )
+    env.sim.set_body_state(OBJECT, ids, state)
+    env.sim.step()
+    before = env.sim.body_state(OBJECT)[:, 7]
+    for _ in range(5):  # 0.1 s: sliding decelerates at friction * g (noisy step to step, so averaged)
+        env.sim.step()
+    friction_seen = (before - env.sim.body_state(OBJECT)[:, 7]) / (9.81 * 0.1)
+    torch.testing.assert_close(friction_seen[:2], torch.tensor([0.2, 0.5]), atol=0.05, rtol=0)
+    env.close()
+
+
+def test_object_delay_shows_an_older_state():
+    """With the object observed two control steps late, the observed position is where it was two steps ago."""
+    env = make_env(object_delay=(0.04, 0.04))
+    task = env.task
+    j = task.num_joints
+    positions = [env.reset(seed=0)["policy"][:, 3 * j + 3 : 3 * j + 6]]
+    true = [env.sim.body_state(OBJECT)[:, :3]]
+    hold = env.sim.action_of(env.sim.joint_pos())
+    for _ in range(4):
+        positions.append(env.step(hold).obs["policy"][:, 3 * j + 3 : 3 * j + 6])
+        true.append(env.sim.body_state(OBJECT)[:, :3])
+    torch.testing.assert_close(positions[4], true[2], atol=1e-6, rtol=0)
+    torch.testing.assert_close(positions[1], true[0], atol=1e-6, rtol=0)  # no older state yet: the reset one
+    assert (positions[4] - true[4]).norm(dim=-1).max() > 1e-3
+    env.close()
+
+
+def test_randomisation_off_draws_the_same_episodes():
+    """Randomisation draws nothing when off, so fixed-seed evaluations keep their episodes."""
+    plain = make_env()
+    explicit = make_env(action_delay=(0.0, 0.0), servo_response_scale=0.0, joint_offset=0.0)
+    torch.testing.assert_close(plain.reset(seed=3)["policy"], explicit.reset(seed=3)["policy"])
+    plain.close()
+    explicit.close()
