@@ -2,7 +2,7 @@
 
 Can we train a manipulation policy with RL on top of a pretrained vision backbone, starting from behavior cloning (BC) where that helps? This tests hypothesis 2 in the [overview](overview.md): RL in a good simulator lets robots discover better strategies. It also practises RL post-training of a pretrained policy.
 
-Status (2026-12-10): privileged-state PPO teachers for `so101_catch_roll` trained (run 1, v2-v6; results below).
+Status (2026-12-15): privileged-state PPO teachers for `so101_catch_roll` trained (run 1, v2-v6; results below).
 v4 is the best: 89% at rest, 7% fell, almost no table contact; 83% under the rig's domain randomisation. v5's
 settle penalty calmed the arm but cost success; v6 (v5 under randomisation, 3 seeds) reached 69-75% under it. No vision
 student yet.
