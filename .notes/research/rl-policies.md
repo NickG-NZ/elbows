@@ -234,6 +234,18 @@ table tilt, servo torque limits and kp. Code: `Sim.set_action_delay`, `set_servo
 `_randomise`. Evaluation scripts: `elbows_learn/scripts/so101_catch_roll/` (`evaluate.py`, `examples.py`; `--rig`
 evaluates under the same randomisation).
 
+Under this randomisation, with the arm held still, 30% of rolls end at rest (12% nominal). The cause is lower sliding
+friction alone (0.2-0.5: 33%; 0.8 with the table lowered: 13%; rolling friction alone: 13%). In MuJoCo the
+rolling resistance couples to the sliding coefficient: an untouched roll keeps 87% of its speed after 0.5 s at
+sliding 0.2, against 95% at 0.8, and slips ~3%. Real rolling resistance barely depends on sliding friction, so the
+object-friction draw in effect also widens the roll's deceleration, and on average makes episodes easier. Fix once
+a free roll on the desk is timed: draw the measured deceleration and set the rolling coefficient to match it at each
+sliding draw (or test whether elliptic friction cones decouple them).
+
+v4 and v5 under the same randomisation (`evaluate.py --rig`, 256 starts, 3 s; nominal in brackets): v4 83% at rest
+(89%), 12% fell (7%); v5 47% (80%), 39% fell (11%). v4's barrier is robust; v5's pinning depends on the exact
+friction and contact softness it trained with. With the object at rest, v4's arm moves at 2.25 rad/s (1.95 nominal).
+
 Results: pending (seeds 0-2 training).
 
 ## Open decisions
