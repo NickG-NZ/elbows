@@ -84,6 +84,11 @@ Start on `reach` from pixels. It trains from state in about a minute, so it isol
 
 Code would go in `elbows_learn/rl/` (encoder-agnostic actor-critic, image rollout buffer, BC and DAgger losses), with a pixel observation option on `Reach` and new recipes.
 
+**Direction: bootstrap RL from human videos (Nick, 2026-12-16).** Use videos of people doing a task to build the sim
+environment for it (scene, objects and their motion), and to start RL by imitating the human's motion. RL then does
+most of the learning from there. This links hypothesis 3 in the [overview](overview.md), people demonstrating with
+their own hands, with hypothesis 6, that most learning should come from RL: imitation only provides the starting point.
+
 ## Ablations
 
 Run all of them on pixel `reach`, scored by eval success rate and frames to reach it.
