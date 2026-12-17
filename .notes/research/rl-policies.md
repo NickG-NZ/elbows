@@ -2,15 +2,16 @@
 
 Can we train a manipulation policy with RL on top of a pretrained vision backbone, starting from behavior cloning (BC) where that helps? This tests hypothesis 2 in the [overview](overview.md): RL in a good simulator lets robots discover better strategies. It also practises RL post-training of a pretrained policy.
 
-Status (2026-12-15): privileged-state PPO teachers for `so101_catch_roll` trained (run 1, v2-v6; results below).
+Status (2026-12-17): privileged-state PPO teachers for `so101_catch_roll` trained (run 1, v2-v7; results below).
 v4 is the best: 89% at rest, 7% fell, almost no table contact; 83% under the rig's domain randomisation. v5's
-settle penalty calmed the arm but cost success; v6 (v5 under randomisation, 3 seeds) reached 69-75% under it. No vision
-student yet.
+settle penalty calmed the arm but cost success; v6 (v5 under randomisation, 3 seeds) reached 69-75% under it, v7 (v4's
+reward under randomisation) 55-75%. Every randomised run was stopped early by the plateau rule while still improving.
+No vision student yet.
 
 Code:
 - Task and scene: `elbows_sim/src/elbows_sim/tasks/so101_catch_roll.py`, `scenes/arm_tabletop_roll.xml`; per-env
   object size and mass in `backends/mujoco_bodies.py`.
-- Training: generic PPO in `elbows_learn/src/elbows_learn/rl/`; recipes `so101_catch_roll_ppo`, `_v2` to `_v6` and `_smoke` in
+- Training: generic PPO in `elbows_learn/src/elbows_learn/rl/`; recipes `so101_catch_roll_ppo`, `_v2` to `_v7` and `_smoke` in
   `elbows_learn/src/elbows_learn/rl/recipes/so101_catch_roll_ppo.py`.
 - Runs (local): `runs/so101_catch_roll_ppo<version>-s<seed>/`. Evaluation and example videos:
   `elbows_learn/scripts/so101_catch_roll/`.
@@ -273,6 +274,33 @@ Results (2026-12-15). Each seed plateau-stopped at 7-11M steps. 256 starts, 3 s 
 - Confounded: v6 changed three things from v4 (settle penalty, contact penalty 0.5, randomisation). v5 already
   showed the settle penalty costing ~9 points nominally.
 - Example videos (seed 1, under the randomisation): [grid](../../runs/so101_catch_roll_ppo_v6-s1/examples/grid.mp4), [stills](../../runs/so101_catch_roll_ppo_v6-s1/examples/contact_sheet.png).
+
+### v7 (2026-12-17): v4's reward under the randomisation, three seeds
+
+v4's reward (no settle penalty, contact penalty 0.2) under v6's randomisation, with object sliding friction widened to
+0.2-1.0 so the nominal 0.8 is inside it. Tests whether v6's losses came from its reward or from the randomisation.
+Trained on Modal (`elbows_learn/scripts/rl_modal_train.py`, one CPU container per seed); each seed plateau-stopped at
+7.8-9.4M steps. Evaluated as v6 (`--rig` keeps v6's 0.2-0.5 friction range). 256 starts, 3 s episodes:
+
+| Policy | Rig: at rest | Rig: fell (untouched) | Nominal: at rest | Nominal: still moving | Non-object contact (rig) | Arm with object at rest (rig, 4 s) |
+|---|---|---|---|---|---|---|
+| v4 | **83%** | 12% (4%) | **89%** | 4% | 1% of steps | 2.25 rad/s; 29% set moving again |
+| v6 seed 1 | 75% | 11% (6%) | 64% | 22% | 5% | 0.77 rad/s; 36% |
+| v7 seed 0 | 60% | 20% (8%) | 46% | 34% | 2% | 4.25 rad/s; 52% |
+| v7 seed 1 | 75% | 12% (5%) | 57% | 31% | 4% | 3.45 rad/s; 33% |
+| v7 seed 2 | 55% | 30% (9%) | 41% | 26% | 18% | 2.15 rad/s; 30% |
+
+- v7 is no better than v6, and worse than v4 in both conditions. Going back to v4's reward did not recover v4's
+  success, so v6's losses were not mainly its reward.
+- Widening the friction range did not help nominally: v7 does worse there than v6. Many nominal episodes end with the
+  object still moving (26-34%), because the arm keeps knocking it; without the settle penalty v7's arm is restless
+  once the object rests (2.2-4.3 rad/s).
+- Likely main confound: early stopping. v4 ran 4,000 iterations (16M steps) and was still improving at 2,000 (training
+  success 65%, then 80% by 4,000). Every randomised run stopped at 1,800-2,650 iterations with training success still
+  rising (v7: 0.54, 0.60, 0.45 at the stop). Evaluation under randomisation is noisier (128 episodes, random draws),
+  so one lucky early evaluation can hold the best score for the 15-evaluation patience.
+- Next: train under the randomisation without the plateau stop (or with a much longer patience and more evaluation
+  episodes), and fine-tune v4 under the randomisation instead of starting from scratch.
 
 ## Open decisions
 
