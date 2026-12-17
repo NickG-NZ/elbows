@@ -2,6 +2,10 @@
 
 Can we train a manipulation policy with RL on top of a pretrained vision backbone, starting from behavior cloning (BC) where that helps? This tests hypothesis 2 in the [overview](overview.md): RL in a good simulator lets robots discover better strategies. It also practises RL post-training of a pretrained policy.
 
+The core strategy is to **bootstrap RL from human videos**: a video of a person doing a task sets up the sim
+environment and gives RL its starting motion, and RL does the rest (see [Strategy](#strategy-bootstrap-rl-from-human-videos)).
+Everything else in this note, from privileged teachers to vision students, is the RL half of that pipeline.
+
 Status (2026-12-17): privileged-state PPO teachers for `so101_catch_roll` trained (run 1, v2-v7; results below).
 v4 is the best: 89% at rest, 7% fell, almost no table contact; 83% under the rig's domain randomisation. v5's
 settle penalty calmed the arm but cost success; v6 (v5 under randomisation, 3 seeds) reached 69-75% under it, v7 (v4's
@@ -19,6 +23,21 @@ Code:
   alongside the other reactive models. RL recipes live in `rl/recipes/`; where non-RL recipes go is open.
 
 Overlaps the [System 1](system-1.md) stabilization goal: catching a rolling cylinder is one of its examples.
+
+## Strategy: bootstrap RL from human videos
+
+Set by Nick on 2026-12-16. This is a core part of the plan, not a side direction:
+
+1. **Video to sim.** A video of a person doing the task defines the sim environment: the scene, the objects and how
+   they move.
+2. **Video to a starting policy.** RL starts by imitating the person's motion, retargeted to the robot.
+3. **RL does most of the learning.** Imitation only provides the starting point. RL in sim then finds the strategy the
+   robot can actually execute, which may differ from the human's.
+
+This joins hypothesis 3 in the [overview](overview.md) (people demonstrating with their own hands, without
+teleoperation, especially for fast maneuvers) with hypothesis 6 (most learning comes from RL, not BC). The work so far
+builds the RL half on hand-written tasks: privileged teachers (`so101_catch_roll`), then vision students and
+sim-to-real. Judge each piece by whether it will work when the task, scene and starting motion come from a video.
 
 ## How vision RL post-training is usually done
 
@@ -81,14 +100,11 @@ Start on `reach` from pixels. It trains from state in about a minute, so it isol
 1. **State teacher.** PPO from state, as in the existing `reach_ppo` recipe.
 2. **Vision student.** Encoder plus a small head (spatial softmax or MLP), with joint state as an extra input. Use a random-shift augmentation each step (from DrQ). Distill from the teacher with BC, then DAgger.
 3. **End-to-end comparison arm.** Start from BC on teacher demos, then PPO through the encoder with an asymmetric critic: the actor sees pixels, the critic sees privileged state. A decaying BC loss keeps early RL from erasing the warm start. A fine-tuned backbone trains at about 10× lower learning rate than the head.
-4. **Hardware stage, later.** HIL-SERL-style or residual RL on top of the sim-trained or BC policy, with an image-classifier reward. Every real rollout needs Nick present.
+4. **Bootstrap from human video.** Replace the hand-written task and the teacher's from-scratch start with a sim
+   environment and an imitated starting motion taken from a video ([Strategy](#strategy-bootstrap-rl-from-human-videos)).
+5. **Hardware stage, later.** HIL-SERL-style or residual RL on top of the sim-trained or BC policy, with an image-classifier reward. Every real rollout needs Nick present.
 
 Code would go in `elbows_learn/rl/` (encoder-agnostic actor-critic, image rollout buffer, BC and DAgger losses), with a pixel observation option on `Reach` and new recipes.
-
-**Direction: bootstrap RL from human videos (Nick, 2026-12-16).** Use videos of people doing a task to build the sim
-environment for it (scene, objects and their motion), and to start RL by imitating the human's motion. RL then does
-most of the learning from there. This links hypothesis 3 in the [overview](overview.md), people demonstrating with
-their own hands, with hypothesis 6, that most learning should come from RL: imitation only provides the starting point.
 
 ## Ablations
 
