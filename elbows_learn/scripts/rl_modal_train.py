@@ -4,8 +4,8 @@
 
 Each seed lands in runs/<recipe>-s<seed>/ with its log in runs/<recipe>-s<seed>.log, as local training writes them.
 `--train-args` passes extra `elbows-learn train` options (e.g. "--steps 60000 --num-envs 32"). The runs also stay on
-the `elbows-rl-runs` volume. The MuJoCo CPU backend steps its envs on one core, so the speed-up is from seeds running
-side by side without sharing a machine.
+the `elbows-rl-runs` volume. Each container steps its MuJoCo envs on 4 threads (ELBOWS_SIM_THREADS) with cores to spare
+for the policy and task code.
 """
 
 import shlex
@@ -28,13 +28,13 @@ image = (
     .uv_pip_install(
         "mujoco==4.0.1", "numpy==2.2.6", "jaxtyping==0.3.11", "matplotlib==3.11.2", "imageio[ffmpeg]==2.38.1"
     )
-    .env({"MUJOCO_GL": "osmesa", "PYOPENGL_PLATFORM": "osmesa", "PYTHONPATH": "/opt/elbows"})
+    .env({"MUJOCO_GL": "osmesa", "PYOPENGL_PLATFORM": "osmesa", "PYTHONPATH": "/opt/elbows", "ELBOWS_SIM_THREADS": "4"})
     .add_local_dir(REPO / "elbows_sim/src/elbows_sim", "/opt/elbows/elbows_sim", ignore=["**/__pycache__/**"])
     .add_local_dir(REPO / "elbows_learn/src/elbows_learn", "/opt/elbows/elbows_learn", ignore=["**/__pycache__/**"])
 )
 
 
-@app.function(image=image, volumes={str(RUNS): runs_volume}, cpu=4.0, memory=8192, timeout=8 * 3600)
+@app.function(image=image, volumes={str(RUNS): runs_volume}, cpu=6.0, memory=8192, timeout=8 * 3600)
 def train(recipe: str, seed: int, train_args: list[str]) -> tuple[int, int, str]:
     """Train one seed into the volume; returns the seed, the exit code and the end of the log."""
     name = f"{recipe}-s{seed}"

@@ -1,10 +1,16 @@
-"""MuJoCo CPU backend: one MjModel, one MjData per env, stepped in a Python loop.
+"""MuJoCo CPU backend: one MjData per env, stepped in groups on a few threads, each with its own MjModel copy.
 
 This is the reference backend. It runs anywhere (including macOS) and is fast enough for small
 state-based tasks with tens to hundreds of envs. For thousands of envs on a GPU, use `mjx.py`.
+MuJoCo releases Python's GIL while it steps, so the threads run the physics in parallel. ELBOWS_SIM_THREADS sets
+their number (default up to 4); each env is stepped the same way on any number of threads.
 """
 
 from __future__ import annotations
+
+import copy
+import os
+from concurrent.futures import ThreadPoolExecutor
 
 import mujoco
 import numpy as np
@@ -26,6 +32,13 @@ from .mujoco_model import load_model
 def servo_limits(actuators: list, field: str, default: float = 0.0) -> np.ndarray:
     """Each joint's setpoint setting `field` if a position servo drives it, else `default` (off)."""
     return np.array([getattr(a, field) if isinstance(a, PositionServo) else default for a in actuators])
+
+
+def stepping_threads(num_envs: int) -> int:
+    """How many threads step the envs: ELBOWS_SIM_THREADS, else up to 4 (more gained little on an M-series Mac)."""
+    requested = os.environ.get("ELBOWS_SIM_THREADS")
+    threads = int(requested) if requested else min(4, os.cpu_count() or 1)
+    return max(1, min(threads, num_envs))
 
 
 class MujocoSim(Sim):
@@ -99,8 +112,16 @@ class MujocoSim(Sim):
                 if bid >= 0:
                     self._robot_body[bid] = True
 
+        # One model copy per stepping thread, each stepping its own group of envs.
+        threads = stepping_threads(num_envs)
+        self._thread_models = [m, *(copy.copy(m) for _ in range(threads - 1))]
+        self._env_groups = [group.tolist() for group in np.array_split(np.arange(num_envs), threads)]
+        self._pool = ThreadPoolExecutor(threads) if threads > 1 else None
+
         self._renderers: dict[tuple[int, int], mujoco.Renderer] = {}
         self._dirty: set[int] = set()
+        # Each free body's state in every env, as read since the last step; `_sync` refreshes the envs changed since.
+        self._body_states: dict[str, np.ndarray] = {}
         for d in self.datas:
             mujoco.mj_forward(m, d)
 
@@ -122,16 +143,20 @@ class MujocoSim(Sim):
             raise ValueError(f"joint {name!r} needs exactly one actuator, found {len(ids)}")
         return ids[0]
 
-    def _use_env_model(self, i: int) -> None:
-        """Write env `i`'s own body sizes and masses into the shared model before using it for that env."""
+    def _use_env_model(self, i: int, model: mujoco.MjModel | None = None) -> None:
+        """Write env `i`'s own body sizes, masses and contact properties into `model` (default: the main one) before
+        using it for that env."""
+        model = self.model if model is None else model
         for body in self._bodies.values():
-            body.apply(self.model, i)
-        self._contacts.apply(self.model, i)
+            body.apply(model, i)
+        self._contacts.apply(model, i)
 
     def _sync(self) -> None:
         for i in self._dirty:
             self._use_env_model(i)
             mujoco.mj_forward(self.model, self.datas[i])
+            for name, states in self._body_states.items():
+                states[i] = self._bodies[name].state(self.datas[i])
         self._dirty.clear()
 
     def _tensor(self, arr: np.ndarray) -> torch.Tensor:
@@ -161,7 +186,6 @@ class MujocoSim(Sim):
 
     def step(self) -> None:
         self._sync()
-        m = self.model
         if self._profile.active or self._delay_substeps.any():
             # The setpoint profile is open-loop in the goals, so each substep's setpoints can be computed up front
             # and each env stepped through all its substeps in turn.
@@ -170,18 +194,26 @@ class MujocoSim(Sim):
                 substeps = [self._profile.step(goal, self.scene.physics_dt) for goal in goals]
             else:
                 substeps = goals
-            for i, d in enumerate(self.datas):
-                self._use_env_model(i)
-                for setpoints in substeps:
-                    d.ctrl[self._act_ids] = setpoints[i]
-                    mujoco.mj_step(m, d)
         else:
-            for i, d in enumerate(self.datas):
-                self._use_env_model(i)
-                for _ in range(self.scene.decimation):
-                    mujoco.mj_step(m, d)
-        for d in self.datas:
-            mujoco.mj_kinematics(m, d)  # mj_step leaves positions one substep stale; refresh frames
+            substeps = [None] * self.scene.decimation
+        if self._pool is None:
+            self._step_group(self.model, self._env_groups[0], substeps)
+        else:
+            groups = [(model, group, substeps) for model, group in zip(self._thread_models, self._env_groups)]
+            list(self._pool.map(lambda args: self._step_group(*args), groups))
+        self._body_states.clear()
+
+    def _step_group(self, model: mujoco.MjModel, env_ids: list[int], substeps: list[np.ndarray | None]) -> None:
+        """Step envs `env_ids` through one control step with `model`, setting their controls to each substep's
+        setpoints (None: leave them)."""
+        for i in env_ids:
+            d = self.datas[i]
+            self._use_env_model(i, model)
+            for setpoints in substeps:
+                if setpoints is not None:
+                    d.ctrl[self._act_ids] = setpoints[i]
+                mujoco.mj_step(model, d)
+            mujoco.mj_kinematics(model, d)  # mj_step leaves positions one substep stale; refresh frames
 
     def _delayed_goal(self, substep: int) -> np.ndarray:
         """The goal each env's servos see at physics step `substep` of this control step: the one set
@@ -314,8 +346,10 @@ class MujocoSim(Sim):
 
     def body_state(self, name: str) -> Float[Tensor, "num_envs 13"]:
         self._sync()
-        body = self._bodies[name]
-        return self._tensor(np.stack([body.state(d) for d in self.datas]))
+        if name not in self._body_states:
+            body = self._bodies[name]
+            self._body_states[name] = np.stack([body.state(d) for d in self.datas])
+        return self._tensor(self._body_states[name])
 
     def set_body_state(self, name: str, env_ids: Int[Tensor, " num_ids"], state: Float[Tensor, "num_ids 13"]) -> None:
         body, state = self._bodies[name], self._np(state)
@@ -352,6 +386,8 @@ class MujocoSim(Sim):
         return torch.as_tensor(np.stack(frames), device=self.device)
 
     def close(self) -> None:
+        if self._pool is not None:
+            self._pool.shutdown()
         for r in self._renderers.values():
             r.close()
         self._renderers.clear()

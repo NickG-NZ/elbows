@@ -1,8 +1,8 @@
 """Free bodies (`SceneSpec.bodies`) in a MuJoCo model: their state, and a size and mass for each env.
 
-All envs share one MjModel (a copy per env would cost tens of MB each for a meshed robot). A body whose size or
-mass an env changed keeps that env's values here, and `apply` writes them into the shared model before the
-backend steps, forwards or renders that env.
+Envs share an MjModel (a copy per env would cost tens of MB each for a meshed robot); the backend keeps one copy per
+stepping thread. A body whose size or mass an env changed keeps that env's values here, and `apply` writes them into
+a model before the backend steps, forwards or renders that env with it.
 """
 
 from __future__ import annotations
@@ -73,8 +73,8 @@ class FreeBody:
         self.size = np.tile(model.geom_size[self.geom], (num_envs, 1))
         self.mass = np.full(num_envs, float(model.body_mass[self.body]))
         self.custom = np.zeros(num_envs, bool)
-        # Whose values the shared model holds now: an env index, or -1 for the model's own.
-        self.applied = -1
+        # Whose values each model holds now, by `id(model)`: an env index, or -1 for the model's own (the default).
+        self.applied: dict[int, int] = {}
         self.default = (self.size[0].copy(), float(self.mass[0]))
 
     # --- state ---------------------------------------------------------------------------------------------------
@@ -104,17 +104,18 @@ class FreeBody:
         self.size[env, : self.size_dims] = size[: self.size_dims]
         self.mass[env] = mass
         self.custom[env] = True
-        if self.applied == env:
-            self.applied = -2  # stale: rewrite on the next `apply`
+        for model_id, applied in self.applied.items():
+            if applied == env:
+                self.applied[model_id] = -2  # stale: rewrite on the next `apply`
 
     @property
     def size_dims(self) -> int:
         return {"sphere": 1, "cylinder": 2, "box": 3}[self.kind]
 
     def apply(self, model: mujoco.MjModel, env: int) -> None:
-        """Make the shared model hold env `env`'s size and mass for this body."""
+        """Make `model` hold env `env`'s size and mass for this body."""
         source = env if self.custom[env] else -1
-        if source == self.applied:
+        if source == self.applied.get(id(model), -1):
             return
         size, mass = (self.size[env], float(self.mass[env])) if source >= 0 else self.default
         inertia = solid_inertia(self.kind, size, mass)
@@ -137,4 +138,4 @@ class FreeBody:
         model.dof_M0[self.qvel : self.qvel + 3] = mass
         model.dof_M0[self.qvel + 3 : self.qvel + 6] = inertia
         model.dof_length[self.qvel + 3 : self.qvel + 6] = model.geom_rbound[g]
-        self.applied = source
+        self.applied[id(model)] = source
