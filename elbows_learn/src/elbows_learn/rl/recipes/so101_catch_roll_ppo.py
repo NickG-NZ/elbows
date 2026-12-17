@@ -113,6 +113,20 @@ SO101_CATCH_ROLL_PPO_V6 = Recipe(
     ppo=SO101_CATCH_ROLL_PPO_V5.ppo,
 )
 
+# v6 reached 69-75% at rest under the randomisation across three seeds, below v4's 83% there without training under it,
+# and 51-64% at nominal friction, which lies outside v6's object friction range. v7 tests whether v4's reward keeps its
+# success under the randomisation: no settle penalty, the contact penalty back to 0.2, and object sliding friction
+# widened to include the nominal 0.8.
+SO101_CATCH_ROLL_PPO_V7 = Recipe(
+    name="so101_catch_roll_ppo_v7",
+    task="so101_catch_roll",
+    description="so101_catch_roll_ppo_v4 under the SO-101 rig's domain randomisation, object friction widened to 0.2-1.0.",
+    num_envs=128,
+    eval_episodes=128,
+    task_kwargs={**SO101_CATCH_ROLL_PPO_V4.task_kwargs, **SO101_RIG_RANDOMISATION, "object_friction": (0.2, 1.0)},
+    ppo=SO101_CATCH_ROLL_PPO_V4.ppo,
+)
+
 SO101_CATCH_ROLL_PPO_SMOKE = Recipe(
     name="so101_catch_roll_ppo_smoke",
     task="so101_catch_roll",
