@@ -50,3 +50,28 @@ simulator tasks live in `elbows_sim/src/elbows_sim/tasks/`, generic training met
 
 `elbows_learn/.../` is `elbows_learn/src/elbows_learn/`. Recipes are run with `uv run elbows-learn train <recipe>`
 and write to `runs/<recipe>-s<seed>/` (local, not committed).
+
+## Research direction plan
+
+Added 2026-12-17. A second strategy alongside [bootstrapping RL from human
+videos](rl-policies.md#strategy-bootstrap-rl-from-human-videos):
+
+1. **Pretrain on large-scale video.** A model learns general image features for robotics from video. Starting from an
+   existing pretrained video model is probably the first step, rather than pretraining our own.
+2. **Train privileged teachers with RL.** Separately, PPO teachers on privileged sim state learn reactive tasks (as in
+   [rl-policies.md](rl-policies.md)).
+3. **Fine-tune the video model from the teachers.** Distil the teachers' behavior into the pretrained model, which then
+   acts from images.
+4. **Optionally bootstrap from human video.** Human demonstrations can start reactive RL or policy learning, as in the
+   human-video strategy.
+
+Open question: how the fine-tuned model outputs actions.
+
+- **Flow matching** (or diffusion): expressive, multimodal action chunks; what π0 and most video-action models use.
+  Several denoising steps per action add latency, and RL fine-tuning needs workarounds (e.g. steering the noise, as in
+  DSRL).
+- **Discrete action tokens:** fit an autoregressive backbone and give exact log-probabilities for PPO or GRPO.
+  Quantisation costs precision, and decoding token by token is slow for fast reactive control.
+- **Gaussian policies:** one forward pass, direct log-probabilities, and the same form as the PPO teachers, so
+  distillation and later RL are simplest. Unimodal, which matters for tasks with several valid strategies.
+- **Something else:** e.g. a deterministic head trained by DAgger, or a small Gaussian head on frozen video features.
