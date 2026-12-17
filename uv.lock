@@ -820,6 +820,9 @@ g05 = [
 lerobot = [
     { name = "elbows-learn", extra = ["lerobot"] },
 ]
+mjwarp = [
+    { name = "elbows-sim", extra = ["mjwarp"] },
+]
 mjx = [
     { name = "elbows-sim", extra = ["mjx"] },
 ]
@@ -841,10 +844,11 @@ requires-dist = [
     { name = "elbows-learn", extras = ["lerobot"], marker = "extra == 'lerobot'", editable = "elbows_learn" },
     { name = "elbows-learn", extras = ["modal"], editable = "elbows_learn" },
     { name = "elbows-learn", extras = ["robot"], marker = "extra == 'robot'", editable = "elbows_learn" },
+    { name = "elbows-sim", extras = ["mjwarp"], marker = "extra == 'mjwarp'", editable = "elbows_sim" },
     { name = "elbows-sim", extras = ["mjx"], marker = "extra == 'mjx'", editable = "elbows_sim" },
     { name = "elbows-sim", extras = ["mujoco", "video"], editable = "elbows_sim" },
 ]
-provides-extras = ["g05", "robot", "lerobot", "mjx"]
+provides-extras = ["g05", "robot", "lerobot", "mjx", "mjwarp"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -936,6 +940,10 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+mjwarp = [
+    { name = "mujoco" },
+    { name = "mujoco-warp" },
+]
 mjx = [
     { name = "jax", version = "0.10.2", source = { registry = "https://pypi.org/simple" }, extra = ["cuda12"], marker = "python_full_version < '3.12' and sys_platform == 'linux'" },
     { name = "jax", version = "0.12.1", source = { registry = "https://pypi.org/simple" }, extra = ["cuda12"], marker = "python_full_version >= '3.12' and sys_platform == 'linux'" },
@@ -954,13 +962,15 @@ requires-dist = [
     { name = "imageio", extras = ["ffmpeg"], marker = "extra == 'video'", specifier = ">=2.34" },
     { name = "jax", extras = ["cuda12"], marker = "sys_platform == 'linux' and extra == 'mjx'" },
     { name = "jaxtyping", specifier = ">=0.2.36" },
+    { name = "mujoco", marker = "extra == 'mjwarp'", specifier = ">=4.0.1" },
     { name = "mujoco", marker = "extra == 'mjx'", specifier = ">=4.0.1" },
     { name = "mujoco", marker = "extra == 'mujoco'", specifier = ">=3.3" },
     { name = "mujoco-mjx", marker = "extra == 'mjx'", specifier = ">=4.0.1" },
+    { name = "mujoco-warp", marker = "extra == 'mjwarp'", specifier = ">=4.0.1,<4.1" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "torch", specifier = ">=2.4" },
 ]
-provides-extras = ["mujoco", "video", "mjx"]
+provides-extras = ["mujoco", "video", "mjx", "mjwarp"]
 
 [[package]]
 name = "etils"
@@ -2423,6 +2433,23 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/5b/20/d58817c428a858f9df7e46b18ea0434a581544a61756908f23acfb0cda38/mujoco_studio_wasm-4.0.1.tar.gz", hash = "sha256:90eb6c05d57e5b3171cf8a2ac4f491e3f1a1dcab2c06375f49b5c98dac8d5bfa", size = 2482121, upload-time = "2026-11-11T16:20:47.965Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b9/f7/f59dc75abfbc4f232666ada6ae3946da0af8a8bcd46f058ee063786c3681/mujoco_studio_wasm-4.0.1-py3-none-any.whl", hash = "sha256:14d724721c971ec208baeb6b449797a9cd456ea0331bc8e8a8722e7823e60ccc", size = 2442076, upload-time = "2026-11-11T16:20:45.826Z" },
+]
+
+[[package]]
+name = "mujoco-warp"
+version = "4.0.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "absl-py" },
+    { name = "etils", extra = ["epath"] },
+    { name = "mujoco-core" },
+    { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "warp-lang" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/0e/3b/3f7b2ca9bcbe08e4f0ae7745c939871e0b08f7e8d0af0bfd16bb0325296f/mujoco_warp-4.0.1.tar.gz", hash = "sha256:e1e40c16b944afe0e4f0ea646852df4cde110a31bdda9d4190c194906efa84c4", size = 2390466, upload-time = "2026-11-11T16:18:20.58Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d2/bf/d8c9938c649ebe00725cc9dad3e82346d42ed8e8b0b4dfe1ac4b61285e9a/mujoco_warp-4.0.1-py3-none-any.whl", hash = "sha256:418b10733258f466f9a019bfccfa780b19674649a38c997a0e4f3a22f97c5463", size = 2469812, upload-time = "2026-11-11T16:18:18.958Z" },
 ]
 
 [[package]]
@@ -4007,6 +4034,22 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/ea/bf/4caf1aada6c84eb3fadf9341a90367f436a759692456e1a234d444d428ee/wadler_lindig-0.1.8.tar.gz", hash = "sha256:1a94d51cd26100dda9e430c64539c5b92b9788c87f10db3e1c87503ab814411a", size = 16256, upload-time = "2026-10-25T19:06:02.92Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/00/0b/b170089cd44848f25dbc9efda08e5aa4a8402d9a13f0d4d0f3d7808be539/wadler_lindig-0.1.8-py3-none-any.whl", hash = "sha256:8671e8c98449ae3f4e4ba720eccd63a502b3983042f8d112b49a9c6be49e8d92", size = 20840, upload-time = "2026-10-25T19:06:01.79Z" },
+]
+
+[[package]]
+name = "warp-lang"
+version = "1.20.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/89/73/5b9c82ff64dc367f78d7b5a479a76ff6d57b69c468155f26bebb8c36a81d/warp_lang-1.20.1-py3-none-macosx_11_0_arm64.whl", hash = "sha256:92aa47ad5a797b7484747a058e613a2fb019a2a3748ea907f7c0b155d509833a", size = 28712253, upload-time = "2026-12-12T02:07:40.483Z" },
+    { url = "https://files.pythonhosted.org/packages/6d/b2/ef59b25024566056f6917e165f95fb14a46c35082da6b13dc2fd57c4776d/warp_lang-1.20.1-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:6b04a0f2bdba5a6ec3dac2339a5ed3b54ee5339daf14713d9a56ca667c2b0d72", size = 150155260, upload-time = "2026-12-12T02:08:06.981Z" },
+    { url = "https://files.pythonhosted.org/packages/52/f1/d95e131599923eadb2807559f62c918127194c06de9f99c7935f49649cdd/warp_lang-1.20.1-py3-none-manylinux_2_34_aarch64.whl", hash = "sha256:4bd7497f08bed7325592193a65bb5b8d07c522f3750adc3abbe8afa9326d82dd", size = 148661680, upload-time = "2026-12-12T02:08:37.778Z" },
+    { url = "https://files.pythonhosted.org/packages/36/6c/406ea1286415872ae2db576ea26e09cff0959d79b231aa81fa4e2c8b2938/warp_lang-1.20.1-py3-none-win_amd64.whl", hash = "sha256:685b615e5b2c484042fe0f803c98dbe92bea2cac1f3d600af227009cdbc37a22", size = 135790594, upload-time = "2026-12-12T02:09:10.139Z" },
+    { url = "https://files.pythonhosted.org/packages/91/76/ab7ae8c97ce67958fc81b52202ca5e4728bccbbc45911a1fd4c75156f448/warp_lang-1.20.1-py3-none-win_arm64.whl", hash = "sha256:aa50a5756953a39a829b479728c72689b4a0b6a8859e9c29f216b8826a4d2075", size = 124714595, upload-time = "2026-12-12T02:09:43.289Z" },
 ]
 
 [[package]]

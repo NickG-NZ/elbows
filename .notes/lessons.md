@@ -2,6 +2,13 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-17: MuJoCo Warp constraint capacity at randomized starts
+
+A batch of 256 SO-101 pose worlds reached 230 constraint rows in one world. Warp's default of 64
+overflowed when the arm started in deep self-contact. Its contact buffer is shared across worlds, but
+the constraint row budget (`njmax`) applies per world. Check overflow warnings during randomized
+resets as well as steady motion. Finite rewards alone don't rule out dropped constraints.
+
 ## 2026-12-10: Modal images that copy our source don't get our dependencies
 
 Adding `jaxtyping` to `elbows_sim` (for tensor shape annotations) would have broken the LEGO latent-head jobs: their

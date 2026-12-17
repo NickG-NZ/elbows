@@ -9,6 +9,7 @@ g05 = ["elbows-learn[g05,robot]"]  # G0.5 adapter and runtime bindings
 robot = ["elbows-learn[robot]"]  # uv sync --extra robot: robotd's Python bindings (builds Rust)
 lerobot = ["elbows-learn[lerobot]"]  # uv sync --extra lerobot
 mjx = ["elbows-sim[mjx]"]  # uv sync --extra mjx
+mjwarp = ["elbows-sim[mjwarp]"]
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.6"]

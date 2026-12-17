@@ -1,5 +1,7 @@
 """Normalized action mappings shared by simulation and deployment."""
 
+from copy import copy
+
 import torch
 from jaxtyping import Bool, Float
 from torch import Tensor
@@ -19,6 +21,14 @@ class ActionMapping:
         self.offset = torch.where(zero, 0.0, (upper + lower) / 2)
         self.negative = torch.where(zero, -lower, (upper - lower) / 2)
         self.positive = torch.where(zero, upper, (upper - lower) / 2)
+
+    def to(self, device: torch.device, dtype: torch.dtype) -> "ActionMapping":
+        """Move the mapping once for repeated device-local control steps."""
+        mapping = copy(self)
+        mapping.offset = self.offset.to(device, dtype)
+        mapping.negative = self.negative.to(device, dtype)
+        mapping.positive = self.positive.to(device, dtype)
+        return mapping
 
     def target_of(self, action: Float[Tensor, "*batch num_joints"]) -> Float[Tensor, "*batch num_joints"]:
         action = action.clamp(-1, 1)

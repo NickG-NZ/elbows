@@ -12,6 +12,7 @@ mujoco = ["mujoco>=3.3"]
 video = ["imageio[ffmpeg]>=2.34"]
 # MJX: MuJoCo in JAX, batched and jitted. CPU everywhere; CUDA on Linux.
 mjx = ["mujoco>=4.0.1", "mujoco-mjx>=4.0.1", "jax[cuda12]; sys_platform == 'linux'"]
+mjwarp = ["mujoco>=4.0.1", "mujoco-warp>=4.0.1,<4.1"]
 
 [project.scripts]
 elbows-sim = "elbows_sim.cli:main"
