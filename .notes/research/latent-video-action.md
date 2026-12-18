@@ -554,3 +554,23 @@ We compare blank, point and visible-mask cues using the same verified trajectori
 Evaluate at 30 simulated decisions per second on 12 held-out layouts, issuing both requests from each reset. At the first gripper-closing threshold crossing, compare the tool tip with each block's intended pinch point. Report the nearest block, distance to the requested pinch in mm, how often both requests in the same layout select correctly, sustained lifts and controlled placements of the requested block. A distant closure can rank the right block and still miss. A layout with no closure counts as an unsuccessful selection.
 
 `target_pairs_modal.py --phase collect` builds `runs/so101-target-pairs-cloud-v1/`. Train each of `blank`, `dot` and `mask` with `varied_cloud.py --train-existing --wrist --goal-cue MODE` on that dataset, writing to `runs/so101-target-cue-bc-v1/MODE/`. Run `target_pairs_modal.py --phase eval` for the matched comparison.
+
+The completed dataset contains 64 training layouts (128 trajectories and 42,537 decisions), eight validation layouts (16 trajectories) and 12 test layouts (24 trajectories). The final selections use 86, nine and 12 distinct source block poses respectively. All 84 pairs have pixel-identical initial RGB and wrist images, equal initial joint measurements and disjoint visible target masks. Masks span 21–32 original image pixels, with median 26. The median maximum sampled brick/table penetration per trajectory was 0.95 mm, with two of 168 above 3 mm. Each policy has 452,416 trainable parameters. [Dataset collection](https://modal.com/apps/nick-3/main/ap-qfnHXoOAoDR5stxTnxXjaR)
+
+| Initial cue | Selected epoch of 50 | Test action loss on expert states | Initial target XY RMSE | Predicted center nearer requested block | Median predicted movement after switching request |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Blank | 49 | 0.0199 | 54.9 mm | 12/24 | 0.0 mm |
+| Point | 50 | 0.0229 | 9.8 mm | 24/24 | 92.7 mm |
+| Mask | 50 | 0.0377 | 23.3 mm | 23/24 | 76.2 mm |
+
+The median true separation between requested block centers on the test layouts was 99.4 mm. Switching the cue changed both conditioned pose estimates in the initial image. The median per-request position errors were 49.8, 7.8 and 9.2 mm for blank, point and mask respectively. The larger mask RMSE reflects a tail of less accurate estimates. Action loss is evaluated on the corresponding expert trajectory, whose live images and joint history reveal where the expert has already moved. The autonomous paired rollouts measure whether the policy can initiate the appropriate movement itself. [Blank training](https://modal.com/apps/nick-3/main/ap-JmMx1Z6EPxunNSQvuy08bh) · [Point training](https://modal.com/apps/nick-3/main/ap-bHrUpm0D81Q7Nmhq6chucJ) · [Mask training](https://modal.com/apps/nick-3/main/ap-RontQvbx4UnVx3VTrnCQnZ)
+
+| Initial cue | Closed | Requested block nearest at first close | Correct for both requests on a layout | Median requested pinch error at closure | Lifted requested block | Placed requested block |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Blank | 18/24 | 9/24 | 0/12 | 60.8 mm | 1/24 | 0/24 |
+| Point | 15/24 | 15/24 | 5/12 | 23.7 mm | 7/24 | 2/24 |
+| Mask | 21/24 | 19/24 | 8/12 | 24.7 mm | 5/24 | 1/24 |
+
+Switching the mask directed the first closure toward the requested block for both choices on eight layouts. The point policy approached the correct block on every trial where it closed, but never reached the closing threshold on nine requests. Both conditioned policies reduced the median miss from about 61 mm to about 24 mm, still substantial relative to a 16 mm-wide brick. The point policy completed one nearer and one farther placement. The mask policy completed one nearer placement. This single-seed pilot establishes sensitivity to the requested target on these layouts, while the three total conditioned placements leave the relative placement performance of point and mask uncertain. [All 72 scored simulator trials](https://modal.com/apps/nick-3/main/ap-Hy3qSsQm6aAvqyC7YiqBfs)
+
+The video `runs/so101-target-cue-bc-v1/mask/same-layout-two-requests.mp4` shows both requests on preselected test slot zero (scene 2050200004), with the initial target mask and synchronized front and wrist observations. The mask changes which block is nearer the tool at closure. The two misses are 55.5 and 49.4 mm, and neither produces a lift. Full per-request scores are in each policy's `closed-loop-test.json`, and `comparison.json` summarizes the three policies.
