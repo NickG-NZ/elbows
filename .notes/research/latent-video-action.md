@@ -6,6 +6,8 @@ The [next pickup experiments](#next-pickup-experiments) cover real-camera augmen
 
 ## Motivation
 
+*Proposed 2026-12-07.*
+
 **Nick’s proposal.** Video generation is useful supervision. At execution time, a planner could generate a short sequence of latents and an inverse dynamics model could read them directly to command the full arm and gripper. A still smaller representation might make the future itself cheaper to generate. The action head should keep responding to fresh observations while the planner runs asynchronously. Giving the planner access to its previous plan, or the portion still ahead, is an additional possibility.
 
 **GPT6.2 Astra’s recommendation.** Separate two questions. First, can a small action head recover the intended motion from the video model’s existing latents? Second, how much further can we compress those latents before we lose control-relevant detail? Use recorded futures to answer the first question before investing in a predictor. In the mug-and-bottle example, a successful representation needs to preserve the onset of the tip, the direction of the arm’s response and when contact has to occur. Image quality alone is a poor measure of that information.
@@ -15,6 +17,8 @@ The [next pickup experiments](#next-pickup-experiments) cover real-camera augmen
 *Self-Improving Video-to-Action Models* (Mirror) uses a visual planner and an inverse dynamics model. In its Minecraft setup, the Wan VAE represents four subsequent video frames with one 12 × 20 × 48 spatial feature map, which is patchified into 60 planner tokens. The initial frame has its own encoding. Eight **future latent steps** therefore cover 32 future frames and contain 480 planner tokens at that resolution. Eight **compact plan tokens** would be a new, substantially tighter bottleneck. The paper also trains its Minecraft action model on observations passed through a VAE round trip to resemble generated plans. [Mirror, Appendices A.1 and B.1.6](https://arxiv.org/html/2610.24177v1)
 
 ## First controller to build
+
+*Design and ablations recorded 2026-12-08.*
 
 **Working choice.** Keep three recent observations and four planned latent steps individually accessible until the action readout. Spatial features can mix across time so the head can detect motion. The feature at a given location still has a source, a position and a time. This lets the controller compare what the object actually did with what the plan anticipated.
 
@@ -58,6 +62,8 @@ The tokenizer is worth an ablation. In the authors’ matched 1.3B RoboTwin expe
 
 ## First milestone — can the action head read the plan?
 
+*Milestones and runtime test proposed 2026-12-07. The three parts of the first experiment were enumerated 2026-12-08.*
+
 Start offline with synchronized SO-101 camera frames, measured joint state and executed commands, from simulation or recordings. At time (t), supply the live observation and joint state plus a representation of the recorded future. Train the head to predict the command that was applied. The realized future is deliberately privileged here. It isolates what the representation can convey before planner errors enter the experiment.
 
 1. **Generate actions directly from video latents.** Train the action head to read the planner’s VAE latents before RGB decoding.
@@ -89,6 +95,8 @@ Refresh the latent plan in the background. On each control tick the action head 
 Use matched mug pickups with a neighboring bottle. On some trials the bump settles on its own. On others the bottle needs support before the mug pickup can finish. Human-hand demonstrations can show the full sequence from reach through contact and back to the task. Paired simulation branches can show what would have happened had the arm continued reaching. Score whether the bottle remains upright **and** the mug reaches its destination by the deadline. Report both trial types, latest disturbance onset the arm can recover from, and p95 observation-to-command age against the 33.3 ms tick budget.
 
 ## First SO-101-family policy head pilot
+
+*Pilot, training-duration study and dense-history comparison recorded 2026-12-09.*
 
 Use the real LEGO pickup recordings for a single-task imitation test. The public set has 102 episodes and 56,865 synchronized 30 Hz ticks (31 min 36 s), with two external cameras, measured joint positions and commanded targets. The source identifies the follower as an SO-100. The pilot uses the higher-angle external view and the task “Place the lego blocks in the tray.” The 12 training episodes yield 786 sampled decision points. Four separate evaluation episodes yield 300. Split by episode before constructing overlapping windows. [Source metadata](https://huggingface.co/datasets/sandhyavs/lego-pickup-clean-100/blob/064c9e2bcf9e5730aa919d724710a00cfd0e165d/meta/info.json)
 
@@ -164,6 +172,8 @@ Run `modal run elbows_learn/scripts/so101_latent_head/modal_app.py --dense`. The
 
 ### Frozen pickup policy in closed loop
 
+*Simulation trials and read-only hardware check recorded 2026-12-09.*
+
 The epoch-21 observation-only head trained on 90 SO-100 demonstrations lifted a brick in **0 of 3 SO-101 simulation trials**. This was a test of ordinary pickup from rest. The training demonstrations and trials contained no catching task. Each policy decision used camera frames from ticks −7 and 0, eight measured joint states, and the eight preceding issued commands, including the command active at the current tick. The policy received observations from its own rollout.
 
 | Start | Closest gripper reference to any brick | Largest brick displacement | Highest lift | Outcome |
@@ -210,6 +220,8 @@ The raw videos, per-tick traces and metrics are in `runs/so101-lego-rollout/base
 
 ### Scripted expert in the 35 mm scene
 
+*Recorded 2026-12-09.*
+
 A 30 Hz scripted SO-101 controller picked up the green brick and dropped it into the basket from both starts used for the frozen policy. The expert reads simulated brick positions, selects the brick nearest the basket, and computes joint waypoints for an angled pinch, lift and carry. It commands the gripper to open when the target is above the basket rim, inside a 53 mm radius and within 20 mm of the tool reference. The free brick moves through contact and gravity. The expert and policy share the scene, initial states, actuator model, speed limits, tracking guard and basket scoring function. [Scripted controller](../../elbows_learn/scripts/so101_latent_head/scripted_expert.py) · [Shared evaluation scene](../../elbows_learn/scripts/so101_latent_head/rollout.py)
 
 | Start | Peak lift above starting height | Release time | Final distance from basket center |
@@ -222,6 +234,8 @@ In an independent headless replay, MuJoCo reported contact with both jaws at the
 From the repository root, run `uv run python elbows_learn/scripts/so101_latent_head/scripted_expert.py runs/lego-expert-repeat` with a fresh output path. Add `--no-video` for a headless check. The script produces a per-start trace and a results file. Frame *t* and `q_before` precede command *t*, while `measured`, `tip` and `bricks` follow its physics step. The local run, contact audit and side-by-side video are in `runs/so101-lego-rollout/scripted-expert-35mm/`.
 
 ### Diagnosing the frozen pickup head
+
+*Recorded 2026-12-10.*
 
 **Can the command history cause drift even with the original camera?** Start 78 non-overlapping one-second predictions across the four held-out SO-100 episodes. Initialize each with eight genuine command and measured-state samples. Supply the real camera frames and recorded measured joints on every subsequent tick. In one condition, feed the head the demonstrator's previous commands. In the other, put the model's issued commands back into that same input. Integrate the predicted deltas from the same initial target in both conditions, with the dataset's normalized position bounds. Score the distance to the demonstrator's target after 30 ticks. The measured robot follows the recording throughout this offline intervention, so a second test lets the simulated robot respond to the policy.
 
@@ -257,6 +271,8 @@ The expert opens the jaw 7.1° during those eight release ticks. A separate head
 The local artifacts are in `runs/so101-lego-rollout/failure-diagnosis/`. The experiment used simulator revision `b89bc1f` and the original 35 mm evaluation settings. Reproduce with `uv run modal run elbows_learn/scripts/so101_latent_head/diagnose_pickup_modal.py --output runs/lego-diagnosis/result.json`. Add `--chunk` and select a distinct output path for the eight-step checkpoint. [Diagnostic implementation](../../elbows_learn/scripts/so101_latent_head/diagnose_pickup.py) · [Chunk comparison](../../elbows_learn/scripts/so101_latent_head/diagnose_chunk.py)
 
 ### Can a learned head lift a block in its training environment?
+
+*Simulated lifts, jaw-contact experiments and placement audit recorded 2026-12-10.*
 
 **First milestone.** Keep the mass, camera and task fixed. Train on synchronized images, measured joints and issued commands from successful simulated lifts. Test the head in closed loop on fresh block placements, both from reset and with the gripper already positioned. The two starts answer different questions about approach and grasp execution. The learned-policy endpoint is a physically carried block at least 15 mm off the table. The payload adaptation study can follow this milestone.
 
@@ -312,6 +328,8 @@ The converter now follows the first established lift until the first loss of two
 
 ## Next pickup experiments
 
+*Proposed 2026-12-10.*
+
 Nick proposes two behavior-cloning experiments. The real-data policy trained on 90 SO-100 demonstrations. The simulated expert produced 21 verified placements, but all 26 attempts came from two layouts with the blocks shifted together by only a few millimetres. That leaves little evidence that a policy could generalize to independently placed objects.
 
 ### 1. Real-camera augmentation and a few demonstrations on Nick’s SO-101
@@ -332,6 +350,8 @@ Train a sim-only policy on the verified trajectories. Split by whole scene befor
 
 ### Public-data camera augmentation run
 
+*Recorded 2026-12-10.*
+
 The matched observation-only head used the original 90 training demonstrations and all 48,759 eligible windows. Each training window sampled the original camera or one of two pre-encoded variants. Within a variant, exposure, channel gain, gamma, crop position and zoom (up to 1.16×) stayed fixed across the episode. The physical measurements and action labels stayed in the original coordinate system. Both heads used the same FLUX encoder, eight-tick history, one-step output, optimizer, stopping rule and original-camera validation/test splits.
 
 | Held-out public recordings | Original head | Augmented head |
@@ -349,9 +369,13 @@ For the local-data comparison, capture each operator-demonstrated placement with
 
 ### Varied simulation and the first sim-trained controller
 
+*Dataset, training and initial rollouts recorded 2026-12-10. Training-scene replay and 30 Hz rollout comparison recorded 2026-12-13.*
+
 Each scene samples one to five blocks with separate centers and long-axis angles, distinct colors from an eight-color palette, and a randomized initial joint configuration. The target is the nearest block to the tray. The candidate region spans 145–290 mm in X and −115 to 85 mm in Y, with target yaw drawn over 180°. Each grasp tracks the block's short axis. The expert checks arm limits, waypoint error and jaw orientation before running contact physics. We kept jaw friction at 1.15. On a separate matched pilot of 75 layouts, friction 1.15 and 1.35 each produced three strict placements. The higher setting reduced the number of established lifts from eight to six. [Scene sampler](../../elbows_learn/scripts/so101_latent_head/varied_pickup.py) · [Expert controller](../../elbows_learn/scripts/so101_latent_head/scripted_expert.py)
 
-For the sim-only baseline we trained a small camera CNN from scratch. It sees the initial and latest 128 × 96 camera frames and three samples of measured joints and active commands spanning seven 30 Hz ticks. It predicts six joint targets relative to the latest measurement for eight consecutive ticks, with auxiliary targets at ticks 15 and 31. An auxiliary head learns the initial target’s XY and yaw from simulator labels. At deployment the controller gets camera and robot measurements and executes four commands before refreshing the image (7.5 visual decisions/s, 30 commands/s). This tests whether supervised imitation can learn the full pickup in a matched environment. Comparing it directly with the real-data FLUX head changes both the model and the training domain. [Training](../../elbows_learn/scripts/so101_latent_head/varied_bc.py) · [Closed-loop evaluation](../../elbows_learn/scripts/so101_latent_head/varied_eval.py)
+For the sim-only baseline we trained a small camera CNN from scratch. It sees the initial and latest 128 × 96 camera frames and three samples of measured joints and active commands spanning seven 30 Hz ticks. It predicts six joint targets at each of ten offsets, all relative to the latest measured joint positions. Offsets 0–7 cover eight consecutive commands starting now. Two extra outputs predict the expert commands at offsets +15 and +31 (0.50 s and 1.03 s ahead at 30 Hz). Their errors contribute to the same imitation loss as the first eight. A separate head learns the initial target’s XY and yaw from simulator labels.
+
+The baseline rollout executes offsets 0–3 before refreshing the image (7.5 visual decisions/s, 30 commands/s). The 30 Hz comparison executes only offset 0. This tests whether supervised imitation can learn the full pickup in a matched environment. Comparing it directly with the real-data FLUX head changes both the model and the training domain. [Training](../../elbows_learn/scripts/so101_latent_head/varied_bc.py) · [Closed-loop evaluation](../../elbows_learn/scripts/so101_latent_head/varied_eval.py)
 
 One source of selection bias is the asymmetric gripper. In a separate pilot with 60 fixed layouts whose target yaw was between −90° and −60° (12 per block count), the original grasp failed IK 50 times and placed 0/60. Reversing which jaw approached each side of the brick, by adding 180° to the planned grasp yaw while keeping the world fixed, passed IK on all 60 but placed only 2/60. This identifies a feasible alternate grasp and a remaining contact or trajectory problem on most of those layouts. The pilot is outside the training and evaluation splits. Per-scene results are in `runs/so101-varied-placements-v1/reversed-grasp-negative-yaw.json`.
 
@@ -388,6 +412,8 @@ The checkpoint, per-scene scores and coverage figure are in `runs/so101-varied-b
 
 ### DAgger-style approach corrections at 30 Hz
 
+*Paired collection, fine-tuning and rollout comparisons recorded 2026-12-14.*
+
 This experiment asks whether extra supervision is more effective on states the learner reaches during a missed approach. Both arms start from the same epoch-41 checkpoint. Each new scene has a fresh arm start and colors. We independently perturb block positions by up to 8 mm per axis and yaw by up to 0.15 rad around a successful **training** layout. We pair an ordinary expert demonstration from the start with an expert recovery from the base policy's actual approach on the identical scene.
 
 The collector runs the base policy every tick. During late approach it looks for an open gripper within 65 mm of the surface and a horizontal tool offset of 4–55 mm from the intended pinch on a resting block. At takeover, the expert retains physics state, active joint targets and tracking counters and recomputes its grasp and carry from the live block pose. It can lift clear before descending again. Both demonstrations must pass the controlled-release and final-settling checks. Command replay verifies the measured joints and final object position before any windows enter training. Learner commands appear only in the input history. [Collector](../../elbows_learn/scripts/so101_latent_head/dagger_collect.py)
@@ -418,6 +444,8 @@ One collection round, filtered for successful expert recoveries, and one trainin
 
 #### Does the gripper squeeze hard enough?
 
+*Grip-force experiments recorded 2026-12-15. Close-up and tabletop-penetration analysis recorded 2026-12-16.*
+
 On the same 20 fresh scenes, the corrective policy touched the target in 14, loaded both jaws simultaneously in three, and lifted it in one. The expert achieved all three milestones in 20/20. Six policy rollouts never touched the target and 11 touched it without developing opposing jaw forces. Contact here means more than 0.001 N of normal force, summed separately across each jaw's target contacts, sampled at the end of each 30 Hz tick. Command replay reproduced the original scores on all 20 scenes and on both previously observed recovery lifts.
 
 The brick is 16 mm across its short side. We measured the opening between the two mesh surfaces on a line across the fingertips, 1 mm back from the fixed tip. The nominal expert carry target of −0.01 rad gives 15.1 mm in free space. The expert's median measured opening at established lift was 15.6 mm. Sixteen learned approaches brought the tip within 30 mm horizontally of the intended pinch and 30 mm vertically of the table with the brick still down. In eight of these the measured jaw joint stayed above 0.38 rad throughout that window. In seven the smallest readable gap was 45–53 mm, and in one the moving jaw stayed outside the measurement line. Gap readings describe this cross-section. They depend on finger angle and need not equal the width at the actual contact.
@@ -431,6 +459,10 @@ The two previously observed recovery lifts both lost support before controlled r
 Scene 1400002006 was held out from corrective training. The recovery evaluation gave the original policy control for 118 ticks and then handed control to the corrective policy. Its brick settled in the tray, 21.7 mm from center. At the last supported tick it was 54.7 mm from center, outside the 45 mm release region. The tighter replay left the brick outside. Across the 20 fresh recovery handoffs, the corrective policy finished with the target settled in the tray on 2/20 and met the controlled-placement criteria on 0/20.
 
 Saved poses confirm tabletop penetration in two clips. For the expert on scene 1400008014, the lowest of the eight brick corners reached 5.18 mm below the plane. For the learned success on scene 1400020003 the lowest points of the fixed and moving jaw meshes reached 0.95 and 0.42 mm below it, respectively. These are maxima over the 30 Hz frames shown. The placement score does not check for table penetration.
+
+#### Wrist camera and soft-fin jaw geometry
+
+*Camera fit, jaw swap and framing checks recorded 2026-12-17.*
 
 **Wrist camera mount for the pickup comparison.** Raising the simulated camera 10 mm away from the jaw plane and moving it 20 mm toward the tips gave closer framing to the archived SO-101 wrist photo. The candidate camera position in `gripper_link` coordinates is `(0.005, 0.055, -0.030)` m. The comparison used the stock 20° tilt, 80° vertical field of view, and a 2 mm near plane. On the same saved grasp pose, the upper edges of the simulated jaws moved from image rows 260–262 to 318–321 of 480. The physical tips appear near rows 314–325. The archived photo lacks a synchronized jaw angle, and a single view cannot determine both camera translation and tilt. Use this pose as a visual estimate for the pickup experiment. The side-by-side is in `runs/so101-dagger-v1/grip-audit/videos/real-and-raised-wrist-frames.png`.
 
@@ -447,6 +479,8 @@ The simulated wrist camera now defaults to this effective pinhole fit. Both scre
 Comparison and segmentation results are under `runs/so101-dagger-v1/grip-audit/` in `videos/wrist-framing-correction.png` and `wrist-framing-check.json`.
 
 #### Restoring the scripted expert with soft fins
+
+*Expert repair and replay checks recorded 2026-12-17.*
 
 The old expert missed five sustained two-jaw lifts. In three other trials it released 44–48 mm from the tray center and the brick failed the settled-placement check. The repaired expert pinches across the short side, lifts 42 mm toward a waypoint before crossing the tray rim, damps measured joint motion, and commands opening while the jaws still support the brick within 35 mm of the tray center.
 
