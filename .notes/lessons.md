@@ -440,3 +440,7 @@ The LEGO pickup scene's 3.736 m MuJoCo model extent turns the default visual nea
 ## 2026-12-18 — Replaying demonstrations after a gripper change
 
 Keep the complete issued command stream, the initial scene and the expert takeover tick when archiving a DAgger correction. The stock-jaw dataset kept 96 sampled windows per correction. Recovering the intervening motion for the soft-fin replay required the original checkpoint and expert revision. Comparing the reconstructed commands and measured joints at the archived windows distinguishes a replay from a newly generated correction. Render both views before applying each command and rescore the complete placement under the new contact geometry.
+
+## 2026-12-18 — Test whether a grasp policy uses fresh vision
+
+In the paired SO-101 scene, the reset mask and current joints alone predicted horizontal grasp correction with 1.8 mm median error on held-out static layouts. To measure visual reactivity, keep the initial mask and joint readings identical and change the brick pose between images. Compare the change in predicted correction to the imposed displacement and rotation, then execute the policy and score lift. This isolates an ability that static pose accuracy can conceal.
