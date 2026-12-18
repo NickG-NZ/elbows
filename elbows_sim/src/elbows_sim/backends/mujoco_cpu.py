@@ -246,16 +246,14 @@ class MujocoSim(Sim):
         friction: Float[Tensor, "num_ids 3"] | None = None,
         timeconst: Float[Tensor, " num_ids"] | None = None,
     ) -> None:
-        friction_np = None if friction is None else self._np(friction)
-        timeconst_np = None if timeconst is None else self._np(timeconst)
-        for k, i in enumerate(env_ids.tolist()):
-            self._contacts.set(
-                name,
-                i,
-                None if friction_np is None else friction_np[k],
-                None if timeconst_np is None else float(timeconst_np[k]),
-            )
-            self._dirty.add(i)
+        envs = env_ids.tolist()
+        self._contacts.set(
+            name,
+            envs,
+            None if friction is None else self._np(friction),
+            None if timeconst is None else self._np(timeconst),
+        )
+        self._dirty.update(envs)
 
     def joint_pos(self) -> Float[Tensor, "num_envs num_joints"]:
         return self._tensor(np.stack([d.qpos[self._qpos_adr] for d in self.datas]))

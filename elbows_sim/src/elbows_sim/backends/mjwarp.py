@@ -80,9 +80,12 @@ class MjWarpSim(Sim):
                 rot = self.data.site_xmat if kind == "site" else self.data.xmat
                 self._frames[name] = wp.to_torch(pos)[:, index], wp.to_torch(rot)[:, index]
         self._reset_mask = torch.zeros(num_envs, dtype=torch.bool, device=dev)
+        self._reset_mask_wp = wp.from_torch(self._reset_mask)
         self._dirty = True
-        self._graph = None
-        self._warmed = False
+        self._body_states: dict[str, Tensor] = {}  # each free body's state, as read since the state last changed
+        # CUDA graphs of whole operations (a control step, a forward pass, a reset), each captured after one eager run.
+        self._graphs: dict[str, wp.Graph] = {}
+        self._warmed: set[str] = set()
         if self._servos is not None:
             self._servos.reset(torch.arange(num_envs, device=dev), self.joint_pos())
 
@@ -110,8 +113,7 @@ class MjWarpSim(Sim):
             with self._scope():
                 self._servos = Servos(self._cpu, self.num_envs, self.device)
             self._servos.reset(torch.arange(self.num_envs, device=self.device), self.joint_pos())
-            self._graph = None
-            self._warmed = False
+            self._forget_graphs()
         self._servos.set_delay(env_ids, delay)
 
     def set_servo_response_scale(self, env_ids: Tensor, frequency: Tensor, damping: Tensor) -> None:
@@ -126,24 +128,36 @@ class MjWarpSim(Sim):
             mjw.step(self._model, self.data)
         mjw.kinematics(self._model, self.data)
 
-    def step(self) -> None:
+    def _launch(self, name: str, operation) -> None:
+        """Run `operation`: eagerly on the CPU and the first time, then as a captured CUDA graph."""
         with self._scope():
-            if self.device.type == "cpu" or not self._warmed:
-                self._advance()
-                self._warmed = True
-            else:
-                if self._graph is None:
-                    # CUDA cannot capture on the default stream. Capture records launches only.
-                    with wp.ScopedStream(wp.Stream()), wp.ScopedCapture() as capture:
-                        self._advance()
-                    self._graph = capture.graph
-                wp.capture_launch(self._graph)
+            if self.device.type == "cpu" or name not in self._warmed:
+                operation()
+                self._warmed.add(name)
+                return
+            if name not in self._graphs:
+                # CUDA cannot capture on the default stream. Capture records launches only.
+                with wp.ScopedStream(wp.Stream()), wp.ScopedCapture() as capture:
+                    operation()
+                self._graphs[name] = capture.graph
+            wp.capture_launch(self._graphs[name])
+
+    def _forget_graphs(self) -> None:
+        self._graphs.clear()
+        self._warmed.clear()
+
+    def step(self) -> None:
+        self._launch("step", self._advance)
         self._dirty = False
+        self._body_states.clear()
+
+    def _state_changed(self) -> None:
+        self._dirty = True
+        self._body_states.clear()
 
     def _sync(self) -> None:
         if self._dirty:
-            with self._scope():
-                mjw.forward(self._model, self.data)
+            self._launch("forward", lambda: mjw.forward(self._model, self.data))
             self._dirty = False
 
     def joint_pos(self) -> Tensor:
@@ -200,14 +214,18 @@ class MjWarpSim(Sim):
             & (wp.to_torch(c.dist) < 0)
         )
         worlds = wp.to_torch(c.worldid).long().clamp(0, self.num_envs - 1)
-        return result.index_add_(0, worlds, normal * counted)
+        # Select rather than multiply: a contact left out may hold a stale or NaN force.
+        return result.index_add_(0, worlds, torch.where(counted, normal, 0.0))
 
     def body_state(self, name: str) -> Tensor:
-        q, v = self._free[name]
-        quaternion = self._qpos[:, q + 3 : q + 7]
-        # A free joint's angular velocity is in the body's frame.
-        angular = (quaternion_matrix(quaternion) @ self._qvel[:, v + 3 : v + 6, None])[..., 0]
-        return torch.cat([self._qpos[:, q : q + 3], quaternion, self._qvel[:, v : v + 3], angular], dim=-1)
+        if name not in self._body_states:
+            q, v = self._free[name]
+            quaternion = self._qpos[:, q + 3 : q + 7]
+            # A free joint's angular velocity is in the body's frame.
+            angular = (quaternion_matrix(quaternion) @ self._qvel[:, v + 3 : v + 6, None])[..., 0]
+            state = torch.cat([self._qpos[:, q : q + 3], quaternion, self._qvel[:, v : v + 3], angular], dim=-1)
+            self._body_states[name] = state
+        return self._body_states[name].clone()
 
     def set_body_state(self, name: str, env_ids: Tensor, state: Tensor) -> None:
         q, v = self._free[name]
@@ -219,7 +237,7 @@ class MjWarpSim(Sim):
         self._qpos[ids, q + 3 : q + 7] = quaternion
         self._qvel[ids, v : v + 3] = state[:, 7:10]
         self._qvel[ids, v + 3 : v + 6] = angular
-        self._dirty = True
+        self._state_changed()
 
     def set_body_size_and_mass(self, name: str, env_ids: Tensor, size: Tensor, mass: Tensor) -> None:
         body, envs = self._fields.bodies[name], env_ids.tolist()
@@ -236,34 +254,26 @@ class MjWarpSim(Sim):
         envs = env_ids.tolist()
         friction = None if friction is None else friction.detach().cpu().double().numpy()
         timeconst = None if timeconst is None else timeconst.detach().cpu().double().numpy()
-        for k, env in enumerate(envs):
-            self._fields.contacts.set(
-                name,
-                env,
-                None if friction is None else friction[k],
-                None if timeconst is None else float(timeconst[k]),
-            )
+        self._fields.contacts.set(name, envs, friction, timeconst)
         with self._scope():
-            self._fields.write_contacts(envs)
+            self._fields.write_contacts(name, envs, friction is not None, timeconst is not None)
         self._after_model_change()
 
     def _after_model_change(self) -> None:
         if self._fields.relaid:
             # A field now has a row per world, in a new array: recapture the step graph.
             self._fields.relaid = False
-            self._graph = None
-            self._warmed = False
-        self._dirty = True
+            self._forget_graphs()
+        self._state_changed()
 
     def reset(self, env_ids: Tensor) -> None:
         env_ids = env_ids.to(self.device)
         self._reset_mask.zero_()
         self._reset_mask[env_ids] = True
-        with self._scope():
-            mjw.reset_data(self._model, self.data, wp.from_torch(self._reset_mask))
+        self._launch("reset", lambda: mjw.reset_data(self._model, self.data, self._reset_mask_wp))
         if self._servos is not None:
             self._servos.reset(env_ids, self._qpos[env_ids[:, None], self._q])
-        self._dirty = True
+        self._state_changed()
 
     def set_joint_state(self, env_ids: Tensor, pos: Tensor, vel: Tensor) -> None:
         ids = env_ids.to(self.device)
@@ -271,11 +281,11 @@ class MjWarpSim(Sim):
         self._qvel[ids[:, None], self._v] = vel.detach().to(self._qvel)
         if self._servos is not None:
             self._servos.reset(ids, pos.to(self._qpos))
-        self._dirty = True
+        self._state_changed()
 
     def set_marker_pos(self, name: str, env_ids: Tensor, pos: Tensor) -> None:
         wp.to_torch(self.data.mocap_pos)[env_ids, int(self._cpu._markers[name])] = pos.to(self._qpos)
-        self._dirty = True
+        self._state_changed()
 
     def render(self, camera: str, env_ids: Tensor | None = None, width: int = 256, height: int = 256) -> Tensor:
         ids = slice(None) if env_ids is None else env_ids
@@ -297,5 +307,5 @@ class MjWarpSim(Sim):
         return torch.stack(frames).to(self.device)
 
     def close(self) -> None:
-        self._graph = None
+        self._forget_graphs()
         self._cpu.close()

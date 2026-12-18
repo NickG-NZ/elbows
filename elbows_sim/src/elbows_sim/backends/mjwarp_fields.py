@@ -71,17 +71,20 @@ class WorldFields:
             total += np.array([other.values(env).mass for env in env_ids]) - other.default[1]
         self._put("body_subtreemass", env_ids, 0, total)
 
-    def write_contacts(self, env_ids: list[int]) -> None:
-        """Write the friction and solref `contacts` holds for `env_ids` into their worlds."""
-        geoms = self.contacts.geoms
-        if not geoms:
+    def write_contacts(self, name: str, env_ids: list[int], friction: bool, timeconst: bool) -> None:
+        """Write the friction and/or solref `contacts` holds for geom or body `name` in `env_ids` into their worlds."""
+        geoms = self.contacts.geoms_named(name)
+        if not geoms or not env_ids:
             return
+        slots = [self.contacts.geoms.index(geom) for geom in geoms]
         index = torch.tensor(geoms, device=self.device)
-        for name, values in (("geom_friction", self.contacts.friction), ("geom_solref", self.contacts.solref)):
-            view = self._field(name)
-            ids = torch.tensor(env_ids, device=view.device)
-            rows = torch.as_tensor(values[env_ids], dtype=view.dtype, device=view.device)
-            view[ids[:, None], index] = rows
+        ids = torch.tensor(env_ids, device=self.device)
+        writes = [("geom_friction", self.contacts.friction)] if friction else []
+        writes += [("geom_solref", self.contacts.solref)] if timeconst else []
+        for field, values in writes:
+            view = self._field(field)
+            rows = values[np.ix_(env_ids, slots)]
+            view[ids[:, None], index] = torch.as_tensor(rows, dtype=view.dtype, device=view.device)
 
 
 def quaternion_matrix(quaternion: Tensor) -> Tensor:

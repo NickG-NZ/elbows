@@ -26,7 +26,7 @@ class StepResult:
     obs: Obs  # for envs that just finished, this is the first obs of their next episode
     reward: Float[Tensor, " num_envs"]
     terminated: Bool[Tensor, " num_envs"]  # episode ended by the task (failure/success)
-    truncated: Bool[Tensor, " num_envs"]  # episode ended by the time limit
+    truncated: Bool[Tensor, " num_envs"]  # episode ended by the time limit, or by a simulator failure
     info: dict = field(default_factory=dict)  # info["episode"]: stats of envs that finished this step
 
 
@@ -90,16 +90,24 @@ class TaskEnv(VecEnv):
         self.task.advance(self.sim)
         reward = self.task.reward(self.sim, action)
         terminated = self.task.terminated(self.sim)
+        # A simulator failure (a non-finite state, which MuJoCo Warp's convex collision produces in rare worlds) ends
+        # the episode like the time limit, with no reward, so it neither teaches the policy nor poisons training.
+        state = torch.cat([self.sim.joint_pos(), self.sim.joint_vel()], dim=-1)
+        failed = ~(reward.isfinite() & state.isfinite().all(-1))
+        reward = torch.where(failed, 0.0, reward)
+        terminated = terminated & ~failed
         self.episode_len += 1
         self.episode_return += reward
-        truncated = (self.episode_len >= self.task.max_episode_steps) & ~terminated
+        truncated = ((self.episode_len >= self.task.max_episode_steps) & ~terminated) | failed
         done = terminated | truncated
 
         info: dict = {}
         if done.any():
             ids = done.nonzero().squeeze(-1)
             episode = {"return": self.episode_return[ids].clone(), "length": self.episode_len[ids].clone()}
-            episode |= {k: v[ids].clone() for k, v in self.task.metrics(self.sim).items()}
+            metrics = {k: v[ids].clone() for k, v in self.task.metrics(self.sim).items()}
+            episode |= {k: torch.where(failed[ids], 0.0, v.float()) for k, v in metrics.items()}
+            episode["sim_failed"] = failed[ids].float()
             info["episode"] = episode
             self._reset_envs(ids)
         return StepResult(self.task.observe(self.sim), reward, terminated, truncated, info)

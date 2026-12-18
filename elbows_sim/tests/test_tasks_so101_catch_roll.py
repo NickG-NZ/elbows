@@ -265,6 +265,25 @@ def test_still_objective_pays_for_rest_only_while_the_arm_is_still(backend: str)
     env.close()
 
 
+def test_a_simulator_failure_ends_the_episode_without_reward():
+    env = make_env()
+    env.reset(seed=0)
+    task_reward = env.task.reward
+
+    def reward_with_a_failure(sim, action):
+        reward = task_reward(sim, action)
+        reward[1] = float("nan")  # as a world whose physics went non-finite would give
+        return reward
+
+    env.task.reward = reward_with_a_failure
+    result = env.step(torch.zeros(N, 6))
+    assert result.reward[1] == 0 and result.reward.isfinite().all()
+    assert result.truncated[1] and not result.terminated[1] and not result.truncated[0]
+    episode = result.info["episode"]
+    assert episode["sim_failed"].tolist() == [1.0] and episode["length"].tolist() == [1]
+    env.close()
+
+
 def test_action_delay_holds_back_the_command():
     """One control step of delay: for that step the arm moves exactly as if it had been told to hold (env 2), then
     it follows the command."""

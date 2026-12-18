@@ -44,17 +44,18 @@ class GeomContacts:
         self.solref = np.concatenate([self.solref, solref], axis=1)
         return len(self.geoms) - 1
 
-    def set(self, name: str, env: int, friction: np.ndarray | None, timeconst: float | None) -> None:
-        for geom in self.geoms_named(name):
-            slot = self._slot(geom)
-            if friction is not None:
-                if np.any(friction < 0):
-                    raise ValueError(f"{name!r}: friction must be >= 0")
-                self.friction[env, slot] = friction
-            if timeconst is not None:
-                if timeconst <= 0:
-                    raise ValueError(f"{name!r}: the contact time constant must be > 0")
-                self.solref[env, slot, 0] = timeconst
+    def set(self, name: str, envs: list[int], friction: np.ndarray | None, timeconst: np.ndarray | None) -> None:
+        """Set `name`'s friction (one row of 3 per env) and contact time constant (one per env) in `envs`."""
+        if friction is not None and np.any(friction < 0):
+            raise ValueError(f"{name!r}: friction must be >= 0")
+        if timeconst is not None and np.any(timeconst <= 0):
+            raise ValueError(f"{name!r}: the contact time constant must be > 0")
+        slots = [self._slot(geom) for geom in self.geoms_named(name)]
+        envs_column = np.asarray(envs)[:, None]
+        if friction is not None:
+            self.friction[envs_column, slots] = np.asarray(friction)[:, None]
+        if timeconst is not None:
+            self.solref[envs_column, slots, 0] = np.asarray(timeconst)[:, None]
 
     def apply(self, model: mujoco.MjModel, env: int) -> None:
         """Make the shared model hold env `env`'s contact properties."""
