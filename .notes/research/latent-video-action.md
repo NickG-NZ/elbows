@@ -526,3 +526,17 @@ Add `--include-recoveries` to train on the expert suffixes of the verified corre
 All 368 ordinary scenes yielded controlled placements, covering 117,339 paired camera ticks. Of the 307 training trajectories, 138 stayed within 1 mm of the table plane, 271 within 3 mm and 302 within 5 mm. The worst recorded penetration was 7.02 mm on a 12 mm brick. The complete manifests retain these trajectories and their measured clearances so quality filtering can be evaluated explicitly.
 
 **Learner-state corrections.** Of 40 original DAgger pairs, 39 yielded verified corrections with 8,940 expert-supervised decisions, all in the training split. Twenty-one kept the archived commands. Sixteen used the updated expert after a new learner approach. Two replayed the archived learner commands to the original takeover tick and then used the updated expert, after checking the resulting pose against the original handoff criteria. For scene 1200015011 the stock handoff could not be reproduced from the archived labels, and the learner on the new geometry did not reach an eligible pose. The reset demonstration for that scene did place. Of the 26 alternate expert-v1 command streams on the same lift starts, 16 placed and 10 failed. These alternates are available in their own manifest.
+
+#### First dual-camera behavior-cloning run
+
+*Trained 2026-12-18.* The policy used all 307 ordinary training placements (97,863 decisions), with the calibrated front and wrist images as inputs. The corrections and alternate command sequences were held back for comparisons. We used the existing BC recipe, seed 42 and the full range of recorded contact clearances. Epoch 50 had the lowest validation loss, 0.02034, at the run's 50-epoch limit. The curve was still improving at the limit. On 26 held-out test trajectories, offline loss was 0.01900, mean absolute next-command error was 0.42° across the five arm joints and 0.20° on the gripper, and the initial target center estimate had 28.5 mm XY RMSE. Checkpoint and metrics are in `runs/so101-soft-fin-dual-bc-v1/`. [Training run](https://modal.com/apps/nick-3/main/ap-EJuI119A52Ckh2Gcojh5Eb)
+
+The 437,792-parameter controller then ran from reset on every original test scene with a fresh observation and command every simulated 33.3 ms. A controlled placement required sustained two-jaw lift, opening over the tray and a settled block after withdrawal. Six blocks finished settled in the tray. Five satisfied the controlled-release check. [Closed-loop evaluation](https://modal.com/apps/nick-3/main/ap-iLggmnFkPdSrbBwo7LHLHS)
+
+| Held-out scenes | Established lift | Controlled placement | Fresh scripted expert placement |
+| --- | ---: | ---: | ---: |
+| Varied production layouts | 3/20 | 2/20 | 19/20 |
+| Earlier lift layouts | 3/6 | 3/6 | 6/6 |
+| **All** | **6/26** | **5/26** | **25/26** |
+
+The controller reached the gripper-closing threshold in 25 scenes. At that instant the median horizontal distance from the tool tip to the expert pinch point was 28.9 mm (32.6 mm across the 19 varied scenes with a closure). The block is 16 mm wide. Twenty trials never established a lift, and there were zero tracking stops. The one fresh expert failure was scene 703020035, where both the archived commands and the learned policy placed successfully. To isolate the benefit of wrist vision, the comparison would use a front-only policy on the same soft-fin data, splits and control rate. Per-scene outcomes are in `runs/so101-soft-fin-dual-bc-v1/closed-loop-test-stride1-originals.json`.

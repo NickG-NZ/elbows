@@ -51,6 +51,7 @@ def main(
     split: str = "test",
     stride: int = 4,
     handoff: str = "start",
+    originals_only: bool = False,
 ):
     if split not in ("validation", "test") or stride not in (1, 4, 8):
         raise ValueError("Choose validation/test scenes and a stride of 1, 4, or 8")
@@ -59,21 +60,35 @@ def main(
     root = Path(policy)
     records = json.loads(Path(manifest).read_text())
     seeds = sorted(r["seed"] for r in records if r["split"] == split and r["status"] == "placed")
-    if len(seeds) != 20:
-        raise ValueError("Expected 20 disjoint expert successes")
+    if not seeds or len(set(seeds)) != len(seeds):
+        raise ValueError("Expected distinct verified scenes in the selected split")
+    if not originals_only and len(seeds) != 20:
+        raise ValueError("The paired benchmark expects 20 scenes. Use --originals-only to score a full dataset split.")
     weights = (root / "policy.pt").read_bytes()
     # Two preselected paired scenes per object count; retain every original test result.
     jobs = [
-        (dataset, seed, weights, split == "test" and i % 4 < 2, split == "test" and i in (0, 8), stride, handoff)
+        (
+            dataset,
+            seed,
+            weights,
+            split == "test" and not originals_only and i % 4 < 2,
+            split == "test" and i in (0, 8),
+            stride,
+            handoff,
+        )
         for i, seed in enumerate(seeds)
     ]
     reports = []
     for raw, video in evaluate.starmap(jobs):
         report = json.loads(raw)
         reports.append(report)
+        placed = report["results"]["original"]["policy"]["placed"]
+        print(f"{len(reports)}/{len(jobs)} scenes scored, scene {report['seed']} placed={placed}", flush=True)
         if video:
             (root / f"policy-{report['seed']}.mp4").write_bytes(video)
     suffix = "" if handoff == "start" else f"-from-{handoff}"
+    if originals_only:
+        suffix += "-originals"
     (root / f"closed-loop-{split}-stride{stride}{suffix}.json").write_text(
         json.dumps(reports, indent=2, allow_nan=False) + "\n"
     )
