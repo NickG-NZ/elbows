@@ -610,3 +610,16 @@ The larger head gained 40 lifts over holding on these starts and three over the 
 From reset, the existing mask BC policy reached the closing threshold on 20 of 24 requests in this run. Every branch replayed the same approach commands and used the same open-jaw move to hover height. Holding before descent yielded 8/24 lifts, the larger head 7/24, and true simulator pose 11/24. Among the 20 closures, median horizontal/yaw errors were 26.0 mm/24.8°, 20.5 mm/7.4°, and 5.2 mm/3.0° respectively. The earlier standalone policy run reached closure on 21 requests and used its own descent and lift. Use the paired 8/24 baseline for this experiment. The experiment ends at lift.
 
 The next training data should include states the approach policy actually reaches, and pairs in which the same initial mask and same arm pose lead to a different required action because the brick subsequently translated or rotated. This would directly supervise the weak live yaw response. The larger head alone gave little advantage over the smaller one. Checkpoints, timing, and per-start outcomes are under `runs/so101-grasp-correction-v1/`. The Modal entry point is `elbows_learn/scripts/so101_latent_head/grasp_correction_modal.py`.
+
+#### Full-arm ACT baseline for the paired target dataset
+
+*Implemented 2026-12-18.* LeRobot 0.7.0 ACT receives live front and wrist RGB (128 × 96), six measured joints, and one target descriptor computed from the initial front mask. The descriptor combines the same centroid and 16 × 12 occupancy grid as the preceding mask baseline with the selected pixels' mean RGB. The shared ImageNet-initialized ResNet-18 is fine-tuned and keeps a 3 × 4 feature grid per view. The CVAE and transformer predict contiguous absolute joint commands for the five arm joints and gripper. The default 100 × 6 policy has 51,699,078 trainable parameters. Its training loss combines normalized L1 on valid actions with KL regularization. Window padding, joint and command statistics, and the reset mask respect episode and split boundaries.
+
+At rollout, the simulator requests a new plan each 30 Hz simulation tick. The default coefficient of 0.01 gives older overlapping predictions slightly higher weight. The latest-plan option executes the first command of each fresh chunk. Both use the same tracking checks and score the requested block from reset through placement. Wall-clock inference speed requires a separate measurement.
+
+The first-run recipe uses the existing 128 training trajectories, a batch size of 32, seed 42, and a budget of 3,000 optimizer steps. It selects a checkpoint every 250 steps by validation chunk L1 with the inference latent fixed to zero. The same checkpoint can run both execution modes. The Modal entry point writes the best weights, validation curve, held-out action errors and paired simulator scores to the run folder.
+
+```sh
+uv run --extra lerobot modal run elbows_learn/scripts/so101_latent_head/act_modal.py --phase all
+uv run --extra lerobot modal run elbows_learn/scripts/so101_latent_head/act_modal.py --phase eval --latest
+```

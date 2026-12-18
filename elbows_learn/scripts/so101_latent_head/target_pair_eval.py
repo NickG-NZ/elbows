@@ -40,7 +40,11 @@ def summarize(rows):
     return {
         "layouts": len(paired),
         "requests": len(rows),
-        "initial_estimate_nearest_requested": sum(r["initial_estimate"]["nearest_block"] == r["target"] for r in rows),
+        "initial_estimate_nearest_requested": (
+            sum(r["initial_estimate"]["nearest_block"] == r["target"] for r in rows)
+            if all(r.get("initial_estimate") is not None for r in rows)
+            else None
+        ),
         "closed": len(errors),
         "selected_at_first_close": sum(selected),
         "both_selected_in_same_layout": sum(all(v) for v in paired.values()),

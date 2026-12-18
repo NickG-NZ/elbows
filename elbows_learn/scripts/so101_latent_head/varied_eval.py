@@ -49,10 +49,15 @@ def rollout(net, case, video=None, stride=4, expert_prefix=(), before_command=No
         case["objects"], key=lambda n: np.linalg.norm(np.array(case["objects"][n][:2]) - BASKET)
     )
     cue_args = ()
+    mask = None
+    select_command = getattr(net, "select_command", None)
+    if select_command is not None and stride != 1:
+        raise ValueError("A per-tick command policy must receive a fresh observation every tick")
     if (mode := getattr(net, "goal_cue", None)) is not None:
         target = requested_target or case["target"]
         mask = np.zeros((HEIGHT, WIDTH), bool) if mode == "blank" else visible_mask(sim, target)
-        cue_args = (torch.from_numpy(goal_features(mask, mode))[None],)
+        if select_command is None:
+            cue_args = (torch.from_numpy(goal_features(mask, mode))[None],)
     probe = BrickContacts(sim, target)
     q = sim.joint_pos()[0].numpy().copy()
     active = q.copy()
@@ -83,8 +88,13 @@ def rollout(net, case, video=None, stride=4, expert_prefix=(), before_command=No
             elif video is not None:
                 video.append_data(rgb)
         if i == 0:
-            first = torch.from_numpy(rgb.copy())[None]
-        if infer:
+            if select_command is None:
+                first = torch.from_numpy(rgb.copy())[None]
+            else:
+                net.begin_episode(rgb[..., :3], mask)
+        if infer and select_command is not None:
+            chunk = select_command(rgb, q)[None]
+        elif infer:
             live = torch.from_numpy(rgb.copy())[None]
             history = torch.from_numpy(np.array([robot[max(0, i + d)] for d in HISTORY], dtype=np.float32))[None]
             delta, pose = net(first, live, history, *cue_args)
