@@ -88,3 +88,37 @@ def test_dual_camera_recovery_uses_learner_history_and_expert_labels(tmp_path):
         with torch.no_grad():
             pred, pose = model(first[..., :channels], live[..., :channels], history)
         assert pred.shape == (1, 10, 6) and pose.shape == (1, 4)
+
+
+def test_matched_target_cues_change_only_the_episode_goal(tmp_path):
+    import torch
+    from varied_bc import CameraPolicy, Episodes, goal_features, load_policy
+
+    folder = tmp_path / "test"
+    folder.mkdir()
+    rgb = np.zeros((3, 96, 128, 3), np.uint8)
+    q = np.zeros((3, 6), np.float32)
+    objects = {"blue": [0.2, 0.0, 0], "pink": [0.25, 0.04, 0]}
+    rows = []
+    masks = []
+    for i, name in enumerate(objects):
+        mask = np.zeros((96, 128), bool)
+        mask[48:52, 8 + 68 * i : 15 + 68 * i] = True
+        masks.append(mask)
+        f = name + ".npz"
+        np.savez(folder / f, rgb=rgb, rgb_wrist=rgb, q=q, active=q, command=q, target_mask=mask)
+        rows.append({"split": "test", "ticks": 3, "file": f, "target": name, "objects": objects})
+    for mode in ("blank", "dot", "mask"):
+        ds = Episodes(tmp_path, rows, "cpu", wrist=True, goal_cue=mode)
+        first, live, hist, cues = ds.batch(torch.tensor([0, 3]))
+        assert torch.equal(first[0], first[1]) and torch.equal(live[0], live[1]) and torch.equal(hist[0], hist[1])
+        assert torch.equal(cues[0], cues[1]) == (mode == "blank")
+        np.testing.assert_array_equal(cues[0].numpy(), goal_features(masks[0], mode))
+        model = CameraPolicy(torch.zeros(12), torch.ones(12), torch.ones(6), wrist=True, goal_cue=mode)
+        path = tmp_path / "cue.pt"
+        torch.save({"wrist": True, "goal_cue": mode, "state": model.state_dict()}, path)
+        with torch.no_grad():
+            pred, _ = load_policy(path)(first, live, hist, cues)
+        assert pred.shape == (2, 10, 6)
+    assert np.count_nonzero(goal_features(masks[1], "dot")[2:]) == 1
+    assert np.count_nonzero(goal_features(masks[1], "mask")[2:]) > 1

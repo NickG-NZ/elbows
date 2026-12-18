@@ -143,6 +143,7 @@ def run(
     brick_jitter_xy=None,
     check_placement=False,
     objects=None,
+    requested_target=None,
 ):
     start = np.array(STARTS[layout] if initial_q is None else initial_q)
     shifted_ids = [0] if layout == "b" else []
@@ -152,7 +153,11 @@ def run(
 
     reset(sim)
     names = BRICKS if objects is None else tuple(objects)
-    target = min(names, key=lambda name: np.linalg.norm(sim.frame_pos(name)[0].numpy()[:2] - BASKET))
+    if requested_target is not None and requested_target not in names:
+        raise ValueError(f"Unknown requested block {requested_target!r}")
+    target = requested_target or min(
+        names, key=lambda name: np.linalg.norm(sim.frame_pos(name)[0].numpy()[:2] - BASKET)
+    )
     initial = sim.body_state(target)[0, :3].numpy().astype(float)
     yaw = 0.0 if objects is None else objects[target][2]
 

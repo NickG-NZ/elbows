@@ -367,14 +367,30 @@ class MujocoSim(Sim):
             body.set_size_and_mass(i, size[k], float(mass[k]))
             self._dirty.add(i)
 
+    def _renderer(self, width: int, height: int):
+        key = (width, height)
+        if key not in self._renderers:
+            self._renderers[key] = mujoco.Renderer(self.model, height=height, width=width)
+        return self._renderers[key]
+
+    def render_geom_ids(self, camera: str, width: int, height: int, env_id: int = 0) -> np.ndarray:
+        """Visible MuJoCo geometry IDs for one camera, with -1 for background and other object types."""
+        self._sync()
+        self._use_env_model(env_id)
+        renderer = self._renderer(width, height)
+        renderer.enable_segmentation_rendering()
+        try:
+            renderer.update_scene(self.datas[env_id], camera=camera)
+            ids = renderer.render()
+            return np.where(ids[..., 1] == int(mujoco.mjtObj.mjOBJ_GEOM), ids[..., 0], -1)
+        finally:
+            renderer.disable_segmentation_rendering()
+
     def render(
         self, camera: str, env_ids: Int[Tensor, " num_ids"] | None = None, width: int = 256, height: int = 256
     ) -> UInt8[Tensor, "num_ids height width 3"]:
         self._sync()
-        key = (width, height)
-        if key not in self._renderers:
-            self._renderers[key] = mujoco.Renderer(self.model, height=height, width=width)
-        r = self._renderers[key]
+        r = self._renderer(width, height)
         ids = range(self.num_envs) if env_ids is None else env_ids.tolist()
         frames = []
         for i in ids:

@@ -84,6 +84,11 @@ def reset_case(sim, case):
         reset_pickup(sim, [case["initial_q"]], [], objects=case["objects"])
 
 
+def visible_mask(sim, target):
+    ids = sim.render_geom_ids("front", WIDTH, HEIGHT)
+    return ids == sim.model.geom(f"{target}_brick").id
+
+
 def execute(case, output=None):
     sim, ik, rig, _ = environment(len(case["objects"]))
     try:

@@ -13,6 +13,27 @@ from torch.nn import functional as F
 # Execute short chunks; longer labels give the model supervision about where a motion is heading.
 HORIZONS = (0, 1, 2, 3, 4, 5, 6, 7, 15, 31)
 HISTORY = (-7, -3, 0)
+GOAL_CUES = ("blank", "dot", "mask")
+
+
+def goal_features(mask, mode):
+    """Pixel cue on the initial 128 x 96 front image. Never needs a world pose."""
+    if mode not in GOAL_CUES or mask.shape != (96, 128):
+        raise ValueError("Expected a blank, dot or mask cue in the initial front camera frame")
+    if mode == "blank":
+        return np.zeros(194, np.float32)
+    y, x = np.nonzero(mask)
+    if not len(y):
+        raise ValueError("The selected target must be visible")
+    cx, cy = x.mean(), y.mean()
+    if mode == "dot":
+        # Give the point cue one visible pixel, as if a user had clicked the target.
+        i = np.argmin((x - cx) ** 2 + (y - cy) ** 2)
+        cx, cy = x[i], y[i]
+        mask = np.zeros_like(mask)
+        mask[cy, cx] = True
+    cells = mask.reshape(12, 8, 16, 8).mean((1, 3))
+    return np.r_[2 * cx / 127 - 1, 2 * cy / 95 - 1, (cells / cells.max()).ravel()].astype(np.float32)
 
 
 class CameraEncoder(nn.Module):
@@ -42,17 +63,21 @@ class CameraEncoder(nn.Module):
 
 
 class CameraPolicy(nn.Module):
-    def __init__(self, mean, std, scale, *, wrist=False):
+    def __init__(self, mean, std, scale, *, wrist=False, goal_cue=None):
         super().__init__()
         self.register_buffer("mean", mean)
         self.register_buffer("std", std.clamp_min(0.02))
         self.register_buffer("scale", scale.clamp_min(0.015))
         self.encoder = CameraEncoder()
         self.wrist = wrist
+        self.goal_cue = goal_cue
         width = 256 if wrist else 128
-        self.pose = nn.Linear(width, 4)
+        goal_width = 32 if goal_cue is not None else 0
+        if goal_width:
+            self.goal_encoder = nn.Sequential(nn.Linear(194, goal_width), nn.LayerNorm(goal_width), nn.SiLU())
+        self.pose = nn.Linear(width + goal_width, 4)
         self.controller = nn.Sequential(
-            nn.Linear(2 * width + 4 + 36, 256),
+            nn.Linear(2 * width + goal_width + 4 + 36, 256),
             nn.LayerNorm(256),
             nn.SiLU(),
             nn.Linear(256, 192),
@@ -60,7 +85,7 @@ class CameraPolicy(nn.Module):
             nn.Linear(192, len(HORIZONS) * 6),
         )
 
-    def forward(self, initial, live, robot):
+    def forward(self, initial, live, robot, goal=None):
         images = torch.cat((initial, live))
         if self.wrist:
             front, wrist = images.split(3, dim=-1)
@@ -69,6 +94,8 @@ class CameraPolicy(nn.Module):
         else:
             encoded = self.encoder(images)
         ini, now = encoded.chunk(2)
+        if self.goal_cue is not None:
+            ini = torch.cat((ini, self.goal_encoder(goal)), dim=1)
         pose = self.pose(ini)
         history = ((robot - self.mean) / self.std).flatten(1)
         output = self.controller(torch.cat((ini, now, pose, history), 1))
@@ -81,7 +108,7 @@ def pose_label(case):
 
 
 class Episodes:
-    def __init__(self, root, records, device, *, wrist=False):
+    def __init__(self, root, records, device, *, wrist=False, goal_cue=None):
         images = []
         robot = []
         commands = []
@@ -90,6 +117,8 @@ class Episodes:
         targets = []
         picks = []
         poses = []
+        goals = []
+        episode_ids = []
         offset = 0
         for r in records:
             with np.load(root / r["split"] / r["file"]) as clip:
@@ -103,10 +132,14 @@ class Episodes:
                 if len(image) != r["ticks"] or not np.allclose(active[1:], cmd[:-1]):
                     raise ValueError("Unaligned demonstration")
                 images.append(torch.from_numpy(image))
+                if goal_cue is not None:
+                    goals.append(goal_features(clip["target_mask"], goal_cue))
             start = r.get("expert_start_tick", 0)
             if not 0 <= start < len(q):
                 raise ValueError("Missing expert continuation")
             t = torch.arange(start, len(q))
+            if goal_cue is not None:
+                episode_ids.append(torch.full_like(t, len(goals) - 1))
             robot.append(torch.cat((q, active), 1))
             commands.append(cmd)
             times.append(offset + t)
@@ -119,9 +152,15 @@ class Episodes:
             torch.cat(items).to(device) for items in (images, robot, commands, times, initial, picks, targets, poses)
         )
         self.delta = self.command[self.future] - self.robot[self.tick, None, :6]
+        self.goals = torch.from_numpy(np.stack(goals)).to(device) if goals else None
+        if goals:
+            self.episode_ids = torch.cat(episode_ids).to(device)
 
     def batch(self, indices):
-        return self.rgb[self.first[indices]], self.rgb[self.tick[indices]], self.robot[self.past[indices]]
+        batch = self.rgb[self.first[indices]], self.rgb[self.tick[indices]], self.robot[self.past[indices]]
+        if self.goals is not None:
+            return *batch, self.goals[self.episode_ids[indices]]
+        return batch
 
 
 @torch.no_grad()
@@ -149,12 +188,14 @@ def metrics(net, data):
 def load_policy(path, device="cpu"):
     model = torch.load(path, weights_only=True, map_location=device)
     state = model["state"]
-    net = CameraPolicy(state["mean"], state["std"], state["scale"], wrist=model.get("wrist", False)).to(device)
+    net = CameraPolicy(
+        state["mean"], state["std"], state["scale"], wrist=model.get("wrist", False), goal_cue=model.get("goal_cue")
+    ).to(device)
     net.load_state_dict(state)
     return net.eval()
 
 
-def train(root, output, *, wrist=False, include_recoveries=False, max_train_penetration_mm=None):
+def train(root, output, *, wrist=False, include_recoveries=False, max_train_penetration_mm=None, goal_cue=None):
     torch.manual_seed(42)
     torch.set_float32_matmul_precision("high")
     records = [r for r in json.loads((root / "manifest.json").read_text()) if r["status"] == "placed"]
@@ -177,12 +218,14 @@ def train(root, output, *, wrist=False, include_recoveries=False, max_train_pene
         records = kept
 
     def split(name):
-        return Episodes(root, [r for r in records if r["split"] == name], "cuda", wrist=wrist)
+        return Episodes(root, [r for r in records if r["split"] == name], "cuda", wrist=wrist, goal_cue=goal_cue)
 
     train = split("train")
     val = split("validation")
     hist = train.robot[train.past]
-    net = CameraPolicy(hist.mean(0), hist.std(0), train.delta.square().mean(0).sqrt(), wrist=wrist).cuda()
+    net = CameraPolicy(
+        hist.mean(0), hist.std(0), train.delta.square().mean(0).sqrt(), wrist=wrist, goal_cue=goal_cue
+    ).cuda()
     opt = torch.optim.AdamW(net.parameters(), lr=0.0004, weight_decay=0.0001)
     output.mkdir(parents=True, exist_ok=True)
     curves = []
@@ -205,7 +248,9 @@ def train(root, output, *, wrist=False, include_recoveries=False, max_train_pene
         if scores["loss"] < best:
             best = scores["loss"]
             best_epoch = epoch
-            torch.save({"state": net.state_dict(), "epoch": epoch, "wrist": wrist}, output / "policy.pt")
+            torch.save(
+                {"state": net.state_dict(), "epoch": epoch, "wrist": wrist, "goal_cue": goal_cue}, output / "policy.pt"
+            )
         print(f"epoch {epoch} validation {scores} best {best_epoch}", flush=True)
         if epoch - best_epoch >= 9:
             break
@@ -218,6 +263,7 @@ def train(root, output, *, wrist=False, include_recoveries=False, max_train_pene
         "test": metrics(best_net, split("test")),
         "curve": curves,
         "cameras": ["front", "wrist"] if wrist else ["front"],
+        "goal_cue": goal_cue,
         "include_recoveries": include_recoveries,
         "max_train_penetration_mm": max_train_penetration_mm,
         "excluded_train_episodes": excluded,
@@ -234,6 +280,7 @@ if __name__ == "__main__":
     parser.add_argument("--wrist", action="store_true")
     parser.add_argument("--include-recoveries", action="store_true")
     parser.add_argument("--max-train-penetration-mm", type=float)
+    parser.add_argument("--goal-cue", choices=GOAL_CUES)
     args = parser.parse_args()
     train(
         args.root,
@@ -241,4 +288,5 @@ if __name__ == "__main__":
         wrist=args.wrist,
         include_recoveries=args.include_recoveries,
         max_train_penetration_mm=args.max_train_penetration_mm,
+        goal_cue=args.goal_cue,
     )

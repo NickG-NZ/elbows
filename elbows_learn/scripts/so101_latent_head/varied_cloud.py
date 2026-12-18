@@ -49,7 +49,7 @@ def generate(dataset, split, count, quota, shard, shards):
 
 
 @app.function(image=image, volumes={"/data": volume}, gpu="H100", cpu=4, memory=32768, timeout=3600, scaledown_window=2)
-def train(dataset, existing=False, wrist=False, include_recoveries=False, max_train_penetration_mm=None):
+def train(dataset, existing=False, wrist=False, include_recoveries=False, max_train_penetration_mm=None, goal_cue=None):
     root = Path("/data") / dataset
     volume.reload()
     if not existing:
@@ -65,6 +65,8 @@ def train(dataset, existing=False, wrist=False, include_recoveries=False, max_tr
             args.append("--wrist")
         if include_recoveries:
             args.append("--include-recoveries")
+        if goal_cue is not None:
+            args.extend(["--goal-cue", goal_cue])
         if max_train_penetration_mm is not None:
             args.extend(["--max-train-penetration-mm", str(max_train_penetration_mm)])
         subprocess.run(args, check=True)
@@ -79,6 +81,7 @@ def main(
     wrist: bool = False,
     include_recoveries: bool = False,
     max_train_penetration_mm: float | None = None,
+    goal_cue: str | None = None,
 ):
     dest = Path(output)
     if dest.exists():
@@ -91,7 +94,7 @@ def main(
     ]
     if not train_existing:
         list(generate.starmap(jobs))
-    result = train.remote(dataset, train_existing, wrist, include_recoveries, max_train_penetration_mm)
+    result = train.remote(dataset, train_existing, wrist, include_recoveries, max_train_penetration_mm, goal_cue)
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         staged = Path(tmp) / "checkpoint"

@@ -12,8 +12,8 @@ import torch
 from placement import LIFT_HEIGHT_M, BrickContacts, score_placement
 from rollout import BASKET, BRICK_HALF_HEIGHT_M, FPS, RADIUS
 from scripted_expert import TIP
-from varied_bc import HISTORY, load_policy
-from varied_pickup import HEIGHT, WIDTH, environment, execute, reset_case
+from varied_bc import HISTORY, goal_features, load_policy
+from varied_pickup import HEIGHT, WIDTH, environment, execute, reset_case, visible_mask
 
 
 def paired_cases(case):
@@ -42,10 +42,17 @@ def paired_cases(case):
 
 
 @torch.inference_mode()
-def rollout(net, case, video=None, stride=4, expert_prefix=(), before_command=None):
+def rollout(net, case, video=None, stride=4, expert_prefix=(), before_command=None, *, requested_target=None):
     sim, _, rig, _ = environment(len(case["objects"]))
     reset_case(sim, case)
-    target = min(case["objects"], key=lambda n: np.linalg.norm(np.array(case["objects"][n][:2]) - BASKET))
+    target = requested_target or min(
+        case["objects"], key=lambda n: np.linalg.norm(np.array(case["objects"][n][:2]) - BASKET)
+    )
+    cue_args = ()
+    if (mode := getattr(net, "goal_cue", None)) is not None:
+        target = requested_target or case["target"]
+        mask = np.zeros((HEIGHT, WIDTH), bool) if mode == "blank" else visible_mask(sim, target)
+        cue_args = (torch.from_numpy(goal_features(mask, mode))[None],)
     probe = BrickContacts(sim, target)
     q = sim.joint_pos()[0].numpy().copy()
     active = q.copy()
@@ -61,6 +68,7 @@ def rollout(net, case, video=None, stride=4, expert_prefix=(), before_command=No
     stop = None
     approach = None
     closing = None
+    initial_estimate = None
     for i in range(360):
         robot.append(np.r_[q, active])
         policy_tick = i - len(expert_prefix)
@@ -79,7 +87,15 @@ def rollout(net, case, video=None, stride=4, expert_prefix=(), before_command=No
         if infer:
             live = torch.from_numpy(rgb.copy())[None]
             history = torch.from_numpy(np.array([robot[max(0, i + d)] for d in HISTORY], dtype=np.float32))[None]
-            delta, _ = net(first, live, history)
+            delta, pose = net(first, live, history, *cue_args)
+            if requested_target is not None and i == 0:
+                xy = pose[0, :2].numpy() * [0.06, 0.07] + [0.22, -0.02]
+                distances = {n: float(1000 * np.linalg.norm(xy - p[:2])) for n, p in case["objects"].items()}
+                initial_estimate = {
+                    "xy_m": xy.tolist(),
+                    "nearest_block": min(distances, key=distances.get),
+                    "target_error_mm": distances[target],
+                }
             chunk = q[None] + delta[0, :stride].numpy()
         desired = expert_prefix[i] if policy_tick < 0 else chunk[policy_tick % stride]
         if not np.isfinite(desired).all():
@@ -95,6 +111,18 @@ def rollout(net, case, video=None, stride=4, expert_prefix=(), before_command=No
                 "tick": i,
                 "tool_to_expert_pinch_xy_mm": float(1000 * np.linalg.norm(pos[:2] - brick[:2] - 0.011 * axis)),
             }
+            if requested_target is not None:
+                distances = {
+                    n: float(
+                        1000
+                        * np.linalg.norm(
+                            pos[:2] - sim.frame_pos(n)[0, :2].numpy() - 0.011 * sim.frame_rot(n)[0, :2, 1].numpy()
+                        )
+                    )
+                    for n in case["objects"]
+                }
+                closing["nearest_block"] = min(distances, key=distances.get)
+                closing["distances_mm"] = distances
         limited += int(np.any(np.abs(nxt - desired) > 1e-6))
         active = nxt
         sim.set_action(sim.action_of(torch.as_tensor(active[None], dtype=torch.float32)))
@@ -125,6 +153,7 @@ def rollout(net, case, video=None, stride=4, expert_prefix=(), before_command=No
         "limit_ticks": limited,
         "approach": approach,
         "closing": closing,
+        **({"initial_estimate": initial_estimate} if initial_estimate is not None else {}),
         "steps": len(b),
         "expert_prefix_ticks": len(expert_prefix),
     }
