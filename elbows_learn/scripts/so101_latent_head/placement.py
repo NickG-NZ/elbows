@@ -12,8 +12,14 @@ class BrickContacts:
     def __init__(self, sim, target):
         self.data = sim.datas[0]
         self.brick = sim.model.geom(f"{target}_brick").id
+        self.half_size = sim.model.geom_size[self.brick]
         self.jaws = {sim.model.geom(n).id for n in ("fixed_jaw", "moving_jaw")}
         self.floor = sim.model.geom("basket_floor").id
+
+    def table_clearance_m(self):
+        """Lowest corner of the oriented target box above the pickup table (z=0)."""
+        vertical = self.data.geom_xmat[self.brick].reshape(3, 3)[2]
+        return float(self.data.geom_xpos[self.brick, 2] - np.abs(vertical) @ self.half_size)
 
     def read(self):
         pairs = self.data.contact.geom[: self.data.ncon]

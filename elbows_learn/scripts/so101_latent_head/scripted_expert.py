@@ -5,7 +5,7 @@ import json
 import tempfile
 import tomllib
 from contextlib import ExitStack
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import imageio.v2 as imageio
@@ -29,6 +29,10 @@ OPEN = 0.45
 
 class UnreachablePose(ValueError):
     """A requested manipulation waypoint is outside the IK tolerance."""
+
+
+class TrackingStop(RuntimeError):
+    """A joint exceeded the rig's tracking-error limit."""
 
 
 class ArmIK:
@@ -80,23 +84,51 @@ class Stage:
     dwell: int
 
 
-def pick_plan(ik: ArmIK, brick: np.ndarray, yaw=0.0, verify=False):
-    # The tool reference is on the fixed jaw. Offset it to put the brick between the two jaws.
-    grasp = np.r_[brick[:2] + 0.011 * np.array([-np.sin(yaw), np.cos(yaw)]), 0.002]
-    destination = BASKET + [0, 0.005]
-    # Lift and turn in one motion, keeping the angled pinch as the brick crosses the rim.
-    crossing = np.r_[0.31 * grasp[:2] + 0.69 * destination, 0.061]
-    above = ik.solve(grasp + [0, 0, 0.065], 22, yaw=yaw, verify=verify)
-    pinch = ik.solve(grasp, 22, above, yaw=yaw, verify=verify)
-    carry = ik.solve(crossing, 26, pinch, yaw=yaw, verify=verify)
-    over_basket = ik.solve(np.r_[destination, 0.042], 31, carry, yaw=yaw, verify=verify)
+@dataclass(frozen=True)
+class Grasp:
+    """Tool height above the table and offset along the long brick axis, in metres."""
+
+    height: float = 0.010
+    along: float = 0.0
+    diagonal: bool = True
+
+
+DEFAULT_GRASP = Grasp()
+
+
+def grasp_candidates():
+    # Start with a shallow, centered pinch. The fin contact patch can sit off-center on a rotated brick.
+    for height in (0.010, 0.006):
+        for along in (0.0, -0.006, 0.006):
+            for diagonal in (True, False):
+                yield Grasp(height, along, diagonal)
+
+
+def pick_plan(ik: ArmIK, brick: np.ndarray, yaw=0.0, verify=False, *, grasp=DEFAULT_GRASP):
+    long_axis = np.array([np.cos(yaw), np.sin(yaw)])
+    jaw_axis = np.array([-np.sin(yaw), np.cos(yaw)])
+    # The reference frame is on the fixed jaw. Preserve this offset over the tray too.
+    offset = 0.011 * jaw_axis + grasp.along * long_axis
+    pinch_xyz = np.r_[brick[:2] + offset, grasp.height]
+    destination = BASKET + offset
+    travel = destination - pinch_xyz[:2]
+    lift_xy = pinch_xyz[:2] + 0.30 * travel if grasp.diagonal else pinch_xyz[:2]
+    fraction = 0.80 if grasp.diagonal else 0.55
+    crossing_xy = (1 - fraction) * pinch_xyz[:2] + fraction * destination
+
+    above = ik.solve(pinch_xyz + [0, 0, 0.060], 22, yaw=yaw, verify=verify)
+    pinch = ik.solve(pinch_xyz, 22, above, yaw=yaw, verify=verify)
+    lift = ik.solve(np.r_[lift_xy, grasp.height + 0.042], 22, pinch, yaw=yaw, verify=verify)
+    crossing = ik.solve(np.r_[crossing_xy, 0.080], 26, lift, yaw=yaw, verify=verify)
+    over_basket = ik.solve(np.r_[destination, 0.047], 31, crossing, yaw=yaw, verify=verify)
     withdraw = ik.solve(np.r_[destination, 0.105], 35, over_basket, yaw=yaw, verify=verify)
     return [
-        Stage("approach", np.r_[above, OPEN], 90, 10),
-        Stage("descend", np.r_[pinch, OPEN], 37, 15),
-        Stage("grasp", np.r_[pinch, 0.015], 22, 6),
-        Stage("lift", np.r_[carry, -0.01], 19, 0),
-        Stage("carry", np.r_[over_basket, -0.01], 31, 3),
+        Stage("approach", np.r_[above, OPEN], 89, 15),
+        Stage("descend", np.r_[pinch, OPEN], 38, 15),
+        Stage("grasp", np.r_[pinch, 0.005], 19, 6),
+        Stage("lift", np.r_[lift, -0.015], 24, 0),
+        Stage("carry", np.r_[crossing, -0.015], 25, 0),
+        Stage("carry", np.r_[over_basket, -0.015], 24, 14),
     ], withdraw
 
 
@@ -113,25 +145,67 @@ def run(
     objects=None,
 ):
     start = np.array(STARTS[layout] if initial_q is None else initial_q)
-    reset_pickup(sim, [start], [0] if layout == "b" else [], brick_jitter_xy=brick_jitter_xy, objects=objects)
+    shifted_ids = [0] if layout == "b" else []
+
+    def reset(scene):
+        reset_pickup(scene, [start], shifted_ids, brick_jitter_xy=brick_jitter_xy, objects=objects)
+
+    reset(sim)
     names = BRICKS if objects is None else tuple(objects)
     target = min(names, key=lambda name: np.linalg.norm(sim.frame_pos(name)[0].numpy()[:2] - BASKET))
-    initial = sim.body_state(target)[0, :3].numpy().copy()
-    stages, withdraw = pick_plan(
-        ik, initial.astype(float), yaw=0 if objects is None else objects[target][2], verify=objects is not None
-    )
-    return follow_plan(
-        sim,
-        rig,
-        names,
-        target,
-        stages,
-        withdraw,
-        start,
-        sim.joint_pos()[0].numpy().copy(),
-        check_placement=check_placement,
-        video=video,
-    )
+    initial = sim.body_state(target)[0, :3].numpy().astype(float)
+    yaw = 0.0 if objects is None else objects[target][2]
+
+    def execute_plan(scene, plan, check, writer=None):
+        return follow_plan(
+            scene,
+            rig,
+            names,
+            target,
+            *plan,
+            start,
+            scene.joint_pos()[0].numpy().copy(),
+            check_placement=check,
+            video=writer,
+        )
+
+    # This expert plans demonstrations from a known reset. Never rewind the execution scene or record
+    # frames from a rejected preview. Live DAgger handoffs enter follow_plan directly.
+    selected = None
+    previews = []
+    best_clearance = -np.inf
+    for grasp in grasp_candidates():
+        candidate = asdict(grasp)
+        try:
+            plan = pick_plan(ik, initial, yaw, verify=objects is not None, grasp=grasp)
+        except UnreachablePose:
+            previews.append({**candidate, "status": "ik"})
+            continue
+        if selected is None:
+            selected = (grasp, plan)
+        reset(ik.sim)
+        try:
+            preview, _ = execute_plan(ik.sim, plan, True)
+        except TrackingStop:
+            previews.append({**candidate, "status": "tracking_stop"})
+            continue
+        placed = preview["success"] and preview["placement_check"]["placed"]
+        clearance = preview["min_table_clearance_m"]
+        previews.append(
+            {**candidate, "status": "placed" if placed else "failed_placement", "min_table_clearance_m": clearance}
+        )
+        if placed and clearance > best_clearance:
+            selected = (grasp, plan)
+            best_clearance = clearance
+            # Prefer demonstrations without visible brick/table penetration on approach or landing.
+            if clearance >= -0.001:
+                break
+    if selected is None:
+        raise UnreachablePose("No reachable grasp and transfer path")
+    grasp, plan = selected
+    result, rows = execute_plan(sim, plan, check_placement, video)
+    result["planning"] = {"selected": asdict(grasp), "previews": previews}
+    return result, rows
 
 
 def follow_plan(
@@ -139,9 +213,11 @@ def follow_plan(
 ):
     """Execute from the current physics state, preserving the active target and tracking counters at handoff."""
     initial = sim.body_state(target)[0, :3].numpy().copy()
-    probe = BrickContacts(sim, target) if check_placement else None
+    probe = BrickContacts(sim, target)
     contacts = []
+    min_clearance = probe.table_clearance_m()
     trim = np.zeros(5)
+    previous_q = sim.joint_pos()[0].numpy().copy()
     release = None
     trace = []
     safety = rig["safety"]
@@ -149,15 +225,16 @@ def follow_plan(
     error_ticks = np.zeros(6, dtype=int) if error_ticks is None else error_ticks.copy()
 
     def step(phase, goal):
-        nonlocal trim, command, error_ticks
+        nonlocal trim, command, error_ticks, previous_q, min_clearance
         q = sim.joint_pos()[0].numpy()
         # Frame and q_before are the observations available when issuing this tick's command.
         if video is not None:
             video.append_data(sim.render("front", width=400, height=300)[0].numpy())
-        # Integral trim counters gravity. Limit lead on every joint during contact and transit.
+        # Integral trim counters gravity. Damp the underdamped wrist using its measured motion per tick.
         trim = np.clip(trim + 0.055 * (goal[:5] - q[:5]), -0.085, 0.085)
         requested = goal.copy()
-        requested[:5] += trim
+        requested[:5] += trim - 2.5 * (q[:5] - previous_q[:5])
+        previous_q = q.copy()
         requested = np.clip(requested, q - 0.14, q + 0.14)
         max_step = safety["max_speed_rad_s"] / FPS
         command = np.clip(requested, command - max_step, command + max_step)
@@ -165,13 +242,14 @@ def follow_plan(
         action = sim.action_of(torch.as_tensor(command[None], dtype=torch.float32))
         sim.set_action(action)
         sim.step()
-        if probe is not None:
+        if check_placement:
             contacts.append(probe.read())
+            min_clearance = min(min_clearance, probe.table_clearance_m())
         measured = sim.joint_pos()[0].numpy()
         error = np.abs(command - measured)
         error_ticks = np.where(error > error_limit, error_ticks + 1, 0)
         if np.any(error_ticks >= np.ceil(FPS * safety["tracking_error_s"])):
-            raise RuntimeError(f"Tracking stop at tick {len(trace)} during {phase}")
+            raise TrackingStop(f"Tracking stop at tick {len(trace)} during {phase}")
         trace.append(
             {
                 "tick": len(trace),
@@ -193,7 +271,13 @@ def follow_plan(
             brick = sim.body_state(target)[0, :3].numpy()
             distance = np.linalg.norm(brick[:2] - BASKET)
             separation = np.linalg.norm(brick - sim.frame_pos(TIP)[0].numpy())
-            if stage.name in ("lift", "carry") and distance < 0.053 and brick[2] > 0.025 and separation < 0.020:
+            if (
+                stage.name in ("lift", "carry")
+                and distance < 0.035
+                and brick[2] > 0.025
+                and separation < 0.027
+                and probe.read()[1]
+            ):
                 release = {"tick": len(trace), "brick": brick.tolist(), "tool_distance_m": float(separation)}
                 break
             step(stage.name, goal)
@@ -235,7 +319,8 @@ def follow_plan(
         "final_second_max_motion_mm": max_settled_motion * 1000,
         "max_tracking_error_deg": float(np.rad2deg(np.abs(tracking_errors)).max()),
     }
-    if probe is not None:
+    if check_placement:
+        result["min_table_clearance_m"] = min_clearance
         only_jaws, supported, on_floor = np.asarray(contacts).T
         release_tick = next(i for i, row in enumerate(trace) if row["phase"] == "open")
         result["placement_check"] = score_placement(

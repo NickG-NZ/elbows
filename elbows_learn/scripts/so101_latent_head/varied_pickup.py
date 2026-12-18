@@ -91,7 +91,14 @@ def execute(case, output=None):
             raise
         return {"status": "tracking_stop"}
     status = "placed" if result["placement_check"]["placed"] and result["success"] else "failed_placement"
-    report = {"status": status, "target": result["target"], "check": result["placement_check"], "ticks": len(rows)}
+    report = {
+        "status": status,
+        "target": result["target"],
+        "check": result["placement_check"],
+        "ticks": len(rows),
+        "min_table_clearance_m": result["min_table_clearance_m"],
+        "planning": result["planning"],
+    }
     if status != "placed" or output is None:
         return report
     reset_case(sim, case)

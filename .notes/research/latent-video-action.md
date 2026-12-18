@@ -445,3 +445,18 @@ We reran the scripted expert on the same 20 scenes in `runs/so101-dagger-v1/fres
 The simulated wrist camera now defaults to this effective pinhole fit. Both screw carriers produced zero visible pixels at six tested jaw angles from 0 to 1.75 rad, using a 2 mm near plane. The production near plane gave the same fitted tip positions in the saved grasp. The comparison uses the same simulated pose in both panels, with the base turned to clear the block from the jaw outlines. The single frame constrains the framing near the jaws. Identifying the lens intrinsics and distortion across the workspace requires a calibration target at multiple orientations in the same camera mode. The manufacturer lists 106° horizontal and 130° diagonal for the module. [Module specifications](https://github.com/INNO-MAKER/U20CAM-1080P-S1#technical-specification)
 
 Comparison and segmentation results are under `runs/so101-dagger-v1/grip-audit/` in `videos/wrist-framing-correction.png` and `wrist-framing-check.json`.
+
+#### Restoring the scripted expert with soft fins
+
+The old expert missed five sustained two-jaw lifts. In three other trials it released 44–48 mm from the tray center and the brick failed the settled-placement check. The repaired expert pinches across the short side, lifts 42 mm toward a waypoint before crossing the tray rim, damps measured joint motion, and commands opening while the jaws still support the brick within 35 mm of the tray center.
+
+For demonstrations from reset, the expert previews up to 12 transfers in a separate copy of the simulated scene. It varies the pinch height (6 or 10 mm), the position along the brick (center or ±6 mm), and whether the first lift is vertical or moves partway toward the tray. Among successful previews it prefers one with at most 1 mm of brick/table penetration at the 30 Hz samples. If none meets that preference, it selects the successful preview with the least penetration. The execution scene runs the selected plan once. The success checks require sustained bilateral lift, continuous support up to release over the tray, settling on the tray floor and withdrawal.
+
+| Scene set | Previous expert | Repaired expert | First candidate placed |
+| --- | ---: | ---: | ---: |
+| Same 20 scenes originally verified with stock jaws | 12/20 | 20/20 | 10/20 |
+| 20 new unfiltered scenes, four per block count | 2/20 | 13/20 | 0/20 |
+
+All eight regressions recovered. The median number of previews on the regression set was four, including previews to improve contact quality. The unfiltered set used seeds 1800000000–1800000019 with one through five blocks cycled in order. Five exhausted the candidate set without placing and two had no IK path within tolerance. These results describe a privileged simulator expert starting from reset. Live DAgger recovery and learned-policy rollouts need separate evaluation.
+
+Replaying the selected commands on the regression set showed that the lowest brick corner stayed within 1 mm of the table plane or above it in 15/20 scenes. The worst penetration at the sampled ticks was 2.05 mm. A paired video shows the previous and repaired experts with the same soft-fin geometry in scenes 1400034036 and 1400018022, with synchronized front and wrist views. Per-scene results and video are in `runs/so101-dagger-v1/grip-audit/soft-fin-expert-repaired.json` and `runs/so101-dagger-v1/grip-audit/videos/soft-fin-expert-repair.mp4`.

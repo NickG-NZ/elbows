@@ -2,6 +2,10 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-17: Verify the entire transfer after changing a contact mesh
+
+The SO-101 soft fins changed which part of the jaw loaded the brick. Our previous LEGO expert still established a lift on 15 of 20 known scenes, but only 12 ended in a verified placement. Track bilateral support through the opening command and check the final resting surface. Also inspect the lowest corner of the box during the approach and landing. A successful placement can still contain visible table penetration in MuJoCo.
+
 ## 2026-12-17: Compare Warp with the CPU backend by outcomes, after sizing its constraint budget
 
 Catch-roll on Warp first ran with the default 64 constraint rows per world. It printed "nefc overflow" warnings
