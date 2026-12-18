@@ -1,6 +1,6 @@
 # SO-101 actuators as robotd drives them: the stock STS3215 model (actuators.toml) plus what limits a commanded
 # motion on the robot, from robotd's default speed limit (`[robotd.safety]`) and the servo settings our rig uses
-# (`[motor_bus]` torque_limit = 600, acceleration = 50). Train policies meant for the robot with this file
+# (`[motor_bus]` torque_limit = 800, acceleration = 50). Train policies meant for the robot with this file
 # (task kwarg `actuators = "actuators_robotd.toml"`); keep it in step with the robot's configuration.
 # Format: elbows_sim.formats.actuators. Kinds and their equations: elbows_sim.core.actuators.
 
@@ -15,12 +15,13 @@ damping = 0.0
 armature = 0.028
 frictionloss = 0.052
 
-# Torque_Limit 600 (60 % of rated torque).
-torque_limit = 0.6
-# robotd's commanded speed limit is below the servo's Goal_Speed cap, so it sets the setpoint's speed.
-max_speed = 3.0
-# The servos' measured response to robotd's commands, as configured (P gain 16, Torque_Limit 600,
-# Acceleration 50): underdamped, ~1-1.5 Hz. It includes the servo's own acceleration profile, so there is no
+# Torque_Limit 800 (80 % of rated torque; 600 until 2026-12-18).
+torque_limit = 0.8
+# robotd's commanded speed limit (4.0 rad/s; 3.0 until 2026-12-18) is below the servo's Goal_Speed cap, so it sets
+# the setpoint's speed.
+max_speed = 4.0
+# The servos' measured response to robotd's commands, as configured then (P gain 16, Torque_Limit 600, speed cap
+# 3.0 rad/s, Acceleration 50; to re-fit under the 800 / 4.0 rad/s settings): underdamped, ~1-1.5 Hz. It includes the servo's own acceleration profile, so there is no
 # separate max_acceleration. [default] is the fit shared by all joints; joints with enough motion in the
 # recording have their own fit below.
 response_frequency = 6.73   # rad/s

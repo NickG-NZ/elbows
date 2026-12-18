@@ -25,7 +25,7 @@ velocity_cutoff_hz = 40.0
 
 # Safety checks on every joint (robotd's controller). Defaults except max_tracking_error_deg (default 15).
 [robotd.safety]
-max_speed_rad_s = 3.0         # commanded joint speed limit
+max_speed_rad_s = 4.0         # commanded joint speed limit (2026-12-18: from 3.0; the servo's no-load speed is ~4.7)
 hold_check_s = 0.4            # after enable, joints must hold still...
 hold_check_drift_deg = 3.0    # ...within this, else torque off (power-cycle the servos)
 max_tracking_error_deg = 10.0 # lagging the target by more than this... (15 let GR00T push the arm into itself, 2026-12-07)
@@ -50,8 +50,8 @@ driver = "feetech"
 usb_serial = "5C93150591"
 # Reset at power-up, so robotd writes them at every start. Gains, mode and return delay (kept by the
 # servos) are the driver's defaults: robotd checks them; `robotctl devices configure` writes them.
-torque_limit = 600  # 60 % of rated torque, as so101-move
-max_speed = 2000    # servo-side speed cap in steps/s (175.8 deg/s)
+torque_limit = 800  # 80 % of rated torque (2026-12-18: from so101-move's 600 for payload; not 1000, to spare the gearboxes)
+max_speed = 2700    # servo-side speed cap in steps/s (237 deg/s, 4.14 rad/s): just above robotd's 4.0 rad/s, which governs
 acceleration = 50   # what these servos hold: writing 254 reads back 50 (capped by the servo, likely Maximum_Acceleration)
 
 # USB cameras: select by name. Neither model has a USB serial number, so macOS derives its unique ID from

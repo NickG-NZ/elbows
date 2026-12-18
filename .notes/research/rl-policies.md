@@ -455,6 +455,10 @@ Follow-ups (2026-12-18):
   and 27 with a 4.7 rad/s speed cap (Nick: 4.7 is the servo's real cap; the ~1 Hz response is real). The block poses
   are reachable; the gripper just arrives too late (0.6-1.9 s against the roll's 0.3-0.65 s), so most remaining
   falls of fast or sideways rolls look out of reach for this arm.
+- **Rig limits raised (2026-12-18, Nick):** robotd's commanded speed limit 3.0 to 4.0 rad/s (servo Goal_Speed cap
+  2000 to 2700 steps/s, just above it) and Torque_Limit 600 to 800 (not 1000, to spare the gearboxes), in
+  `hardware/setups/so101/setup.toml` and `actuators_robotd.toml` together. All catch-roll policies so far were
+  trained under 600 / 3.0 rad/s. The fitted ~1 Hz servo response was measured at the old settings; re-fit it later.
 - **One failure mode is the policy's, not the arm's**: rolls passing within ~20 cm of the base, heading back past
   it. The policy pans to follow with the arm outstretched, gripper 11-15 cm outside the roll's line, and never folds
   in. The roll is reachable all along its path, and an expert that first hovers 10 cm above the intercept point and
