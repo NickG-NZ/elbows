@@ -1,10 +1,33 @@
-"""so101_pose draws its targets with the gripper in the goal cone: forward and up, clear of the table."""
+"""Initial state and goal direction for the SO-101 joint-control experiment."""
 
 import torch
 from elbows_sim.tasks import So101Pose
 from elbows_sim.tasks.so101_pose import GRIPPER_FRAME
 
 from elbows_sim import TaskEnv, make_sim
+
+
+def test_reset_restores_a_clear_start_and_randomizes_only_the_target():
+    task = So101Pose(observe_previous_action=True)
+    env = TaskEnv(task, make_sim("mujoco", task.scene, num_envs=4))
+    try:
+        env.reset(seed=5)
+        start = env.sim.joint_pos()
+        targets = task.target.clone()
+        assert not env.sim.robot_contacts().any()
+        torch.testing.assert_close(start, start[:1].expand_as(start))
+        env.step(torch.full_like(start, 0.5))
+        before = env.sim.joint_pos()
+        task.reset(env.sim, torch.tensor([0, 2]), env.rng)
+        torch.testing.assert_close(env.sim.joint_pos()[::2], start[::2])
+        torch.testing.assert_close(task.previous_action[::2], env.sim.action_of(start[::2]))
+        assert not torch.equal(task.target[::2], targets[::2])
+        torch.testing.assert_close(env.sim.joint_pos()[1::2], before[1::2])
+        torch.testing.assert_close(task.target[1::2], targets[1::2])
+        env.reset(seed=5)
+        torch.testing.assert_close(task.target, targets)
+    finally:
+        env.close()
 
 
 def test_targets_are_in_the_goal_cone():

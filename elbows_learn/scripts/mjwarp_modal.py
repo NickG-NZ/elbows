@@ -1,7 +1,7 @@
 """Benchmark batched rollouts or run PPO on a Modal L4.
 
-    uv run modal run elbows_learn/scripts/mjwarp_modal.py --recipe so101_pose_ppo --num-envs 4096
-    uv run modal run elbows_learn/scripts/mjwarp_modal.py --recipe so101_pose_ppo --num-envs 4096 --train
+    uv run modal run elbows_learn/scripts/mjwarp_modal.py --recipe reach_ppo --num-envs 4096
+    uv run modal run elbows_learn/scripts/mjwarp_modal.py --recipe reach_ppo --num-envs 4096 --train
 
 Training writes to the elbows-rl-runs volume. The default benchmark never updates a policy.
 """

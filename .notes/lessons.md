@@ -4,8 +4,12 @@ Things we learned the hard way. Newest first. Each: what happened, why, and what
 
 ## 2026-12-17: MuJoCo Warp constraint capacity at randomized starts
 
+The original `so101_pose` was a quick test of basic learning. Its independent random joint starts
+produced physically impossible poses. It now resets to the scene default. Check the task's initial
+states before using solver warnings to set general backend defaults.
+
 Warp's contact buffer is shared across worlds, but each world has its own constraint row budget
-(`njmax`). In 65,536 SO-101 pose starts sampled with seed 42 and the default range, 9,474 exceeded
+(`njmax`). In 65,536 old SO-101 pose starts sampled with seed 42 and the default range, 9,474 exceeded
 64 rows, eight exceeded 256, and the maximum was 278. The worst poses put links through each
 other and the floor. Finite rewards alone don't rule out dropped constraints.
 

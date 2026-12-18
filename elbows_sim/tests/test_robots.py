@@ -174,9 +174,9 @@ def test_stock_so101_tracks_reachable_targets():
     env = TaskEnv(task, make_sim("mujoco", task.scene, num_envs=8))
     env.reset(seed=0)
     for _ in range(90):  # episodes are 100 steps; stay inside the first one
-        env.step((env.task.target - env.task._mid) / env.task._half)
-    err = env.task._error(env.sim)
-    # Some random targets put the gripper through the floor and are unreachable; most must track.
+        env.step(env.sim.action_of(env.task.target))
+    err = task.goal_error(env.sim.joint_pos())
+    # The goal cone does not check the path or joint tracking accuracy.
     assert (err < 0.1).sum() >= 4, err
     img = env.render(env_ids=torch.tensor([0]), width=64, height=48)
     assert img.shape == (1, 48, 64, 3) and img.float().std() > 1.0

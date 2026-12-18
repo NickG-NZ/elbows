@@ -1,9 +1,7 @@
-"""PPO on elbows_sim's `so101_pose`: drive every joint of the SO-101 to a random target pose, from state.
+"""Early PPO experiment for checking basic joint control on the SO-101.
 
-The first policy meant for the real arm: its observation (joint positions, velocities and the target)
-is all robotd reports, so `elbows-so101-pose` can run it on the robot (see `elbows_learn.deploy`).
-
-    uv run elbows-learn train so101_pose_ppo
+The deployment adapter remains available for existing checkpoints. The task scores joint
+tracking only. A successful episode says nothing about collision avoidance.
 """
 
 from ..ppo import PPOConfig
@@ -13,11 +11,9 @@ SO101_POSE_PPO = Recipe(
     name="so101_pose_ppo",
     deployment_adapter="so101_pose",
     task="so101_pose",
-    description="SO-101 to a random joint pose, from state, with the servos as robotd drives them.",
+    description="Basic joint-control learning test from a fixed start with simulated servo lag.",
     num_envs=64,
-    # The servos' fitted response (~1 Hz, underdamped) and robotd's 1 rad/s cap: policies trained on the stock
-    # servo model oscillate on the robot. Episodes are 4 s, since the real servos take longer to arrive.
-    # The policy observes its previous action, so an action-rate penalty (task arg) is learnable.
+    # Give the fitted servos four seconds to approach each target.
     task_kwargs={"actuators": "actuators_robotd.toml", "max_episode_steps": 200, "observe_previous_action": True},
     ppo=PPOConfig(
         total_steps=5_000_000,
@@ -37,7 +33,7 @@ SO101_POSE_PPO_SMOKE = Recipe(
     name="so101_pose_ppo_smoke",
     deployment_adapter="so101_pose",
     task="so101_pose",
-    description="Pipeline smoke test: 50k steps, short episodes. Does not solve the task.",
+    description="Short pipeline check for the joint-control experiment (50k steps).",
     num_envs=16,
     task_kwargs={"max_episode_steps": 50},
     eval_episodes=4,

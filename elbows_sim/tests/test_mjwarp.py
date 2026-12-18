@@ -1,6 +1,7 @@
 """Compare batched Warp control steps with the CPU reference, including partial resets."""
 
 import importlib.util
+from dataclasses import replace
 
 import pytest
 import torch
@@ -52,9 +53,10 @@ def test_profile_and_per_world_delay():
     assert (warp.robot_contacts() >= 0).all()
 
 
-def test_pose_reset_has_room_for_deep_contacts():
+def test_explicit_constraint_capacity_for_deep_contacts():
     # One high-contact start in a batch. Contacts are pooled, constraint rows are per world.
-    sim = make_sim("mjwarp", So101Pose().scene, 4)
+    scene = replace(So101Pose().scene, max_constraint_rows=320)
+    sim = make_sim("mjwarp", scene, 4)
     try:
         q = torch.tensor([[-1.4906, 1.2511, 0.8010, 1.2006, 1.9039, 1.2396]], device=sim.device)
         sim.set_joint_state(torch.tensor([0], device=sim.device), q, torch.zeros_like(q))
