@@ -12,7 +12,7 @@ import numpy as np
 import torch
 from elbows_learn.reactive.latent_head import LatentActionHead
 from elbows_sim.core.spec import SceneSpec
-from elbows_sim.robots.so101.robot import STOCK_URDF, so101_robot
+from elbows_sim.robots.so101.robot import SOFT_FIN_URDF, so101_robot
 from elbows_sim.scenes import ARM_TABLETOP_PICK
 
 from elbows_sim import make_sim
@@ -21,8 +21,6 @@ FPS = 30
 BRICKS = ("blue", "pink", "green")
 BRICK_HALF_HEIGHT_M = 0.006
 JAW_BRICK_SLIDING_FRICTION = 1.15
-# The fixed jaw is part of the wrist-roll follower. Exclude the servo housing on the same link.
-JAW_MESHES = {"fixed_jaw": "wrist_roll_follower_so101_v1.stl", "moving_jaw": "moving_jaw_so101_v1.stl"}
 BASKET = np.array([0.245, 0.115])
 RADIUS = 0.062
 REVISION = "62878e2925e59b7a89ec14463ce89932624c490d"
@@ -89,7 +87,7 @@ def scene_file(path, brick_names=BRICKS):
             mass="0.003",
             friction="1.0 0.01 0.001",
         )
-        for jaw in JAW_MESHES:
+        for jaw in ("fixed_jaw", "moving_jaw"):
             ET.SubElement(
                 contact,
                 "pair",
@@ -116,13 +114,10 @@ def scene_file(path, brick_names=BRICKS):
 
 
 def pickup_robot(work):
-    tree = ET.parse(STOCK_URDF)
+    tree = ET.parse(SOFT_FIN_URDF)
     tree.find("material[@name='3d_printed']/color").set("rgba", "0.82 0.83 0.80 1")
-    for jaw, mesh in JAW_MESHES.items():
-        geom = tree.find(f".//collision/geometry/mesh[@filename='assets/{mesh}']/../..")
-        geom.set("name", jaw)
     for mesh in tree.iter("mesh"):
-        mesh.set("filename", str(STOCK_URDF.parent / mesh.attrib["filename"]))
+        mesh.set("filename", str((SOFT_FIN_URDF.parent / mesh.attrib["filename"]).resolve()))
     path = work / "pickup_arm.urdf"
     tree.write(path)
     return so101_robot(path, actuators="actuators_robotd.toml")

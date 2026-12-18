@@ -1,0 +1,17 @@
+The stock arm and its joint frames come from TheRobotStudio/SO-ARM100,
+Simulation/SO101 at a758567. The original files are in ../upstream.
+
+The jaw geometry comes from Vector-Wangel/XLeRobot, hardware/SO101_soft_fin.stl,
+at 7af6d56384391a04f5e9ec4978639eb59c0bf113 (Apache License 2.0).
+Source STL SHA-256: 4125201fffaca5f9e5ee354a11ff80328c08e7ccb4676661442a937b7a79b121
+https://github.com/Vector-Wangel/XLeRobot/blob/7af6d56384391a04f5e9ec4978639eb59c0bf113/hardware/SO101_soft_fin.stl
+
+The three print-plate shells were separated and converted from millimetres
+to metres. The carriers are registered to the stock wrist and servo mounts.
+The finger origin is midway between its two screw axes, centered across its
+width. Its +X axis points toward the tip and +Y toward the gripping surface.
+Both finger placements use the matching 10 mm screw pattern on the carriers.
+
+The URDF uses rigid meshes for the unloaded fingers. MuJoCo uses a separate
+convex hull for each finger and carrier. The stock link masses, inertias and
+tool reference are nominal estimates for this assembly.

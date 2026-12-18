@@ -7,6 +7,7 @@ import struct
 from dataclasses import replace
 from pathlib import Path
 
+import mujoco
 import numpy as np
 import pytest
 import torch
@@ -308,6 +309,26 @@ def _make_with_stops(path, clip=False):
 
 def _make_with_robot(r):
     return MujocoSim(SceneSpec("x", {"mjcf": ARM_TABLETOP}, STOCK_JOINTS, robot=r), num_envs=1)
+
+
+def test_soft_fin_fingers_mount_on_separate_jaws_and_open():
+    sim = _make_with_robot(so101_robot())
+    try:
+        model, data = sim.model, sim.datas[0]
+        fixed = model.geom("fixed_jaw").id
+        moving = model.geom("moving_jaw").id
+        assert model.geom_bodyid[fixed] == model.body("gripper_link").id
+        assert model.geom_bodyid[moving] == model.body("moving_jaw_so101_v1_link").id
+        assert model.geom_dataid[fixed] == model.geom_dataid[moving] == model.mesh("finger").id
+
+        address = model.jnt_qposadr[model.joint("gripper").id]
+        for angle, expected_gap_mm in [(0.0, 13), (0.7, 38)]:
+            data.qpos[address] = angle
+            mujoco.mj_forward(model, data)
+            gap = mujoco.mj_geomDistance(model, data, fixed, moving, 0.2, None)
+            assert gap * 1000 == pytest.approx(expected_gap_mm, abs=1)
+    finally:
+        sim.close()
 
 
 def test_robot_contacts_self_floor_and_clear():

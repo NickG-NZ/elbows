@@ -1,6 +1,7 @@
-"""SO-101 arm: the stock model by default, or any URDF of a modified design.
+"""SO-101 arm with XLeRobot soft-fin jaws by default, or a caller-supplied URDF.
 
-    so101_robot()                          # stock 6-joint follower (upstream/)
+    so101_robot()                          # six-joint follower with the desk rig's jaws
+    so101_robot(STOCK_URDF)                # upstream rigid-jaw follower
     so101_robot("path/to/so101_6dof.urdf") # e.g. with a forearm roll; joints are read from the file
 
 What the URDF doesn't say lives in TOML files in this folder: `actuators.toml` (STS3215 servos on every
@@ -20,6 +21,7 @@ from ...formats.urdf import urdf_joints
 
 HERE = Path(__file__).parent
 STOCK_URDF = HERE / "upstream" / "so101_new_calib.urdf"
+SOFT_FIN_URDF = HERE / "soft_fin" / "so101_soft_fin.urdf"
 STOCK_ACTUATORS = HERE / "actuators.toml"
 STOCK_HARD_STOPS = HERE / "hard_stops.toml"
 # A camera beside the jaws, looking along them (tilted 20 degrees toward them) so both tips enter the bottom of the
@@ -53,7 +55,7 @@ def so101_robot(
     applied to the joints the URDF has, so they also fit modified arms that keep the stock wrist.
     `clip_commands_to_stops`: see RobotSpec (off: actions map onto the URDF limits, as policies expect).
     `wrist_camera`: add `WRIST_CAMERA`, rendered as camera "wrist" (the stock gripper's link names)."""
-    path = Path(urdf).expanduser().resolve() if urdf else STOCK_URDF
+    path = Path(urdf).expanduser().resolve() if urdf else SOFT_FIN_URDF
     if not path.is_file():
         raise FileNotFoundError(path)
     joints = [j.name for j in urdf_joints(path)]
