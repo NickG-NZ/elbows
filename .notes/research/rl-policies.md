@@ -406,6 +406,42 @@ Plan (Nick: don't trust the paper blindly): 4k, 8k and 16k worlds, 32-step rollo
 learning rate from 1e-3 at desired KL 0.001, 0.01 and 0.1 (an order of magnitude either side), each run on its own
 L4 for the same wall-clock time, compared by v8 success against time.
 
+### Grid results and the plateau (2026-12-18)
+
+All nine runs used catch-roll v8 on Warp, seed 0, one L4 each (runs in `runs/grid/`, on the `elbows-rl-runs`
+volume). Training throughput including PPO updates: 101k, 136k and 160k env steps/s at 4k, 8k and 16k worlds.
+
+- **KL target 0.1 collapsed** at every world count: the learning rate rose to its 1e-2 cap, the policy jumped (KL
+  ~100), and success fell to ~0 after peaks of 23-84%. Stopped at ~20 min.
+- **KL target 0.001 never learned** (2-8%): see the mirror-augmentation floor below. Stopped at ~20 min.
+- **KL target 0.01 learned at every world count** and was cut at 40 min (Nick: enough). Success on v8's stillness
+  measure, 1,024 starts under v8's conditions (`failures.py`): 86% at 4k, 87% at 8k, 89% at 16k worlds. All three
+  passed ~75% within 5-10 min and changed little after ~20.
+
+Why it plateaus (diagnosed on the three KL 0.01 policies):
+- **In-training evaluation read ~10 points low.** `evaluate()` averaged whichever episodes finished first; envs whose
+  object fell early could finish a second short episode before others' 200-step successes, so failures were
+  over-counted (76-80% during training against 86-89% on fixed starts). Fixed: each env's episodes now count in
+  order. This also skewed best-checkpoint choice and plateau stopping in v1-v7.
+- **Learning stops by ~20 min: exploration noise collapses and the adaptive learning rate pins at its floor.** The
+  policy's action std falls from ~0.25 to ~0.02-0.03 (normalised actions). Mirror augmentation reuses each sample's
+  old log-probability for its mirror image, so any asymmetry in the policy counts as KL, and that grows as 1/std^2:
+  at the trained std the mirrored half alone adds ~0.046 approximate KL, against 0.0005 at std 0.25, though the
+  policy is nearly symmetric (mean actions differ by 0.002 from their mirror). The logged KL then stays above twice
+  the 0.01 target even at lr 1e-5 (0.015-0.022, with 8-11% of ratios clipped), so the learning rate sits at 1e-5 from
+  ~20 min on. The same floor (~0.004 at mid-training std) is why target 0.001 never learned.
+- **What still fails is mostly hard geometry, not the randomisation.** At 16k worlds: 89% success, 6.0% fell
+  untouched (the arm never changed the roll's path), 2.3% fell after a touch, 1.4% still moving, 1.1% at rest with
+  the arm moving. A held arm would also have lost ~100% of the rolls that fell, and the policy fails only ~1% of starts
+  a held arm stops. Failures concentrate in fast rolls (shortest quartile of time to the edge, < 1.06 s: 21-27% fail
+  against 4-8% in the slowest) and rolls heading sideways or back toward the base (heading > 92 deg off straight away:
+  15-21% fail against 4-9%), at large bearings. Distance, size, mass, friction and both delays barely matter (within a
+  few points across their ranges). Whether those rolls are physically reachable in time is not yet measured.
+
+Next: measure the KL for the learning-rate schedule on the original samples only (or compare the mirror against its
+own collection-time log-probability), keep a floor on exploration, and bound what is reachable: for the missed
+rolls, how close the gripper could get to the roll's path before the edge at the servos' speed limits.
+
 ## Open decisions
 
 - **Renderer.** Accept slow CPU rendering for the first `reach` runs, or build a batch renderer first? Recommendation: CPU first. Build the batch renderer before moving to the SO-101.
