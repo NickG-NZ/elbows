@@ -64,6 +64,8 @@ class So101Pose(PoseTask, Task):
             decimation=round(PoseTask.control_dt / 0.005),
             frames=(self.shoulder_frame, GRIPPER_FRAME),
             robot=robot,
+            # Random starts can put several links inside each other or the floor (278 rows in 65,536 samples).
+            max_constraint_rows=320,
         )
         PoseTask.__init__(
             self,

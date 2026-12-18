@@ -78,6 +78,8 @@ class SceneSpec:
     physics_dt: float = 0.005
     decimation: int = 4  # physics steps per control step
     robot: RobotSpec | None = None
+    # Per-world solver capacity for backends with fixed-size constraint buffers. None uses the backend default.
+    max_constraint_rows: int | None = None
 
     @property
     def control_dt(self) -> float:

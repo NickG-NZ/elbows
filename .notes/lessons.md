@@ -4,10 +4,15 @@ Things we learned the hard way. Newest first. Each: what happened, why, and what
 
 ## 2026-12-17: MuJoCo Warp constraint capacity at randomized starts
 
-A batch of 256 SO-101 pose worlds reached 230 constraint rows in one world. Warp's default of 64
-overflowed when the arm started in deep self-contact. Its contact buffer is shared across worlds, but
-the constraint row budget (`njmax`) applies per world. Check overflow warnings during randomized
-resets as well as steady motion. Finite rewards alone don't rule out dropped constraints.
+Warp's contact buffer is shared across worlds, but each world has its own constraint row budget
+(`njmax`). In 65,536 SO-101 pose starts sampled with seed 42 and the default range, 9,474 exceeded
+64 rows, eight exceeded 256, and the maximum was 278. The worst poses put links through each
+other and the floor. Finite rewards alone don't rule out dropped constraints.
+
+Check both resets and steady motion before sizing a scene's buffers. A larger budget costs memory
+and solver work even in worlds with few contacts. Over five batches of 256 worlds on Warp CPU,
+eight control steps took a median 375 ms at 320 rows and 456 ms at 1,024 rows, with identical final
+joint positions. GPU throughput needs separate measurement.
 
 ## 2026-12-10: Modal images that copy our source don't get our dependencies
 

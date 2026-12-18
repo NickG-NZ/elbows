@@ -60,8 +60,7 @@ class MjWarpSim(Sim):
         wp.init()
         with self._scope():
             self._model = mjw.put_model(cpu.model)
-            # Deep SO-101 self-contacts at randomized starts exceed Warp's default 64 constraint rows.
-            self.data = mjw.make_data(cpu.model, nworld=num_envs, njmax=1024 if scene.robot else None)
+            self.data = mjw.make_data(cpu.model, nworld=num_envs, njmax=scene.max_constraint_rows)
             self._qpos = wp.to_torch(self.data.qpos)
             self._qvel = wp.to_torch(self.data.qvel)
             self._ctrl = wp.to_torch(self.data.ctrl)

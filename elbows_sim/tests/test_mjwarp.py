@@ -50,3 +50,16 @@ def test_profile_and_per_world_delay():
         torch.testing.assert_close(warp._ctrl.cpu(), expected, atol=1e-6, rtol=1e-5)
     assert torch.isfinite(warp.joint_pos()).all()
     assert (warp.robot_contacts() >= 0).all()
+
+
+def test_pose_reset_has_room_for_deep_contacts():
+    # One high-contact start in a batch. Contacts are pooled, constraint rows are per world.
+    sim = make_sim("mjwarp", So101Pose().scene, 4)
+    try:
+        q = torch.tensor([[-1.4906, 1.2511, 0.8010, 1.2006, 1.9039, 1.2396]], device=sim.device)
+        sim.set_joint_state(torch.tensor([0], device=sim.device), q, torch.zeros_like(q))
+        assert sim.robot_contacts()[0].sum() > 0
+        rows = sim.data.nefc.numpy()[0]
+        assert 64 < rows <= sim.data.njmax
+    finally:
+        sim.close()
