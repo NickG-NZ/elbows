@@ -2,9 +2,10 @@
 still moving and three that fell (the fastest, middle and slowest rolls of each), replay them with rendering (same
 seed, so the replay is identical) and write a labelled 3x3 grid video, one video per episode and a sheet of stills.
 
-With --rig, episodes are drawn under the SO-101 rig's domain randomisation. Notes: .notes/research/rl-policies.md.
+With --rig, episodes are drawn under the SO-101 rig's domain randomisation; with --recipe, under that recipe's task
+settings (e.g. so101_catch_roll_ppo_v8). Notes: .notes/research/rl-policies.md.
 
-usage: uv run python elbows_learn/scripts/so101_catch_roll/examples.py [--rig] CHECKPOINT OUT_DIR
+usage: uv run python elbows_learn/scripts/so101_catch_roll/examples.py [--rig | --recipe NAME] CHECKPOINT OUT_DIR
 """
 
 import argparse
@@ -14,6 +15,7 @@ import imageio.v2 as imageio
 import numpy as np
 import torch
 from elbows_learn.rl import MLPPolicy
+from elbows_learn.rl.recipes import RECIPES
 from elbows_learn.rl.recipes.so101_catch_roll_ppo import SO101_RIG_RANDOMISATION
 from elbows_sim.tasks.so101_catch_roll import OBJECT, So101CatchRoll, distance_to_table_edge
 from PIL import Image, ImageDraw
@@ -69,8 +71,11 @@ def main():
     parser.add_argument("checkpoint")
     parser.add_argument("out", type=Path)
     parser.add_argument("--rig", action="store_true", help="under the SO-101 rig's domain randomisation")
+    parser.add_argument("--recipe", default=None, help="under this recipe's task settings")
     args = parser.parse_args()
     task_kwargs = {"randomisation": SO101_RIG_RANDOMISATION} if args.rig else {}
+    if args.recipe:
+        task_kwargs = dict(RECIPES[args.recipe].task_kwargs)
     policy = MLPPolicy.load(args.checkpoint)[0]
     out = args.out
     out.mkdir(parents=True, exist_ok=True)
