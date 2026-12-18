@@ -8,6 +8,8 @@ students; the arm moves as robotd drives it (the task's default actuators). Plan
 
 import dataclasses
 
+from elbows_sim.tasks.so101_catch_roll import RandomisationConfig, RewardConfig
+
 from ..ppo import PPOConfig
 from .base import Recipe
 
@@ -33,72 +35,76 @@ SO101_CATCH_ROLL_PPO = Recipe(
 
 # v1 saved objects but often left them moving just above the rest threshold (0.03 m/s) when its 3 s episodes ended.
 # v2 rewards slowing them smoothly and gives them 4 s to settle.
+_V2_REWARD = RewardConfig(smooth_rest_speed=0.05)
 SO101_CATCH_ROLL_PPO_V2 = Recipe(
     name="so101_catch_roll_ppo_v2",
     task="so101_catch_roll",
     description="so101_catch_roll_ppo with a smooth rest reward and 4 s episodes.",
     num_envs=128,
     eval_episodes=128,
-    task_kwargs={"smooth_rest_speed": 0.05, "max_episode_steps": 200},
+    task_kwargs={"max_episode_steps": 200, "reward": _V2_REWARD},
     ppo=SO101_CATCH_ROLL_PPO.ppo,
 )
 
 # v1 never touched the object in half its falls, and its action noise had collapsed (std 0.37 -> 0.17) with no
 # entropy bonus. v3 is v2 plus potential-based approach shaping toward where the object is about to be (off near the
 # object and once it rests) and an entropy bonus.
+_V3_REWARD = dataclasses.replace(_V2_REWARD, approach_reward=10.0)
 SO101_CATCH_ROLL_PPO_V3 = Recipe(
     name="so101_catch_roll_ppo_v3",
     task="so101_catch_roll",
     description="so101_catch_roll_ppo_v2 with approach shaping toward the object's lead point and an entropy bonus.",
     num_envs=128,
     eval_episodes=128,
-    task_kwargs={**SO101_CATCH_ROLL_PPO_V2.task_kwargs, "approach_reward": 10.0},
+    task_kwargs={"max_episode_steps": 200, "reward": _V3_REWARD},
     ppo=dataclasses.replace(SO101_CATCH_ROLL_PPO.ppo, ent_coef=0.005),
 )
 
 # v3 fixed the left side but the right became its weak side, its action std grew from 0.37 to 0.78 under the entropy
 # bonus, and the arm touched the table in 36% of steps (median 10 N, up to 190 N). v4 trains on mirror images too,
 # cuts the entropy bonus to 0.001, and charges for the robot's contact force with anything but the object.
+_V4_REWARD = dataclasses.replace(_V3_REWARD, contact_penalty=0.2)
 SO101_CATCH_ROLL_PPO_V4 = Recipe(
     name="so101_catch_roll_ppo_v4",
     task="so101_catch_roll",
     description="so101_catch_roll_ppo_v3 with mirror augmentation, a smaller entropy bonus and a contact penalty.",
     num_envs=128,
     eval_episodes=128,
-    task_kwargs={**SO101_CATCH_ROLL_PPO_V3.task_kwargs, "contact_penalty": 0.2},
+    task_kwargs={"max_episode_steps": 200, "reward": _V4_REWARD},
     ppo=dataclasses.replace(SO101_CATCH_ROLL_PPO_V3.ppo, ent_coef=0.001, mirror=True),
 )
 
 # v4 stops 89% of objects but keeps swinging the arm once they rest (1.9 rad/s on average, faster than 1 rad/s in 65%
 # of those steps) and sets 17% of rested objects moving again. v5 charges for joint speed as the object settles.
+_V5_REWARD = dataclasses.replace(_V4_REWARD, settle_penalty=0.1)
 SO101_CATCH_ROLL_PPO_V5 = Recipe(
     name="so101_catch_roll_ppo_v5",
     task="so101_catch_roll",
     description="so101_catch_roll_ppo_v4 with a penalty for arm motion once the object is at rest.",
     num_envs=128,
     eval_episodes=128,
-    task_kwargs={**SO101_CATCH_ROLL_PPO_V4.task_kwargs, "settle_penalty": 0.1},
+    task_kwargs={"max_episode_steps": 200, "reward": _V5_REWARD},
     ppo=SO101_CATCH_ROLL_PPO_V4.ppo,
 )
 
 # Domain randomisation for the SO-101 rig: measured values plus a small margin. Sources in
 # .notes/research/rl-policies.md (v6).
-SO101_RIG_RANDOMISATION = {
+SO101_RIG_RANDOMISATION = RandomisationConfig(
     # State age (robotd publishes at 100 Hz) + plan applied at robotd's next 100 Hz cycle + USB: ~2-22 ms measured.
-    "action_delay": (0.005, 0.03),
+    action_delay=(0.005, 0.03),
     # A 30 FPS camera tracker: frame age up to 33 ms + ~5 ms delivery measured; exposure and USB not yet measured.
-    "object_delay": (0.02, 0.08),
+    object_delay=(0.02, 0.08),
     # Per-joint fitted responses span 6.7-9.7 rad/s and damping 0.40-0.80, from one 10 s recording.
-    "servo_response_scale": 0.2,
+    servo_response_scale=0.2,
     # Backlash and calibration: readings shift by about a degree with load direction.
-    "joint_offset": 0.025,
+    joint_offset=0.025,
     # A smooth cylinder (plastic, glass, aluminium) on the desk, and printed PLA against it.
-    "object_friction": (0.2, 0.5),
-    "object_rolling_friction": (1e-4, 4e-4),
-    "robot_friction": (0.25, 0.5),
+    object_friction=(0.2, 0.5),
+    object_rolling_friction=(1e-4, 4e-4),
+    robot_friction=(0.25, 0.5),
     # The printed gripper's designed-in compliance: softer jaw contacts, uncharacterised.
-    "gripper_timeconst": (0.02, 0.05),
-}
+    gripper_timeconst=(0.02, 0.05),
+)
 
 # v5 holds the arm much stiller once the object rests (0.7 rad/s against 1.9) but leans the gripper on the table to do
 # it (non-object contact in 52% of steps, against 1%). v6 raises the contact penalty so leaning stops paying, and
@@ -109,7 +115,11 @@ SO101_CATCH_ROLL_PPO_V6 = Recipe(
     description="so101_catch_roll_ppo_v5 with a larger contact penalty, under the SO-101 rig's domain randomisation.",
     num_envs=128,
     eval_episodes=128,
-    task_kwargs={**SO101_CATCH_ROLL_PPO_V5.task_kwargs, "contact_penalty": 0.5, **SO101_RIG_RANDOMISATION},
+    task_kwargs={
+        "max_episode_steps": 200,
+        "reward": dataclasses.replace(_V5_REWARD, contact_penalty=0.5),
+        "randomisation": SO101_RIG_RANDOMISATION,
+    },
     ppo=SO101_CATCH_ROLL_PPO_V5.ppo,
 )
 
@@ -123,7 +133,11 @@ SO101_CATCH_ROLL_PPO_V7 = Recipe(
     description="so101_catch_roll_ppo_v4 under the SO-101 rig's domain randomisation, object friction widened to 0.2-1.0.",
     num_envs=128,
     eval_episodes=128,
-    task_kwargs={**SO101_CATCH_ROLL_PPO_V4.task_kwargs, **SO101_RIG_RANDOMISATION, "object_friction": (0.2, 1.0)},
+    task_kwargs={
+        "max_episode_steps": 200,
+        "reward": _V4_REWARD,
+        "randomisation": dataclasses.replace(SO101_RIG_RANDOMISATION, object_friction=(0.2, 1.0)),
+    },
     ppo=SO101_CATCH_ROLL_PPO_V4.ppo,
 )
 
@@ -137,7 +151,7 @@ SO101_CATCH_ROLL_PPO_V8 = Recipe(
     description="so101_catch_roll_ppo_v7 with stillness as the objective: object at rest and arm still, 20M steps.",
     num_envs=128,
     eval_episodes=128,
-    task_kwargs={**SO101_CATCH_ROLL_PPO_V7.task_kwargs, "still_arm_speed": 0.2},
+    task_kwargs={**SO101_CATCH_ROLL_PPO_V7.task_kwargs, "reward": dataclasses.replace(_V4_REWARD, still_arm_speed=0.2)},
     ppo=dataclasses.replace(SO101_CATCH_ROLL_PPO_V7.ppo, total_steps=20_000_000, patience=None),
 )
 

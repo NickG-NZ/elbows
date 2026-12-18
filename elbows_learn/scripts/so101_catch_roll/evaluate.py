@@ -80,7 +80,7 @@ def main() -> None:
     parser.add_argument("--episodes", type=int, default=256)
     parser.add_argument("--seed", type=int, default=11)
     args = parser.parse_args()
-    task_kwargs = dict(SO101_RIG_RANDOMISATION) if args.rig else {}
+    task_kwargs = {"randomisation": SO101_RIG_RANDOMISATION} if args.rig else {}
     policies: dict[str, MLPPolicy | None] = {"hold still": None}
     for spec in args.checkpoints:
         name, path = spec.split("=", 1)

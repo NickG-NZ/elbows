@@ -70,7 +70,7 @@ def main():
     parser.add_argument("out", type=Path)
     parser.add_argument("--rig", action="store_true", help="under the SO-101 rig's domain randomisation")
     args = parser.parse_args()
-    task_kwargs = dict(SO101_RIG_RANDOMISATION) if args.rig else {}
+    task_kwargs = {"randomisation": SO101_RIG_RANDOMISATION} if args.rig else {}
     policy = MLPPolicy.load(args.checkpoint)[0]
     out = args.out
     out.mkdir(parents=True, exist_ok=True)

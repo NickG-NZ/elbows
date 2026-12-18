@@ -28,3 +28,15 @@ def test_every_recipe_runs_one_iteration():
         assert len(rows) == 1
         assert policy.act(env.reset(seed=0)).shape == (num_envs, env.spec.action_dim)
         env.close()
+
+
+def test_catch_roll_checkpoint_and_flat_overrides():
+    recipe = RECIPES["so101_catch_roll_ppo_v8"]
+    saved = recipe.checkpoint_metadata()["recipe"]["task_kwargs"]
+    task = TASKS[recipe.task](**saved, contact_penalty=0.4)
+    assert task.reward_config.contact_penalty == 0.4
+    assert task.reward_config.still_arm_speed == 0.2
+    assert task.reward_config.approach_reward == 10.0
+    assert task.randomisation.object_friction == (0.2, 1.0)
+    assert task.object_delay_steps == (1, 4)
+    assert recipe.task_kwargs["reward"].contact_penalty == 0.2

@@ -7,7 +7,15 @@ import numpy as np
 import torch
 from elbows_sim.backends.mujoco_bodies import FreeBody
 from elbows_sim.scenes import ARM_TABLETOP_ROLL
-from elbows_sim.tasks.so101_catch_roll import OBJECT, So101CatchRoll, body_z_axis, horizontal_axis_quaternion
+from elbows_sim.tasks.so101_catch_roll import (
+    OBJECT,
+    RandomisationConfig,
+    RewardConfig,
+    So101CatchRoll,
+    SpawnConfig,
+    body_z_axis,
+    horizontal_axis_quaternion,
+)
 
 from elbows_sim import TaskEnv, make_sim
 
@@ -62,7 +70,7 @@ def test_size_and_mass_differ_per_env_and_change_the_physics():
 
 
 def test_resets_roll_the_object_towards_the_edge_and_untouched_rolls_can_fall():
-    env = make_env(start_noise=0.0)
+    env = make_env(spawn=SpawnConfig(start_noise=0.0))
     obs = env.reset(seed=0)
     assert obs["policy"].shape == (N, env.spec.observations["policy"].shape[0])
     state = env.sim.body_state(OBJECT)
@@ -104,7 +112,7 @@ def test_resized_body_matches_a_model_compiled_at_that_size():
 
 
 def test_approach_shaping_vanishes_at_rest_and_near_the_object():
-    env = make_env(approach_reward=1.0, approach_radius=0.05)
+    env = make_env(reward=RewardConfig(approach_reward=1.0, approach_radius=0.05))
     env.reset(seed=0)
     task, sim, ids = env.task, env.sim, torch.arange(N)
     gripper = sim.frame_pos(task.scene.frames[0])
@@ -119,14 +127,14 @@ def test_approach_shaping_vanishes_at_rest_and_near_the_object():
     assert torch.all(task._approach_potential(sim) == 0), "an object at rest needs no approach"
     place(far, rolling)
     assert torch.all(task._approach_potential(sim) < -0.05), "a moving object far from the gripper pulls"
-    place(gripper - task.approach_lead * rolling, rolling)  # its lead point on the gripper
+    place(gripper - task.reward_config.approach_lead * rolling, rolling)  # its lead point on the gripper
     assert torch.all(task._approach_potential(sim) == 0), "no guidance inside the radius"
     env.close()
 
 
 def test_approach_shaping_sums_to_the_change_in_potential():
     """Potential-based: over steps without a reset, the shaping adds up to the last potential minus the first."""
-    shaped, plain = make_env(approach_reward=1.0), make_env()
+    shaped, plain = make_env(reward=RewardConfig(approach_reward=1.0)), make_env()
     for env in (shaped, plain):
         env.reset(seed=1)
     hold = shaped.sim.action_of(shaped.sim.joint_pos())
@@ -201,7 +209,10 @@ def test_contact_force_counts_the_table_but_not_the_allowed_object():
 
 
 def test_settle_penalty_charges_arm_motion_only_once_the_object_rests():
-    shaped, plain = make_env(settle_penalty=1.0, smooth_rest_speed=0.05), make_env(smooth_rest_speed=0.05)
+    shaped, plain = (
+        make_env(reward=RewardConfig(settle_penalty=1.0, smooth_rest_speed=0.05)),
+        make_env(reward=RewardConfig(smooth_rest_speed=0.05)),
+    )
     ids = torch.arange(N)
     quaternion = horizontal_axis_quaternion(torch.tensor([[0.0, 1.0, 0.0]]).repeat(N, 1))
     resting = torch.cat([torch.tensor([0.3, 0.2, 0.0]).repeat(N, 1), quaternion, torch.zeros(N, 6)], dim=-1)
@@ -223,7 +234,7 @@ def test_settle_penalty_charges_arm_motion_only_once_the_object_rests():
 
 
 def test_still_objective_pays_for_rest_only_while_the_arm_is_still():
-    env = make_env(still_arm_speed=0.2, smooth_rest_speed=0.05)
+    env = make_env(reward=RewardConfig(still_arm_speed=0.2, smooth_rest_speed=0.05))
     ids = torch.arange(N)
     quaternion = horizontal_axis_quaternion(torch.tensor([[0.0, 1.0, 0.0]]).repeat(N, 1))
     resting = torch.cat([torch.tensor([0.3, 0.2, 0.0]).repeat(N, 1), quaternion, torch.zeros(N, 6)], dim=-1)
@@ -249,7 +260,7 @@ def test_still_objective_pays_for_rest_only_while_the_arm_is_still():
 def test_action_delay_holds_back_the_command():
     """One control step of delay: for that step the arm moves exactly as if it had been told to hold (env 2), then
     it follows the command."""
-    env = make_env(start_noise=0.0)
+    env = make_env(spawn=SpawnConfig(start_noise=0.0))
     env.reset(seed=0)
     ids = torch.arange(N)
     delay = torch.zeros(N)
@@ -270,7 +281,7 @@ def test_action_delay_holds_back_the_command():
 
 
 def test_servo_response_scale_slows_the_response():
-    env = make_env(start_noise=0.0)
+    env = make_env(spawn=SpawnConfig(start_noise=0.0))
     env.reset(seed=0)
     ids = torch.arange(N)
     scale = torch.ones(N, 6)
@@ -317,7 +328,7 @@ def test_sliding_friction_differs_per_env():
 
 def test_object_delay_shows_an_older_state():
     """With the object observed two control steps late, the observed position is where it was two steps ago."""
-    env = make_env(object_delay=(0.04, 0.04))
+    env = make_env(randomisation=RandomisationConfig(object_delay=(0.04, 0.04)))
     task = env.task
     j = task.num_joints
     positions = [env.reset(seed=0)["policy"][:, 3 * j + 3 : 3 * j + 6]]
@@ -335,7 +346,9 @@ def test_object_delay_shows_an_older_state():
 def test_randomisation_off_draws_the_same_episodes():
     """Randomisation draws nothing when off, so fixed-seed evaluations keep their episodes."""
     plain = make_env()
-    explicit = make_env(action_delay=(0.0, 0.0), servo_response_scale=0.0, joint_offset=0.0)
+    explicit = make_env(
+        randomisation=RandomisationConfig(action_delay=(0.0, 0.0), servo_response_scale=0.0, joint_offset=0.0)
+    )
     torch.testing.assert_close(plain.reset(seed=3)["policy"], explicit.reset(seed=3)["policy"])
     plain.close()
     explicit.close()

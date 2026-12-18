@@ -49,7 +49,9 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
+from typing import TypeVar
 
 import torch
 from jaxtyping import Bool, Float, Int
@@ -101,6 +103,73 @@ def distance_to_table_edge(position: Float[Tensor, "n 2"], direction: Float[Tens
     return ((bound - position) / safe_direction).clamp(min=0).min(dim=-1).values
 
 
+@dataclass(frozen=True, kw_only=True)
+class SpawnConfig:
+    """Cylinder dimensions, initial roll and arm pose."""
+
+    radius_range: tuple[float, float] = (0.02, 0.04)
+    half_length_range: tuple[float, float] = (0.03, 0.07)
+    mass_range: tuple[float, float] = (0.03, 0.3)
+    spawn_distance: tuple[float, float] = (0.15, 0.30)  # from the arm's base, metres
+    spawn_bearing_deg: float = 60.0  # either side of straight ahead
+    time_to_edge: tuple[float, float] = (0.7, 2.0)  # seconds an untouched roll takes to reach the edge
+    max_speed: float = 0.5
+    start_noise: float = 0.15  # rad, uniform, on each joint of the ready pose
+
+
+@dataclass(frozen=True, kw_only=True)
+class RewardConfig:
+    """Reward terms and success thresholds."""
+
+    rest_speed: float = 0.03  # m/s: slower than this counts as at rest
+    # None: the rest reward is 1 below `rest_speed`, else 0. A speed (m/s): it is exp(-(speed / it)^2) instead,
+    # rising smoothly as the object slows, so nearly stopping pays more than slowing a little.
+    smooth_rest_speed: float | None = None
+    fall_penalty: float = 5.0
+    speed_penalty: float = 0.5
+    proximity_reward: float = 0.1
+    velocity_penalty: float = 0.001
+    action_rate_penalty: float = 0.01
+    # Approach shaping (see the module docstring); 0 turns it off.
+    approach_reward: float = 0.0
+    approach_lead: float = 0.25  # seconds ahead of the object
+    approach_radius: float = 0.05  # metres; no guidance inside this
+    # Per step, per 10 N of the robot's contact force with anything but the object (capped at 50 N); 0: off.
+    contact_penalty: float = 0.0
+    # Per step, times the sum of squared joint speeds (rad/s), times the rest term; 0: off.
+    settle_penalty: float = 0.0
+    # rad/s over all joints: the rest reward and success also need the arm still and free of non-object contact
+    # (see the module docstring); None: the object's rest alone counts.
+    still_arm_speed: float | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class RandomisationConfig:
+    """Per-episode variation in the rig and observations. Disabled by default."""
+
+    action_delay: tuple[float, float] = (0.0, 0.0)  # s
+    object_delay: tuple[float, float] = (0.0, 0.0)  # s, rounded to control steps
+    servo_response_scale: float = 0.0  # response frequency and damping times U(1 - it, 1 + it), per joint
+    joint_offset: float = 0.0  # rad, U(-it, it) per joint
+    object_friction: tuple[float, float] | None = None  # sliding
+    object_rolling_friction: tuple[float, float] | None = None  # m
+    robot_friction: tuple[float, float] | None = None  # sliding
+    gripper_timeconst: tuple[float, float] | None = None  # s; MuJoCo's default is 0.02
+
+
+_Config = TypeVar("_Config", SpawnConfig, RewardConfig, RandomisationConfig)
+
+
+def _config(cls: type[_Config], value: _Config | dict | None, overrides: dict) -> _Config:
+    """Restore nested checkpoint dicts and apply flat CLI overrides or pre-config checkpoint settings."""
+    changes = {f.name: overrides.pop(f.name) for f in fields(cls) if f.name in overrides}
+    if value is None:
+        return cls(**changes)
+    if isinstance(value, dict):
+        return cls(**(value | changes))
+    return replace(value, **changes) if changes else value
+
+
 class So101CatchRoll(Task):
     instruction = "stop the rolling object before it falls off the table"
     mirror_joint_signs = (-1.0, 1.0, 1.0, 1.0, -1.0, 1.0)  # shoulder_pan and wrist_roll flip
@@ -110,45 +179,19 @@ class So101CatchRoll(Task):
         urdf: str | Path | None = None,
         actuators: str | Path | None = "actuators_robotd.toml",
         max_episode_steps: int = 150,
-        radius_range: tuple[float, float] = (0.02, 0.04),
-        half_length_range: tuple[float, float] = (0.03, 0.07),
-        mass_range: tuple[float, float] = (0.03, 0.3),
-        spawn_distance: tuple[float, float] = (0.15, 0.30),  # from the arm's base, metres
-        spawn_bearing_deg: float = 60.0,  # either side of straight ahead
-        time_to_edge: tuple[float, float] = (0.7, 2.0),  # seconds an untouched roll takes to reach the edge
-        max_speed: float = 0.5,
-        start_noise: float = 0.15,  # rad, uniform, on each joint of the ready pose
-        rest_speed: float = 0.03,  # m/s: slower than this counts as at rest
-        # None: the rest reward is 1 below `rest_speed`, else 0. A speed (m/s): it is exp(-(speed / it)^2) instead,
-        # rising smoothly as the object slows, so nearly stopping pays more than slowing a little.
-        smooth_rest_speed: float | None = None,
-        fall_penalty: float = 5.0,
-        speed_penalty: float = 0.5,
-        proximity_reward: float = 0.1,
-        velocity_penalty: float = 0.001,
-        action_rate_penalty: float = 0.01,
+        *,
         self_collision: bool = True,
-        # Approach shaping (see the module docstring); 0 turns it off.
-        approach_reward: float = 0.0,
-        approach_lead: float = 0.25,  # seconds ahead of the object
-        approach_radius: float = 0.05,  # metres; no guidance inside this
-        # Per step, per 10 N of the robot's contact force with anything but the object (capped at 50 N); 0: off.
-        contact_penalty: float = 0.0,
-        # Per step, times the sum of squared joint speeds (rad/s), times the rest term; 0: off.
-        settle_penalty: float = 0.0,
-        # rad/s over all joints: the rest reward and success also need the arm still and free of non-object contact
-        # (see the module docstring); None: the object's rest alone counts.
-        still_arm_speed: float | None = None,
-        # Domain randomisation (see the module docstring), drawn per episode; the defaults leave everything fixed.
-        action_delay: tuple[float, float] = (0.0, 0.0),  # s
-        object_delay: tuple[float, float] = (0.0, 0.0),  # s, rounded to control steps
-        servo_response_scale: float = 0.0,  # response frequency and damping times U(1 - it, 1 + it), per joint
-        joint_offset: float = 0.0,  # rad, U(-it, it) per joint
-        object_friction: tuple[float, float] | None = None,  # sliding
-        object_rolling_friction: tuple[float, float] | None = None,  # m
-        robot_friction: tuple[float, float] | None = None,  # sliding
-        gripper_timeconst: tuple[float, float] | None = None,  # s; MuJoCo's default is 0.02
+        spawn: SpawnConfig | dict | None = None,
+        reward: RewardConfig | dict | None = None,
+        randomisation: RandomisationConfig | dict | None = None,
+        **overrides,
     ):
+        self.spawn = _config(SpawnConfig, spawn, overrides)
+        self.reward_config = _config(RewardConfig, reward, overrides)
+        self.randomisation = _config(RandomisationConfig, randomisation, overrides)
+        if overrides:
+            raise TypeError(f"Unexpected catch-roll arguments: {', '.join(overrides)}")
+
         robot = so101_robot(urdf, actuators, self_collision=self_collision)
         joints = urdf_joints(robot.urdf)
         self.scene = SceneSpec(
@@ -169,36 +212,9 @@ class So101CatchRoll(Task):
         self.joint_middle, self.joint_half_range = (upper + lower) / 2, (upper - lower) / 2
         self.joint_lower, self.joint_upper = lower, upper
         self.max_episode_steps = max_episode_steps
-        self.radius_range = radius_range
-        self.half_length_range = half_length_range
-        self.mass_range = mass_range
-        self.spawn_distance = spawn_distance
-        self.spawn_bearing = math.radians(spawn_bearing_deg)
-        self.time_to_edge = time_to_edge
-        self.max_speed = max_speed
-        self.start_noise = start_noise
-        self.rest_speed = rest_speed
-        self.smooth_rest_speed = smooth_rest_speed
-        self.fall_penalty = fall_penalty
-        self.speed_penalty = speed_penalty
-        self.proximity_reward = proximity_reward
-        self.velocity_penalty = velocity_penalty
-        self.action_rate_penalty = action_rate_penalty
-        self.approach_reward = approach_reward
-        self.approach_lead = approach_lead
-        self.approach_radius = approach_radius
-        self.contact_penalty = contact_penalty
-        self.settle_penalty = settle_penalty
-        self.still_arm_speed = still_arm_speed
-        self.action_delay = action_delay
+        self.spawn_bearing = math.radians(self.spawn.spawn_bearing_deg)
         control_dt = self.scene.physics_dt * self.scene.decimation
-        self.object_delay_steps = tuple(round(t / control_dt) for t in object_delay)  # control steps
-        self.servo_response_scale = servo_response_scale
-        self.joint_offset = joint_offset
-        self.object_friction = object_friction
-        self.object_rolling_friction = object_rolling_friction
-        self.robot_friction = robot_friction
-        self.gripper_timeconst = gripper_timeconst
+        self.object_delay_steps = tuple(round(t / control_dt) for t in self.randomisation.object_delay)
         self.robot_links = tuple(urdf_links(robot.urdf))
 
     @property
@@ -227,6 +243,7 @@ class So101CatchRoll(Task):
 
     # --- reset ---------------------------------------------------------------------------------------------------
     def reset(self, sim: Sim, env_ids: Int[Tensor, " num_ids"], rng: torch.Generator) -> None:
+        spawn = self.spawn
         n = len(env_ids)
 
         def uniform(bounds: tuple[float, float], *shape: int) -> Tensor:
@@ -234,20 +251,20 @@ class So101CatchRoll(Task):
 
         sim.reset(env_ids)
         radius, half_length, mass = (
-            uniform(self.radius_range),
-            uniform(self.half_length_range),
-            uniform(self.mass_range),
+            uniform(spawn.radius_range),
+            uniform(spawn.half_length_range),
+            uniform(spawn.mass_range),
         )
         size = torch.stack([radius, half_length, torch.zeros(n)], dim=-1)
         sim.set_body_size_and_mass(OBJECT, env_ids, size.to(sim.device), mass.to(sim.device))
         self.object_shape[env_ids] = torch.stack([radius, half_length, mass], dim=-1).to(self.device)
 
-        distance = uniform(self.spawn_distance)
+        distance = uniform(spawn.spawn_distance)
         bearing = uniform((-self.spawn_bearing, self.spawn_bearing))
         position = torch.stack([distance * bearing.cos(), distance * bearing.sin()], dim=-1)
         heading = uniform((-math.pi, math.pi))
         direction = torch.stack([heading.cos(), heading.sin()], dim=-1)
-        speed = (distance_to_table_edge(position, direction) / uniform(self.time_to_edge)).clamp(max=self.max_speed)
+        speed = (distance_to_table_edge(position, direction) / uniform(spawn.time_to_edge)).clamp(max=spawn.max_speed)
         velocity = torch.cat([direction * speed[:, None], torch.zeros(n, 1)], dim=-1)
         # On its side, axis across the direction of travel, rolling without slipping: omega = z x v / r.
         axis = torch.stack([-direction[:, 1], direction[:, 0], torch.zeros(n)], dim=-1)
@@ -257,7 +274,7 @@ class So101CatchRoll(Task):
         state = torch.cat([centre, quaternion, velocity, angular_velocity], dim=-1)
         sim.set_body_state(OBJECT, env_ids, state.to(sim.device))
 
-        noise = (torch.rand(n, self.num_joints, generator=rng) * 2 - 1) * self.start_noise
+        noise = (torch.rand(n, self.num_joints, generator=rng) * 2 - 1) * spawn.start_noise
         start = (torch.tensor(READY_POSE) + noise).clamp(self.joint_lower, self.joint_upper).to(sim.device)
         sim.set_joint_state(env_ids, start, torch.zeros_like(start))
         # As if the previous step had held the start pose, so the first step's change isn't arbitrary.
@@ -268,38 +285,43 @@ class So101CatchRoll(Task):
 
     def _randomise(self, sim: Sim, env_ids: Int[Tensor, " num_ids"], rng: torch.Generator) -> None:
         """Draw this episode's domain randomisation. Draws nothing for what is off, so seeds keep their episodes."""
+        randomisation = self.randomisation
         n = len(env_ids)
 
         def uniform(bounds: tuple[float, float], *shape: int) -> Tensor:
             return bounds[0] + (bounds[1] - bounds[0]) * torch.rand(*shape if shape else (n,), generator=rng)
 
-        if self.action_delay != (0.0, 0.0):
-            sim.set_action_delay(env_ids, uniform(self.action_delay).to(sim.device))
+        if randomisation.action_delay != (0.0, 0.0):
+            sim.set_action_delay(env_ids, uniform(randomisation.action_delay).to(sim.device))
         if self.object_delay_steps != (0, 0):
             low, high = self.object_delay_steps
             self.object_delay[env_ids] = torch.randint(low, high + 1, (n,), generator=rng).to(self.device)
-        if self.servo_response_scale:
-            spread = (1 - self.servo_response_scale, 1 + self.servo_response_scale)
+        if randomisation.servo_response_scale:
+            spread = (1 - randomisation.servo_response_scale, 1 + randomisation.servo_response_scale)
             frequency, damping = uniform(spread, n, self.num_joints), uniform(spread, n, self.num_joints)
             sim.set_servo_response_scale(env_ids, frequency.to(sim.device), damping.to(sim.device))
-        if self.joint_offset:
-            offset = uniform((-self.joint_offset, self.joint_offset), n, self.num_joints)
+        if randomisation.joint_offset:
+            offset = uniform((-randomisation.joint_offset, randomisation.joint_offset), n, self.num_joints)
             self.observed_joint_offset[env_ids] = offset.to(self.device)
-        if self.object_friction or self.object_rolling_friction or self.robot_friction:
+        if randomisation.object_friction or randomisation.object_rolling_friction or randomisation.robot_friction:
             table = torch.tensor(LOW_TABLE_FRICTION).expand(n, 3)
             sim.set_contact_properties(TABLE, env_ids, friction=table.to(sim.device))
-        if self.object_friction or self.object_rolling_friction:
-            sliding = uniform(self.object_friction) if self.object_friction else torch.full((n,), 0.8)
-            rolling = uniform(self.object_rolling_friction) if self.object_rolling_friction else torch.full((n,), 3e-4)
+        if randomisation.object_friction or randomisation.object_rolling_friction:
+            sliding = uniform(randomisation.object_friction) if randomisation.object_friction else torch.full((n,), 0.8)
+            rolling = (
+                uniform(randomisation.object_rolling_friction)
+                if randomisation.object_rolling_friction
+                else torch.full((n,), 3e-4)
+            )
             friction = torch.stack([sliding, torch.full((n,), 0.005), rolling], dim=-1)
             sim.set_contact_properties(OBJECT, env_ids, friction=friction.to(sim.device))
-        if self.robot_friction:
+        if randomisation.robot_friction:
             # Torsional and rolling friction don't apply to the robot's 3-dimensional contacts.
-            friction = torch.stack([uniform(self.robot_friction), torch.zeros(n), torch.zeros(n)], dim=-1)
+            friction = torch.stack([uniform(randomisation.robot_friction), torch.zeros(n), torch.zeros(n)], dim=-1)
             for link in self.robot_links:
                 sim.set_contact_properties(link, env_ids, friction=friction.to(sim.device))
-        if self.gripper_timeconst:
-            timeconst = uniform(self.gripper_timeconst).to(sim.device)
+        if randomisation.gripper_timeconst:
+            timeconst = uniform(randomisation.gripper_timeconst).to(sim.device)
             for body in GRIPPER_BODIES:
                 sim.set_contact_properties(body, env_ids, timeconst=timeconst)
 
@@ -375,47 +397,49 @@ class So101CatchRoll(Task):
     def _approach_potential(self, sim: Sim) -> Float[Tensor, " num_envs"]:
         """Minus the gripper's distance beyond `approach_radius` from the object's lead point on the table,
         weighted by how far the object is from rest."""
+        config = self.reward_config
         state = sim.body_state(OBJECT)
         position, velocity = state[:, :3], state[:, 7:10]
-        lead = position + self.approach_lead * velocity
+        lead = position + config.approach_lead * velocity
         lower = torch.tensor([TABLE_X[0], TABLE_Y[0]], device=lead.device)
         upper = torch.tensor([TABLE_X[1], TABLE_Y[1]], device=lead.device)
         lead = torch.cat([torch.max(torch.min(lead[:, :2], upper), lower), position[:, 2:]], dim=-1)
         distance = (lead - sim.frame_pos(GRIPPER_FRAME)).norm(dim=-1)
-        rest_speed = self.smooth_rest_speed or self.rest_speed
+        rest_speed = config.smooth_rest_speed or config.rest_speed
         needs_stopping = 1 - torch.exp(-((velocity.norm(dim=-1) / rest_speed) ** 2))
-        return -needs_stopping * (distance - self.approach_radius).clamp(min=0)
+        return -needs_stopping * (distance - config.approach_radius).clamp(min=0)
 
     def reward(self, sim: Sim, action: Float[Tensor, "num_envs num_joints"]) -> Float[Tensor, " num_envs"]:
+        config = self.reward_config
         position, speed = self._object(sim)
         on_table = self._on_table(position)
-        if self.smooth_rest_speed is None:
-            rest = (on_table & (speed < self.rest_speed)).float()
+        if config.smooth_rest_speed is None:
+            rest = (on_table & (speed < config.rest_speed)).float()
         else:
-            rest = on_table.float() * torch.exp(-((speed / self.smooth_rest_speed) ** 2))
+            rest = on_table.float() * torch.exp(-((speed / config.smooth_rest_speed) ** 2))
         gap = (position - sim.frame_pos(GRIPPER_FRAME)).norm(dim=-1)
         approach = torch.zeros_like(speed)
         contact = torch.zeros_like(speed)
-        if self.contact_penalty or self.still_arm_speed is not None:
+        if config.contact_penalty or config.still_arm_speed is not None:
             contact_force = sim.robot_contact_force(allowed_bodies=(OBJECT,))
             contact = (contact_force / 10.0).clamp(max=5.0)
-        if self.still_arm_speed is not None:
+        if config.still_arm_speed is not None:
             arm_speed = sim.joint_vel().norm(dim=-1)
-            rest = rest * torch.exp(-((arm_speed / self.still_arm_speed) ** 2)) * (contact_force == 0).float()
-        if self.approach_reward:
+            rest = rest * torch.exp(-((arm_speed / config.still_arm_speed) ** 2)) * (contact_force == 0).float()
+        if config.approach_reward:
             potential = self._approach_potential(sim)
             approach = (potential - self.approach_potential).nan_to_num(0.0)
             self.approach_potential = potential
         reward = (
             rest
-            - self.speed_penalty * speed.clamp(max=1.0) * on_table.float()
-            + self.proximity_reward * torch.exp(-gap / 0.1)
-            - self.fall_penalty * (~on_table).float()
-            - self.velocity_penalty * (sim.joint_vel() ** 2).sum(-1)
-            - self.action_rate_penalty * ((action - self.previous_action) ** 2).sum(-1)
-            + self.approach_reward * approach
-            - self.contact_penalty * contact
-            - self.settle_penalty * rest * (sim.joint_vel() ** 2).sum(-1)
+            - config.speed_penalty * speed.clamp(max=1.0) * on_table.float()
+            + config.proximity_reward * torch.exp(-gap / 0.1)
+            - config.fall_penalty * (~on_table).float()
+            - config.velocity_penalty * (sim.joint_vel() ** 2).sum(-1)
+            - config.action_rate_penalty * ((action - self.previous_action) ** 2).sum(-1)
+            + config.approach_reward * approach
+            - config.contact_penalty * contact
+            - config.settle_penalty * rest * (sim.joint_vel() ** 2).sum(-1)
         )
         self.previous_action = action.detach().clone()
         return reward
@@ -425,12 +449,13 @@ class So101CatchRoll(Task):
         return ~self._on_table(position)
 
     def metrics(self, sim: Sim) -> dict[str, Float[Tensor, " num_envs"]]:
+        config = self.reward_config
         position, speed = self._object(sim)
         on_table = self._on_table(position)
-        object_rest = on_table & (speed < self.rest_speed)
+        object_rest = on_table & (speed < config.rest_speed)
         success = object_rest
-        if self.still_arm_speed is not None:
-            arm_still = sim.joint_vel().norm(dim=-1) < self.still_arm_speed
+        if config.still_arm_speed is not None:
+            arm_still = sim.joint_vel().norm(dim=-1) < config.still_arm_speed
             free = sim.robot_contact_force(allowed_bodies=(OBJECT,)) == 0
             success = object_rest & arm_still & free
         return {
