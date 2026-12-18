@@ -442,6 +442,24 @@ Next: measure the KL for the learning-rate schedule on the original samples only
 own collection-time log-probability), keep a floor on exploration, and bound what is reachable: for the missed
 rolls, how close the gripper could get to the roll's path before the edge at the servos' speed limits.
 
+Follow-ups (2026-12-18):
+- **No mirror augmentation** (Nick: not needed, and no symmetry loss either). 16k worlds, KL target 0.01, 40 min:
+  the learning rate stayed around 1e-3 to 4e-3 instead of pinning at its floor. On the same 1,024 starts: 87.3%
+  success against 89.3% with mirroring, but fewer falls (7.4% against 8.3%; untouched falls 3.8% against 6.0%, and
+  slow rolls caught more often), with more episodes ending with the arm still moving or the object creeping (5.2%
+  against 2.5%). One seed each. Runs: `runs/grid/grid-v8-16k-kl0.01/` (mirror), `runs/grid/v8-16k-kl0.01-nomirror/`.
+- **Hardcoded blocking expert** (`elbows_learn/scripts/so101_catch_roll/expert.py`): a feasibility probe, not a
+  controller. It reads the object's initial state, solves IK for a gripper pointing down just ahead of the roll's
+  path, and holds that pose; a start counts as stoppable if any of 8 variants (intercept time, wrist roll) stops it.
+  On 512 starts the mirror policy failed 66 (54 fell). The expert stopped 19 of the 66 with the servos as modelled
+  and 27 with a 4.7 rad/s speed cap (Nick: 4.7 is the servo's real cap; the ~1 Hz response is real). The block poses
+  are reachable; the gripper just arrives too late (0.6-1.9 s against the roll's 0.3-0.65 s), so most remaining
+  falls of fast or sideways rolls look out of reach for this arm.
+- **One failure mode is the policy's, not the arm's**: rolls passing within ~20 cm of the base, heading back past
+  it. The policy pans to follow with the arm outstretched, gripper 11-15 cm outside the roll's line, and never folds
+  in. The roll is reachable all along its path, and an expert that first hovers 10 cm above the intercept point and
+  then drops stops it, while one that goes straight there sweeps into the roll from behind and pushes it off.
+
 ## Open decisions
 
 - **Renderer.** Accept slow CPU rendering for the first `reach` runs, or build a batch renderer first? Recommendation: CPU first. Build the batch renderer before moving to the SO-101.
