@@ -222,6 +222,30 @@ def test_settle_penalty_charges_arm_motion_only_once_the_object_rests():
         env.close()
 
 
+def test_still_objective_pays_for_rest_only_while_the_arm_is_still():
+    env = make_env(still_arm_speed=0.2, smooth_rest_speed=0.05)
+    ids = torch.arange(N)
+    quaternion = horizontal_axis_quaternion(torch.tensor([[0.0, 1.0, 0.0]]).repeat(N, 1))
+    resting = torch.cat([torch.tensor([0.3, 0.2, 0.0]).repeat(N, 1), quaternion, torch.zeros(N, 6)], dim=-1)
+    outcomes = {}
+    for name in ("hold", "swing"):
+        env.reset(seed=0)
+        state = resting.clone()
+        state[:, 2] = env.task.object_shape[:, 0]  # on its side on the table
+        env.sim.set_body_state(OBJECT, ids, state)
+        hold = env.sim.action_of(env.sim.joint_pos())
+        swing = torch.tensor([[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]]).repeat(N, 1)  # pan away from the object
+        rewards = [env.step(hold if name == "hold" else swing).reward for _ in range(15)]  # 0.3 s
+        outcomes[name] = (rewards[-1], env.task.metrics(env.sim))
+    hold_reward, hold_metrics = outcomes["hold"]
+    swing_reward, swing_metrics = outcomes["swing"]
+    assert torch.all(hold_metrics["object_rest"] == 1) and torch.all(swing_metrics["object_rest"] == 1)
+    assert torch.all(hold_metrics["success"] == 1), "a still arm and a resting object succeed"
+    assert torch.all(swing_metrics["success"] == 0), "a moving arm does not, though the object rests"
+    assert torch.all(hold_reward - swing_reward > 0.5), "the rest reward pays only while the arm is still"
+    env.close()
+
+
 def test_action_delay_holds_back_the_command():
     """One control step of delay: for that step the arm moves exactly as if it had been told to hold (env 2), then
     it follows the command."""

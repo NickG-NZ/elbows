@@ -25,6 +25,11 @@ With `settle_penalty`, the arm pays for joint speed in proportion to how settled
 the object moves, 1 once it is at rest on the table), so once the object stops, so does the arm. Holding the object
 still costs nothing.
 
+With `still_arm_speed`, stillness is the objective: the rest reward pays only as much as the arm is also still
+(exp(-(joint speed / it)^2), joint speed over all joints in rad/s) and touching nothing but the object, and success
+needs the arm slower than it and free of other contact too. The arm may end anywhere, holding the object or not; it
+is not led to any pose. Leaning on the table to keep still earns nothing.
+
 Domain randomisation, all off by default and drawn per episode, covers what we have measured or can bound about
 the real rig (`.notes/research/rl-policies.md`, v6, gives the sources):
 - `action_delay`: the command path's latency, from the policy's state reading to the servos seeing its goal.
@@ -131,6 +136,9 @@ class So101CatchRoll(Task):
         contact_penalty: float = 0.0,
         # Per step, times the sum of squared joint speeds (rad/s), times the rest term; 0: off.
         settle_penalty: float = 0.0,
+        # rad/s over all joints: the rest reward and success also need the arm still and free of non-object contact
+        # (see the module docstring); None: the object's rest alone counts.
+        still_arm_speed: float | None = None,
         # Domain randomisation (see the module docstring), drawn per episode; the defaults leave everything fixed.
         action_delay: tuple[float, float] = (0.0, 0.0),  # s
         object_delay: tuple[float, float] = (0.0, 0.0),  # s, rounded to control steps
@@ -181,6 +189,7 @@ class So101CatchRoll(Task):
         self.approach_radius = approach_radius
         self.contact_penalty = contact_penalty
         self.settle_penalty = settle_penalty
+        self.still_arm_speed = still_arm_speed
         self.action_delay = action_delay
         control_dt = self.scene.physics_dt * self.scene.decimation
         self.object_delay_steps = tuple(round(t / control_dt) for t in object_delay)  # control steps
@@ -387,8 +396,12 @@ class So101CatchRoll(Task):
         gap = (position - sim.frame_pos(GRIPPER_FRAME)).norm(dim=-1)
         approach = torch.zeros_like(speed)
         contact = torch.zeros_like(speed)
-        if self.contact_penalty:
-            contact = (sim.robot_contact_force(allowed_bodies=(OBJECT,)) / 10.0).clamp(max=5.0)
+        if self.contact_penalty or self.still_arm_speed is not None:
+            contact_force = sim.robot_contact_force(allowed_bodies=(OBJECT,))
+            contact = (contact_force / 10.0).clamp(max=5.0)
+        if self.still_arm_speed is not None:
+            arm_speed = sim.joint_vel().norm(dim=-1)
+            rest = rest * torch.exp(-((arm_speed / self.still_arm_speed) ** 2)) * (contact_force == 0).float()
         if self.approach_reward:
             potential = self._approach_potential(sim)
             approach = (potential - self.approach_potential).nan_to_num(0.0)
@@ -414,8 +427,15 @@ class So101CatchRoll(Task):
     def metrics(self, sim: Sim) -> dict[str, Float[Tensor, " num_envs"]]:
         position, speed = self._object(sim)
         on_table = self._on_table(position)
+        object_rest = on_table & (speed < self.rest_speed)
+        success = object_rest
+        if self.still_arm_speed is not None:
+            arm_still = sim.joint_vel().norm(dim=-1) < self.still_arm_speed
+            free = sim.robot_contact_force(allowed_bodies=(OBJECT,)) == 0
+            success = object_rest & arm_still & free
         return {
-            "success": (on_table & (speed < self.rest_speed)).float(),
+            "success": success.float(),
+            "object_rest": object_rest.float(),
             "fell": (~on_table).float(),
             "final_speed": speed,
             "final_arm_speed": sim.joint_vel().norm(dim=-1),  # rad/s, over all joints

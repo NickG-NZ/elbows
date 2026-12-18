@@ -127,6 +127,20 @@ SO101_CATCH_ROLL_PPO_V7 = Recipe(
     ppo=SO101_CATCH_ROLL_PPO_V4.ppo,
 )
 
+# v7 stopped no better than v6 (55-75% at rest under the randomisation) and kept swinging its arm once the object
+# rested (2.2-4.3 rad/s). Every randomised run had been cut off by the plateau rule while still improving. v8 makes
+# stillness the objective: the rest reward and success need the arm still (0.2 rad/s scale) and touching nothing but
+# the object, wherever it ends. It runs the full 20M steps, choosing its best evaluation, with no plateau stop.
+SO101_CATCH_ROLL_PPO_V8 = Recipe(
+    name="so101_catch_roll_ppo_v8",
+    task="so101_catch_roll",
+    description="so101_catch_roll_ppo_v7 with stillness as the objective: object at rest and arm still, 20M steps.",
+    num_envs=128,
+    eval_episodes=128,
+    task_kwargs={**SO101_CATCH_ROLL_PPO_V7.task_kwargs, "still_arm_speed": 0.2},
+    ppo=dataclasses.replace(SO101_CATCH_ROLL_PPO_V7.ppo, total_steps=20_000_000, patience=None),
+)
+
 SO101_CATCH_ROLL_PPO_SMOKE = Recipe(
     name="so101_catch_roll_ppo_smoke",
     task="so101_catch_roll",
