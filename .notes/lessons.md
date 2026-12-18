@@ -16,6 +16,13 @@ instead: over 256 randomised starts, hold-still and v4 outcomes matched within a
 the CPU, 82% on Warp). Per-env physics is better checked with targeted tests, such as reading friction off a sliding
 deceleration, run on both backends (`elbows_sim/tests/test_tasks_so101_catch_roll.py`).
 
+Warp also turns a world's state non-finite now and then, from ordinary states (the object resting on the table,
+joints under 2 rad/s): about one world in 500k control steps of catch-roll under random actions, after an
+"EPA_HORIZON" overflow warning from its convex collision (the horizon size is a compile-time constant in
+mujoco_warp 4.0.1). The object then counts as fallen, the reset hides the cause, and only a NaN reward is left, which
+would ruin a PPO update. `TaskEnv` now ends such episodes as truncated with no reward and counts them as
+`sim_failed`. Watch `ep_sim_failed` in training logs; if it grows, look at the colliding geoms.
+
 ## 2026-12-17: MuJoCo Warp constraint capacity at randomized starts
 
 The original `so101_pose` was a quick test of basic learning. Its independent random joint starts
