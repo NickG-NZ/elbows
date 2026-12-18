@@ -345,7 +345,7 @@ class So101CatchRoll(Task):
             state[:, 7:10],
             state[:, 10:],
         )
-        shape = self.object_shape * torch.tensor([10.0, 10.0, 1.0], device=self.device)
+        shape = torch.cat([10.0 * self.object_shape[:, :2], self.object_shape[:, 2:]], dim=-1)
         parts = [
             positions,
             0.1 * sim.joint_vel(),
@@ -403,9 +403,10 @@ class So101CatchRoll(Task):
         state = sim.body_state(OBJECT)
         position, velocity = state[:, :3], state[:, 7:10]
         lead = position + config.approach_lead * velocity
-        lower = torch.tensor([TABLE_X[0], TABLE_Y[0]], device=lead.device)
-        upper = torch.tensor([TABLE_X[1], TABLE_Y[1]], device=lead.device)
-        lead = torch.cat([torch.max(torch.min(lead[:, :2], upper), lower), position[:, 2:]], dim=-1)
+        # Scalar bounds: no small tensor to copy to the device each step.
+        lead_x = lead[:, 0].clamp(*TABLE_X)
+        lead_y = lead[:, 1].clamp(*TABLE_Y)
+        lead = torch.stack([lead_x, lead_y, position[:, 2]], dim=-1)
         distance = (lead - sim.frame_pos(GRIPPER_FRAME)).norm(dim=-1)
         rest_speed = config.smooth_rest_speed or config.rest_speed
         needs_stopping = 1 - torch.exp(-((velocity.norm(dim=-1) / rest_speed) ** 2))

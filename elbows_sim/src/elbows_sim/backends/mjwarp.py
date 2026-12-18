@@ -147,6 +147,7 @@ class MjWarpSim(Sim):
         self._warmed.clear()
 
     def step(self) -> None:
+        self._apply_model_changes()
         self._launch("step", self._advance)
         self._dirty = False
         self._body_states.clear()
@@ -157,6 +158,7 @@ class MjWarpSim(Sim):
 
     def _sync(self) -> None:
         if self._dirty:
+            self._apply_model_changes()
             self._launch("forward", lambda: mjw.forward(self._model, self.data))
             self._dirty = False
 
@@ -244,9 +246,8 @@ class MjWarpSim(Sim):
         size, mass = size.detach().cpu().double().numpy(), mass.detach().cpu().double().numpy()
         for k, env in enumerate(envs):
             body.set_size_and_mass(env, size[k], float(mass[k]))
-        with self._scope():
-            self._fields.write_body(name, envs)
-        self._after_model_change()
+        self._fields.queue_body(name, envs)
+        self._state_changed()
 
     def set_contact_properties(
         self, name: str, env_ids: Tensor, friction: Tensor | None = None, timeconst: Tensor | None = None
@@ -255,16 +256,17 @@ class MjWarpSim(Sim):
         friction = None if friction is None else friction.detach().cpu().double().numpy()
         timeconst = None if timeconst is None else timeconst.detach().cpu().double().numpy()
         self._fields.contacts.set(name, envs, friction, timeconst)
-        with self._scope():
-            self._fields.write_contacts(name, envs, friction is not None, timeconst is not None)
-        self._after_model_change()
+        self._fields.queue_contacts(envs, friction is not None, timeconst is not None)
+        self._state_changed()
 
-    def _after_model_change(self) -> None:
+    def _apply_model_changes(self) -> None:
+        """Write queued per-world model values before the physics uses them."""
+        with self._scope():
+            self._fields.flush()
         if self._fields.relaid:
-            # A field now has a row per world, in a new array: recapture the step graph.
+            # A field now has a row per world, in a new array: recapture the graphs.
             self._fields.relaid = False
             self._forget_graphs()
-        self._state_changed()
 
     def reset(self, env_ids: Tensor) -> None:
         env_ids = env_ids.to(self.device)
