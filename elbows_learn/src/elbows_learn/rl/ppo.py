@@ -35,6 +35,12 @@ class PPOConfig:
     # Stop an iteration's update epochs once the policy's approximate KL from the rollout policy exceeds this
     # (None: never). Keeps a single iteration from moving the policy too far.
     target_kl: float | None = 0.05
+    # Adapt the learning rate after every minibatch to hold the approximate KL near this (None: keep `lr`): times 1.5
+    # below half of it, divided by 1.5 above twice it, within [1e-5, 1e-2]. `lr` is the starting rate. The schedule
+    # of Rudin et al., "Learning to Walk in Minutes Using Massively Parallel Deep RL" (2021), for large batches.
+    desired_kl: float | None = None
+    # Stop after this much wall-clock time (None: no limit), e.g. to compare settings on equal time.
+    max_minutes: float | None = None
     # Iterations between evaluations (0: none). Each evaluation also checkpoints the latest and best policies.
     eval_every: int = 20
     # Stop after this many evaluations in a row without a better score (None: run to total_steps).

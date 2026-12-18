@@ -17,7 +17,7 @@ from elbows_sim import TASKS, TaskEnv, make_sim
 from .deploy import latency
 from .deploy.so101_pose import sim as deploy_sim
 from .plots import plot_training
-from .rl import MLPPolicy, train_ppo
+from .rl import MLPPolicy, PPOConfig, train_ppo
 from .rl.recipes import RECIPES, Recipe
 
 
@@ -27,8 +27,20 @@ def resolve(args: argparse.Namespace) -> Recipe:
     overrides = {"backend": args.backend, "num_envs": args.num_envs}
     overrides = {key: value for key, value in overrides.items() if value is not None}
     ppo = dataclasses.replace(recipe.ppo, total_steps=args.steps) if args.steps else recipe.ppo
+    ppo = dataclasses.replace(ppo, **dict(parse_ppo_arg(kv) for kv in args.ppo))
     task_kwargs = {**recipe.task_kwargs, **dict(parse_task_arg(kv) for kv in args.task_arg)}
     return dataclasses.replace(recipe, ppo=ppo, task_kwargs=task_kwargs, **overrides)
+
+
+def parse_ppo_arg(kv: str) -> tuple[str, object]:
+    """KEY=VALUE for a `PPOConfig` field, with VALUE parsed as JSON (null for None)."""
+    key, sep, raw = kv.partition("=")
+    if not sep or key not in {f.name for f in dataclasses.fields(PPOConfig)}:
+        raise SystemExit(f"--ppo expects FIELD=VALUE with a PPOConfig field, got {kv!r}")
+    try:
+        return key, json.loads(raw)
+    except json.JSONDecodeError:
+        raise SystemExit(f"--ppo {key}: {raw!r} is not a JSON value (numbers, true/false, null)") from None
 
 
 def parse_task_arg(kv: str) -> tuple[str, object]:
@@ -166,6 +178,9 @@ def main() -> None:
     t.add_argument("--log-every", type=int, default=10)
     t.add_argument(
         "--task-arg", action="append", default=[], metavar="KEY=VALUE", help="task kwarg, e.g. urdf=arm.urdf"
+    )
+    t.add_argument(
+        "--ppo", action="append", default=[], metavar="FIELD=VALUE", help="PPOConfig override, e.g. desired_kl=0.01"
     )
     t.set_defaults(fn=cmd_train)
 

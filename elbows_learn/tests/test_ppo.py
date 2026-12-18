@@ -6,7 +6,7 @@ import torch
 from elbows_learn.plots import plot_training
 from elbows_learn.rl import MLPPolicy, PPOConfig, train_ppo
 from elbows_learn.rl.ppo import ActorCritic
-from elbows_learn.rl.ppo_training import Rollout, collect
+from elbows_learn.rl.ppo_training import Rollout, adapt_learning_rate, collect
 from elbows_sim.evaluate import evaluate
 from elbows_sim.tasks import Reach
 from elbows_sim.tasks.so101_catch_roll import So101CatchRoll
@@ -60,6 +60,25 @@ def test_stops_on_a_plateau_and_keeps_the_best():
     assert rows[-1]["stop"] == "plateau"
     for key in ("approx_kl", "clip_frac", "explained_var", "entropy", "epochs"):
         assert key in rows[0], key
+
+
+def test_learning_rate_adapts_to_the_kl():
+    optimizer = torch.optim.Adam([torch.nn.Parameter(torch.zeros(1))], lr=1e-3)
+    adapt_learning_rate(optimizer, approx_kl=0.001, desired_kl=0.01)  # well under: faster
+    assert math.isclose(optimizer.param_groups[0]["lr"], 1.5e-3)
+    adapt_learning_rate(optimizer, approx_kl=0.01, desired_kl=0.01)  # on target: unchanged
+    assert math.isclose(optimizer.param_groups[0]["lr"], 1.5e-3)
+    for _ in range(40):  # far over: slower, down to the floor
+        adapt_learning_rate(optimizer, approx_kl=1.0, desired_kl=0.01)
+    assert math.isclose(optimizer.param_groups[0]["lr"], 1e-5)
+
+
+def test_stops_at_the_time_limit():
+    rows = []
+    result = train_ppo(small_reach(), dataclasses.replace(SMALL, max_minutes=0.0), rows.append)
+    assert result.stop_reason == "time limit"
+    assert result.iterations == 1 and rows[-1]["stop"] == "time limit"
+    assert "lr" in rows[0] and "minutes" in rows[0]
 
 
 def test_a_non_finite_loss_stops_training():

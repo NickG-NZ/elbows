@@ -2,9 +2,10 @@
 
 Each iteration collects a rollout from every env, computes advantages (GAE), and updates the actor-critic for
 `epochs` passes, stopping the passes early once the policy's approximate KL from the rollout policy exceeds
-`target_kl`. Every `eval_every` iterations, `evaluate` scores the deterministic policy (success rate, then return)
+`target_kl`; with `desired_kl`, the learning rate adapts to hold the KL near it. Every `eval_every` iterations, `evaluate` scores the deterministic policy (success rate, then return)
 and `checkpoint` saves the latest and the best so far; after `patience` evaluations without a better score training
-stops. A non-finite loss stops training at once, before the update that would spread it into the weights.
+stops, as it does after `max_minutes`. A non-finite loss stops training at once, before the update that would spread
+it into the weights.
 
 Each logged row holds the iteration's averages: policy and value losses, entropy, approximate KL, the fraction of
 clipped ratios, the value function's explained variance, the update epochs run, and finished episodes' stats
@@ -202,6 +203,8 @@ def update(
             optimizer.step()
             with torch.no_grad():
                 approx_kl = ((ratio - 1) - log_ratio).mean().item()
+            if cfg.desired_kl is not None:
+                adapt_learning_rate(optimizer, approx_kl, cfg.desired_kl)
                 totals["approx_kl"] += approx_kl
                 totals["clip_frac"] += ((ratio - 1).abs() > cfg.clip).float().mean().item()
             totals["pg_loss"] += pg_loss.item()
@@ -214,6 +217,15 @@ def update(
     diagnostics = {key: round(total / updates, 4) for key, total in totals.items()}
     diagnostics["epochs"] = epochs
     return diagnostics
+
+
+def adapt_learning_rate(optimizer: torch.optim.Optimizer, approx_kl: float, desired_kl: float) -> None:
+    """Raise the learning rate by 1.5x when the KL is under half the desired value, lower it when over twice."""
+    for group in optimizer.param_groups:
+        if approx_kl > 2 * desired_kl:
+            group["lr"] = max(group["lr"] / 1.5, 1e-5)
+        elif approx_kl < desired_kl / 2:
+            group["lr"] = min(group["lr"] * 1.5, 1e-2)
 
 
 def explained_variance(values: Float[Tensor, "*batch"], returns: Float[Tensor, "*batch"]) -> float:
@@ -274,13 +286,20 @@ def train_ppo(
         row |= diagnostics
         row["explained_var"] = round(explained_variance(rollout.values, returns), 4)
         row["std"] = round(model.log_std.exp().mean().item(), 3)
+        row["lr"] = float(f"{optimizer.param_groups[0]['lr']:.3g}")
+        row["minutes"] = round((time.perf_counter() - start) / 60, 2)
         row |= {f"ep_{key}": round(torch.cat(values).mean().item(), 3) for key, values in episode_stats.items()}
-        last = iteration == iterations
+        out_of_time = cfg.max_minutes is not None and time.perf_counter() - start > cfg.max_minutes * 60
+        last = iteration == iterations or out_of_time
         if evaluating and (iteration % cfg.eval_every == 0 or last):
             run_evaluation(row)
         if best.plateaued:
             row["stop"] = "plateau"
             log(row)
             return result("plateau", iteration)
+        if out_of_time:
+            row["stop"] = "time limit"
+            log(row)
+            return result("time limit", iteration)
         log(row)
     return result("finished", iterations)
