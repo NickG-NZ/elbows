@@ -67,10 +67,13 @@ def rollout(net, case, video=None, stride=4, expert_prefix=(), before_command=No
         infer = policy_tick >= 0 and policy_tick % stride == 0
         if i == 0 or infer or video is not None:
             rgb = sim.render("front", width=WIDTH, height=HEIGHT)[0].numpy()
+            if video is not None:
+                video.append_data(rgb)
+            if getattr(net, "wrist", False):
+                wrist = sim.render("wrist", width=WIDTH, height=HEIGHT)[0].numpy()
+                rgb = np.concatenate((rgb, wrist), axis=-1)
         if i == 0:
             first = torch.from_numpy(rgb.copy())[None]
-        if video is not None:
-            video.append_data(rgb)
         if infer:
             live = torch.from_numpy(rgb.copy())[None]
             history = torch.from_numpy(np.array([robot[max(0, i + d)] for d in HISTORY], dtype=np.float32))[None]

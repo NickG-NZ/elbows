@@ -120,7 +120,7 @@ def pickup_robot(work):
         mesh.set("filename", str((SOFT_FIN_URDF.parent / mesh.attrib["filename"]).resolve()))
     path = work / "pickup_arm.urdf"
     tree.write(path)
-    return so101_robot(path, actuators="actuators_robotd.toml")
+    return so101_robot(path, actuators="actuators_robotd.toml", wrist_camera=True)
 
 
 def pickup_scene(work, joints, brick_names=BRICKS):
@@ -132,7 +132,7 @@ def pickup_scene(work, joints, brick_names=BRICKS):
         tuple(joints),
         frames=(*brick_names, "gripper_frame_link"),
         bodies=tuple(brick_names),
-        cameras=("front",),
+        cameras=("front", "wrist"),
         physics_dt=1 / (FPS * 6),
         decimation=6,
         robot=pickup_robot(work),

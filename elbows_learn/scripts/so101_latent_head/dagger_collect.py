@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import torch
 from rollout import BASKET, RADIUS
-from scripted_expert import TIP, UnreachablePose, follow_plan, pick_plan, run
+from scripted_expert import DEFAULT_GRASP, TIP, UnreachablePose, follow_plan, pick_plan, run
 from varied_bc import HISTORY, HORIZONS, load_policy, pose_label
 from varied_eval import rollout
 from varied_pickup import HEIGHT, WIDTH, environment, reset_case, sample_case
@@ -72,14 +72,14 @@ def learner_takeover(case, net):
     return prefix, handoff
 
 
-def correct(case, handoff):
+def correct(case, handoff, *, grasp=DEFAULT_GRASP):
     """Replan on the live brick, without resetting the learner's arm, contacts, velocities or commands."""
     sim, ik, rig, _ = environment(len(case["objects"]))
     target = case["target"]
     brick = sim.frame_pos(target)[0].numpy().astype(float)
     axis = sim.frame_rot(target)[0, :2, 0].numpy()
     yaw = float(np.arctan2(axis[1], axis[0]))
-    stages, withdraw = pick_plan(ik, brick, yaw, verify=True)
+    stages, withdraw = pick_plan(ik, brick, yaw, verify=True, grasp=grasp)
     if handoff["tool_z_mm"] < 28 and handoff["xy_mm"] > 12:
         # Obtain clearance before crossing a brick that is already near the fingers.
         stages[0] = replace(stages[0], ramp=30, dwell=3)

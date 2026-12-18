@@ -12,6 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
+import placement_replay
 import torch
 from rollout import BASKET, RADIUS, pickup_scene, reset_pickup
 from scripted_expert import SETUP, STARTS, ArmIK, UnreachablePose, run
@@ -31,7 +32,7 @@ PALETTE = np.array(
         [0.95, 0.52, 0.68],
     ]
 )
-WIDTH, HEIGHT = 128, 96
+WIDTH, HEIGHT = placement_replay.WIDTH, placement_replay.HEIGHT
 SPLITS = {"train": (101, 42), "validation": (202, 4), "test": (303, 4)}
 _resources = ExitStack()
 atexit.register(_resources.close)
@@ -75,7 +76,12 @@ def environment(count):
 def reset_case(sim, case):
     for name, color in zip(case["objects"], case["colors"], strict=True):
         sim.model.geom_rgba[sim.model.geom(f"{name}_brick").id, :3] = color
-    reset_pickup(sim, [case["initial_q"]], [], objects=case["objects"])
+    if "brick_jitter_xy" in case:
+        reset_pickup(
+            sim, [case["initial_q"]], [0] if case["layout"] == "b" else [], brick_jitter_xy=case["brick_jitter_xy"]
+        )
+    else:
+        reset_pickup(sim, [case["initial_q"]], [], objects=case["objects"])
 
 
 def execute(case, output=None):
@@ -102,23 +108,15 @@ def execute(case, output=None):
     if status != "placed" or output is None:
         return report
     reset_case(sim, case)
-    q = np.array([r["q_before"] for r in rows], np.float32)
-    actions = np.array([r["command"] for r in rows], np.float32)
-    active = np.vstack([sim.joint_pos()[0].numpy(), actions[:-1]])
-    frames = np.empty((len(rows), HEIGHT, WIDTH, 3), np.uint8)
-    for i, action in enumerate(actions):
-        frames[i] = sim.render("front", width=WIDTH, height=HEIGHT)[0].numpy()
-        sim.set_action(sim.action_of(torch.from_numpy(action[None])))
-        sim.step()
-    final = sim.body_state(result["target"])[0, :3].numpy()
-    if not np.allclose(final, result["final_brick_m"], atol=0.0001, rtol=0):
+    commands = np.asarray([r["command"] for r in rows], np.float32)
+    phases = np.array([r["phase"] for r in rows])
+    scored, data = placement_replay.replay(sim, rig, result["target"], commands, phases, capture=True)
+    if scored["status"] != "placed":
         raise RuntimeError("RGB replay diverged from the verified placement")
-    dest = Path(output)
-    with tempfile.NamedTemporaryFile(dir=dest.parent, suffix=".npz", delete=False) as tmp:
-        np.savez_compressed(
-            tmp, rgb=frames, q=q, active=active, command=actions, phase=np.array([r["phase"] for r in rows])
-        )
-    Path(tmp.name).replace(dest)
+    np.testing.assert_allclose(scored["final_brick_m"], result["final_brick_m"], atol=1e-4, rtol=0)
+    np.testing.assert_allclose(data["q"], [r["q_before"] for r in rows], atol=1e-4, rtol=0)
+    data["active"] = np.vstack([np.asarray(case["initial_q"], np.float32), commands[:-1]])
+    placement_replay.save_archive(output, data)
     return report
 
 

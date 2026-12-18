@@ -27,7 +27,7 @@ image = (
     )
     .add_local_file(REPO / "hardware/setups/so101/setup.toml", f"{PROJECT}/hardware/setups/so101/setup.toml")
 )
-for name in ("varied_pickup", "varied_bc", "rollout", "scripted_expert", "placement"):
+for name in ("varied_pickup", "varied_bc", "rollout", "scripted_expert", "placement", "placement_replay"):
     image = image.add_local_file(HERE / f"{name}.py", f"{SCRIPTS}/{name}.py")
 
 
@@ -49,22 +49,37 @@ def generate(dataset, split, count, quota, shard, shards):
 
 
 @app.function(image=image, volumes={"/data": volume}, gpu="H100", cpu=4, memory=32768, timeout=3600, scaledown_window=2)
-def train(dataset):
+def train(dataset, existing=False, wrist=False, include_recoveries=False, max_train_penetration_mm=None):
     root = Path("/data") / dataset
     volume.reload()
-    cases = [json.loads(l) for f in sorted(root.glob("*/*.jsonl")) for l in f.read_text().splitlines()]
-    success = [r for r in cases if r["status"] == "placed"]
-    if len(success) != 250 or len({r["seed"] for r in cases}) != len(cases):
-        raise ValueError("Incomplete or duplicated scene collection")
-    (root / "manifest.json").write_text(json.dumps(cases, indent=2, allow_nan=False) + "\n")
-    volume.commit()
+    if not existing:
+        cases = [json.loads(l) for f in sorted(root.glob("*/*.jsonl")) for l in f.read_text().splitlines()]
+        success = [r for r in cases if r["status"] == "placed"]
+        if len(success) != 250 or len({r["seed"] for r in cases}) != len(cases):
+            raise ValueError("Incomplete or duplicated scene collection")
+        (root / "manifest.json").write_text(json.dumps(cases, indent=2, allow_nan=False) + "\n")
+        volume.commit()
     with tempfile.TemporaryDirectory() as dest:
-        subprocess.run([f"{ROOT}/.venv/bin/python", f"{SCRIPTS}/varied_bc.py", str(root), dest], check=True)
+        args = [f"{ROOT}/.venv/bin/python", f"{SCRIPTS}/varied_bc.py", str(root), dest]
+        if wrist:
+            args.append("--wrist")
+        if include_recoveries:
+            args.append("--include-recoveries")
+        if max_train_penetration_mm is not None:
+            args.extend(["--max-train-penetration-mm", str(max_train_penetration_mm)])
+        subprocess.run(args, check=True)
         return {p.name: p.read_bytes() for p in Path(dest).iterdir()}
 
 
 @app.local_entrypoint()
-def main(dataset: str = "so101-varied-placements-cloud-v1", output: str = "runs/so101-varied-bc-v1"):
+def main(
+    dataset: str = "so101-varied-placements-cloud-v1",
+    output: str = "runs/so101-varied-bc-v1",
+    train_existing: bool = False,
+    wrist: bool = False,
+    include_recoveries: bool = False,
+    max_train_penetration_mm: float | None = None,
+):
     dest = Path(output)
     if dest.exists():
         raise FileExistsError(dest)
@@ -74,8 +89,9 @@ def main(dataset: str = "so101-varied-placements-cloud-v1", output: str = "runs/
         for count in range(1, 6)
         for shard in range(shards)
     ]
-    list(generate.starmap(jobs))
-    result = train.remote(dataset)
+    if not train_existing:
+        list(generate.starmap(jobs))
+    result = train.remote(dataset, train_existing, wrist, include_recoveries, max_train_penetration_mm)
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         staged = Path(tmp) / "checkpoint"

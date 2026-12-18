@@ -494,3 +494,35 @@ For demonstrations from reset, the expert previews up to 12 transfers in a separ
 All eight regressions recovered. The median number of previews on the regression set was four, including previews to improve contact quality. The unfiltered set used seeds 1800000000–1800000019 with one through five blocks cycled in order. Five exhausted the candidate set without placing and two had no IK path within tolerance. These results describe a privileged simulator expert starting from reset. Live DAgger recovery and learned-policy rollouts need separate evaluation.
 
 Replaying the selected commands on the regression set showed that the lowest brick corner stayed within 1 mm of the table plane or above it in 15/20 scenes. The worst penetration at the sampled ticks was 2.05 mm. A paired video shows the previous and repaired experts with the same soft-fin geometry in scenes 1400034036 and 1400018022, with synchronized front and wrist views. Per-scene results and video are in `runs/so101-dagger-v1/grip-audit/soft-fin-expert-repaired.json` and `runs/so101-dagger-v1/grip-audit/videos/soft-fin-expert-repair.mp4`.
+
+#### Dual-camera demonstrations with the soft-fin gripper
+
+*Dataset conversion, 2026-12-18.*
+
+The transfer preserves each archived scene's initial arm configuration, block poses, target, colors and split. It replays the issued commands on the updated gripper, scoring bilateral lift, support through release, tray-floor settling, withdrawal and tracking error. When the original commands fail, the expert can generate a new trajectory on the same scene. Each record identifies the method and reports the worst sampled brick/table clearance. Failed placements remain in the manifest without a training archive.
+
+The full-placement sources are the 250 production trajectories and 52 pilot trajectories. The 26 narrow lift episodes and 40 DAgger scenes have partial archives. For these we run the stock-jaw experiment code at revision `b4b8a7c` and compare its commands with the saved lift prefixes or the paired DAgger command labels and joint histories before accepting a reconstructed stream. The older lift recordings use the same 26 starts but different commands. Their separate transfer uses revision `6163380` and is indexed in `alternate-manifest.json` to avoid double-weighting those starts. A DAgger recovery that needs replanning uses a learner handoff under the new geometry. The archive retains the learner prefix as observation history. Only decisions at or after `expert_start_tick` receive expert action labels. Benchmark rollouts stay outside both training manifests.
+
+Each 30 Hz example contains `rgb` (front), `rgb_wrist` (calibrated gripper-mounted view), measured joints `q`, the previously issued target `active`, the next target `command` and the phase. Both RGB arrays are 128 × 96 and are rendered from the same physics state before the command is applied. The dual-camera BC option runs both views through the same CNN and concatenates their features in front/wrist order, separately for the initial and latest observations. The front-only checkpoint format remains supported.
+
+The dataset directory is `runs/so101-soft-fin-dual-v1/` locally and `/so101-soft-fin-dual-v1/` on the `elbows-so101-varied-placements` Modal volume. The ordinary demonstrations use `manifest.json`. Verified learner-state corrections use `recovery-manifest.json`. The following command trains the dual-camera policy from the repository root.
+
+```sh
+.venv/bin/modal run elbows_learn/scripts/so101_latent_head/varied_cloud.py \
+  --dataset so101-soft-fin-dual-v1 --output runs/so101-soft-fin-dual-bc-v1 \
+  --train-existing --wrist
+```
+
+Add `--include-recoveries` to train on the expert suffixes of the verified corrections as well. The optional `--max-train-penetration-mm 1` drops training clips where a block corner passed more than 1 mm below the tabletop at a recorded tick. Validation and test retain every verified placement from their original splits. The dataset summary gives training counts for limits of 1, 3 and 5 mm.
+
+| Ordinary placements by source | Original commands placed | Placed after replanning | Train | Validation | Test |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Production | 130 | 120 | 210 | 20 | 20 |
+| Varied-scene pilot | 26 | 26 | 41 | 11 | 0 |
+| Earlier lift starts, expert v2 | 17 | 9 | 16 | 4 | 6 |
+| DAgger scenes run from reset | 17 | 23 | 40 | 0 | 0 |
+| **Total** | **190** | **178** | **307** | **35** | **26** |
+
+All 368 ordinary scenes yielded controlled placements, covering 117,339 paired camera ticks. Of the 307 training trajectories, 138 stayed within 1 mm of the table plane, 271 within 3 mm and 302 within 5 mm. The worst recorded penetration was 7.02 mm on a 12 mm brick. The complete manifests retain these trajectories and their measured clearances so quality filtering can be evaluated explicitly.
+
+**Learner-state corrections.** Of 40 original DAgger pairs, 39 yielded verified corrections with 8,940 expert-supervised decisions, all in the training split. Twenty-one kept the archived commands. Sixteen used the updated expert after a new learner approach. Two replayed the archived learner commands to the original takeover tick and then used the updated expert, after checking the resulting pose against the original handoff criteria. For scene 1200015011 the stock handoff could not be reproduced from the archived labels, and the learner on the new geometry did not reach an eligible pose. The reset demonstration for that scene did place. Of the 26 alternate expert-v1 command streams on the same lift starts, 16 placed and 10 failed. These alternates are available in their own manifest.

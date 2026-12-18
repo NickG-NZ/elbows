@@ -436,3 +436,7 @@ For SO-101 placements, a settled brick, a controlled release, and physically pla
 ## 2026-12-17 — Check the rendering near plane on SO-101 wrist views
 
 The LEGO pickup scene's 3.736 m MuJoCo model extent turns the default visual near-plane setting of 0.01 into 37.4 mm. At that distance the wrist view slices through both jaw bases. Rendering the identical recorded pose with the wrist near plane at 2 mm (`model.vis.map.znear = 0.002 / model.stat.extent` during that render) restores the surfaces. The physical wrist image in `hardware/outputs/camera-check/wrist_camera.png` shows black ribbed jaws and pads. It has no synchronized joint pose for calibrating the virtual mount. The real, original simulated and corrected views are together in `runs/so101-dagger-v1/grip-audit/videos/physical-vs-sim-wrist.png`.
+
+## 2026-12-18 — Replaying demonstrations after a gripper change
+
+Keep the complete issued command stream, the initial scene and the expert takeover tick when archiving a DAgger correction. The stock-jaw dataset kept 96 sampled windows per correction. Recovering the intervening motion for the soft-fin replay required the original checkpoint and expert revision. Comparing the reconstructed commands and measured joints at the archived windows distinguishes a replay from a newly generated correction. Render both views before applying each command and rescore the complete placement under the new contact geometry.

@@ -1,8 +1,8 @@
-"""Single-camera behavior cloning for the verified full-placement dataset."""
+"""Front or dual-camera behavior cloning for the verified full-placement dataset."""
 
+import argparse
 import json
 import math
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -42,15 +42,17 @@ class CameraEncoder(nn.Module):
 
 
 class CameraPolicy(nn.Module):
-    def __init__(self, mean, std, scale):
+    def __init__(self, mean, std, scale, *, wrist=False):
         super().__init__()
         self.register_buffer("mean", mean)
         self.register_buffer("std", std.clamp_min(0.02))
         self.register_buffer("scale", scale.clamp_min(0.015))
         self.encoder = CameraEncoder()
-        self.pose = nn.Linear(128, 4)
+        self.wrist = wrist
+        width = 256 if wrist else 128
+        self.pose = nn.Linear(width, 4)
         self.controller = nn.Sequential(
-            nn.Linear(2 * 128 + 4 + 36, 256),
+            nn.Linear(2 * width + 4 + 36, 256),
             nn.LayerNorm(256),
             nn.SiLU(),
             nn.Linear(256, 192),
@@ -59,7 +61,14 @@ class CameraPolicy(nn.Module):
         )
 
     def forward(self, initial, live, robot):
-        ini, now = self.encoder(torch.cat((initial, live))).chunk(2)
+        images = torch.cat((initial, live))
+        if self.wrist:
+            front, wrist = images.split(3, dim=-1)
+            views = self.encoder(torch.cat((front, wrist))).chunk(2)
+            encoded = torch.cat(views, dim=-1)
+        else:
+            encoded = self.encoder(images)
+        ini, now = encoded.chunk(2)
         pose = self.pose(ini)
         history = ((robot - self.mean) / self.std).flatten(1)
         output = self.controller(torch.cat((ini, now, pose, history), 1))
@@ -72,7 +81,7 @@ def pose_label(case):
 
 
 class Episodes:
-    def __init__(self, root, records, device):
+    def __init__(self, root, records, device, *, wrist=False):
         images = []
         robot = []
         commands = []
@@ -85,18 +94,26 @@ class Episodes:
         for r in records:
             with np.load(root / r["split"] / r["file"]) as clip:
                 image = clip["rgb"]
+                if wrist:
+                    other = clip["rgb_wrist"]
+                    if other.shape != image.shape:
+                        raise ValueError("Unaligned wrist camera")
+                    image = np.concatenate((image, other), axis=-1)
                 q, active, cmd = (torch.from_numpy(clip[k]).float() for k in ("q", "active", "command"))
                 if len(image) != r["ticks"] or not np.allclose(active[1:], cmd[:-1]):
                     raise ValueError("Unaligned demonstration")
                 images.append(torch.from_numpy(image))
-            t = torch.arange(len(q))
+            start = r.get("expert_start_tick", 0)
+            if not 0 <= start < len(q):
+                raise ValueError("Missing expert continuation")
+            t = torch.arange(start, len(q))
             robot.append(torch.cat((q, active), 1))
             commands.append(cmd)
             times.append(offset + t)
             initial.append(torch.full_like(t, offset))
             picks.append((t[:, None] + torch.tensor(HISTORY)).clamp_min(0) + offset)
             targets.append((t[:, None] + torch.tensor(HORIZONS)).clamp_max(len(q) - 1) + offset)
-            poses.append(torch.tensor(pose_label(r)).repeat(len(q), 1))
+            poses.append(torch.tensor(pose_label(r)).repeat(len(t), 1))
             offset += len(q)
         self.rgb, self.robot, self.command, self.tick, self.first, self.past, self.future, self.pose = (
             torch.cat(items).to(device) for items in (images, robot, commands, times, initial, picks, targets, poses)
@@ -132,23 +149,40 @@ def metrics(net, data):
 def load_policy(path, device="cpu"):
     model = torch.load(path, weights_only=True, map_location=device)
     state = model["state"]
-    net = CameraPolicy(state["mean"], state["std"], state["scale"]).to(device)
+    net = CameraPolicy(state["mean"], state["std"], state["scale"], wrist=model.get("wrist", False)).to(device)
     net.load_state_dict(state)
     return net.eval()
 
 
-def train(root, output):
+def train(root, output, *, wrist=False, include_recoveries=False, max_train_penetration_mm=None):
     torch.manual_seed(42)
     torch.set_float32_matmul_precision("high")
     records = [r for r in json.loads((root / "manifest.json").read_text()) if r["status"] == "placed"]
 
+    if include_recoveries:
+        records.extend(r for r in json.loads((root / "recovery-manifest.json").read_text()) if r["status"] == "placed")
+
+    excluded = 0
+    if max_train_penetration_mm is not None:
+        if not math.isfinite(max_train_penetration_mm) or max_train_penetration_mm < 0:
+            raise ValueError("Training penetration limit must be a finite nonnegative number of millimeters")
+        kept = [
+            r
+            for r in records
+            if r["split"] != "train" or r["min_table_clearance_m"] * 1000 >= -max_train_penetration_mm
+        ]
+        excluded = len(records) - len(kept)
+        if not any(r["split"] == "train" for r in kept):
+            raise ValueError("No training placements satisfy the penetration limit")
+        records = kept
+
     def split(name):
-        return Episodes(root, [r for r in records if r["split"] == name], "cuda")
+        return Episodes(root, [r for r in records if r["split"] == name], "cuda", wrist=wrist)
 
     train = split("train")
     val = split("validation")
     hist = train.robot[train.past]
-    net = CameraPolicy(hist.mean(0), hist.std(0), train.delta.square().mean(0).sqrt()).cuda()
+    net = CameraPolicy(hist.mean(0), hist.std(0), train.delta.square().mean(0).sqrt(), wrist=wrist).cuda()
     opt = torch.optim.AdamW(net.parameters(), lr=0.0004, weight_decay=0.0001)
     output.mkdir(parents=True, exist_ok=True)
     curves = []
@@ -171,7 +205,7 @@ def train(root, output):
         if scores["loss"] < best:
             best = scores["loss"]
             best_epoch = epoch
-            torch.save({"state": net.state_dict(), "epoch": epoch}, output / "policy.pt")
+            torch.save({"state": net.state_dict(), "epoch": epoch, "wrist": wrist}, output / "policy.pt")
         print(f"epoch {epoch} validation {scores} best {best_epoch}", flush=True)
         if epoch - best_epoch >= 9:
             break
@@ -183,6 +217,10 @@ def train(root, output):
         "val": curves[best_epoch - 1],
         "test": metrics(best_net, split("test")),
         "curve": curves,
+        "cameras": ["front", "wrist"] if wrist else ["front"],
+        "include_recoveries": include_recoveries,
+        "max_train_penetration_mm": max_train_penetration_mm,
+        "excluded_train_episodes": excluded,
         "training_frames": len(train.tick),
         "seed": 42,
     }
@@ -190,4 +228,17 @@ def train(root, output):
 
 
 if __name__ == "__main__":
-    train(Path(sys.argv[1]), Path(sys.argv[2]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--wrist", action="store_true")
+    parser.add_argument("--include-recoveries", action="store_true")
+    parser.add_argument("--max-train-penetration-mm", type=float)
+    args = parser.parse_args()
+    train(
+        args.root,
+        args.output,
+        wrist=args.wrist,
+        include_recoveries=args.include_recoveries,
+        max_train_penetration_mm=args.max_train_penetration_mm,
+    )
