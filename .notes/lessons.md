@@ -2,6 +2,20 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-17: Compare Warp with the CPU backend by outcomes, after sizing its constraint budget
+
+Catch-roll on Warp first ran with the default 64 constraint rows per world. It printed "nefc overflow" warnings
+(easy to miss among Warp's start-up output) and dropped contacts. The CPU backend needed up to 76 rows per world
+(MuJoCo's `d.nefc`, over 256 randomised episodes of v4 and random actions; a condim-6 cylinder's contact alone takes
+up to 10 rows). The scene now asks for 128 (`SceneSpec.max_constraint_rows`). Measure `nefc` on the CPU backend
+under the task's own motions before running a new scene on Warp.
+
+Even with enough rows, single episodes diverge between the backends: 0.2 mm after one control step, up to centimetres
+after a second, more when a roll clips the arm (Warp computes in float32, the CPU in float64). Compare statistics
+instead: over 256 randomised starts, hold-still and v4 outcomes matched within a point or two (v4 83% at rest on
+the CPU, 82% on Warp). Per-env physics is better checked with targeted tests, such as reading friction off a sliding
+deceleration, run on both backends (`elbows_sim/tests/test_tasks_so101_catch_roll.py`).
+
 ## 2026-12-17: MuJoCo Warp constraint capacity at randomized starts
 
 The original `so101_pose` was a quick test of basic learning. Its independent random joint starts

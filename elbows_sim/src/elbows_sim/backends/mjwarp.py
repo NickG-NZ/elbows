@@ -6,13 +6,16 @@ CPU runs the same kernels eagerly for contract tests. Only rendering uses CPU Mu
 
 from __future__ import annotations
 
+import mujoco
 import mujoco_warp as mjw
+import numpy as np
 import torch
 import warp as wp
 from torch import Tensor
 
 from ..core.sim import Sim
 from ..core.spec import SceneSpec
+from .mjwarp_fields import WorldFields, quaternion_matrix
 from .mjwarp_servos import Servos
 from .mujoco_cpu import MujocoSim
 
@@ -56,6 +59,9 @@ class MjWarpSim(Sim):
         self._v = torch.as_tensor(cpu._qvel_adr, device=dev, dtype=torch.long)
         self._act = torch.as_tensor(cpu._act_ids, device=dev, dtype=torch.long)
         self._robot = torch.as_tensor(cpu._robot_body[cpu.model.geom_bodyid], device=dev)
+        self._robot_body = torch.as_tensor(cpu._robot_body, device=dev)
+        self._geom_body = torch.as_tensor(cpu.model.geom_bodyid, device=dev, dtype=torch.long)
+        self._free = {name: (body.qpos, body.qvel) for name, body in cpu._bodies.items()}
         self.action_mapping = cpu.action_mapping.to(dev, torch.float32)
         wp.init()
         with self._scope():
@@ -65,6 +71,9 @@ class MjWarpSim(Sim):
             self._qvel = wp.to_torch(self.data.qvel)
             self._ctrl = wp.to_torch(self.data.ctrl)
             self._servos = Servos(cpu, num_envs, dev) if cpu._profile.active else None
+            self._fields = WorldFields(cpu.model, self._model, list(scene.bodies), num_envs, dev)
+            self._contact_ids = wp.array(np.arange(self.data.naconmax), dtype=int)
+            self._contact_forces = wp.zeros(self.data.naconmax, dtype=wp.spatial_vector)
             self._frames = {}
             for name, (kind, index) in cpu._frames.items():
                 pos = self.data.site_xpos if kind == "site" else self.data.xpos
@@ -168,6 +177,84 @@ class MjWarpSim(Sim):
                 )
         return result
 
+    def robot_contact_force(self, allowed_bodies: tuple[str, ...] = ()) -> Tensor:
+        result = torch.zeros(self.num_envs, device=self.device)
+        if self.scene.robot is None:
+            return result
+        self._sync()
+        allowed = torch.zeros_like(self._robot_body)
+        for name in allowed_bodies:
+            allowed[self._cpu._id(mujoco.mjtObj.mjOBJ_BODY, name)] = True
+        c = self.data.contact
+        with self._scope():
+            self._contact_forces.zero_()
+            mjw.contact_force(self._model, self.data, self._contact_ids, False, self._contact_forces)
+        normal = wp.to_torch(self._contact_forces)[:, 0]
+        geoms = wp.to_torch(c.geom).long()
+        bodies = self._geom_body[geoms.clamp(min=0)]
+        robot = self._robot_body[bodies] & (geoms >= 0)
+        counted = (
+            (torch.arange(len(normal), device=self.device) < wp.to_torch(self.data.nacon))
+            & (robot[:, 0] | robot[:, 1])
+            & ~allowed[bodies].any(-1)
+            & (wp.to_torch(c.dist) < 0)
+        )
+        worlds = wp.to_torch(c.worldid).long().clamp(0, self.num_envs - 1)
+        return result.index_add_(0, worlds, normal * counted)
+
+    def body_state(self, name: str) -> Tensor:
+        q, v = self._free[name]
+        quaternion = self._qpos[:, q + 3 : q + 7]
+        # A free joint's angular velocity is in the body's frame.
+        angular = (quaternion_matrix(quaternion) @ self._qvel[:, v + 3 : v + 6, None])[..., 0]
+        return torch.cat([self._qpos[:, q : q + 3], quaternion, self._qvel[:, v : v + 3], angular], dim=-1)
+
+    def set_body_state(self, name: str, env_ids: Tensor, state: Tensor) -> None:
+        q, v = self._free[name]
+        ids = env_ids.to(self.device)
+        state = state.to(self._qpos)
+        quaternion = state[:, 3:7] / state[:, 3:7].norm(dim=-1, keepdim=True)
+        angular = (quaternion_matrix(quaternion).transpose(-1, -2) @ state[:, 10:13, None])[..., 0]
+        self._qpos[ids, q : q + 3] = state[:, :3]
+        self._qpos[ids, q + 3 : q + 7] = quaternion
+        self._qvel[ids, v : v + 3] = state[:, 7:10]
+        self._qvel[ids, v + 3 : v + 6] = angular
+        self._dirty = True
+
+    def set_body_size_and_mass(self, name: str, env_ids: Tensor, size: Tensor, mass: Tensor) -> None:
+        body, envs = self._fields.bodies[name], env_ids.tolist()
+        size, mass = size.detach().cpu().double().numpy(), mass.detach().cpu().double().numpy()
+        for k, env in enumerate(envs):
+            body.set_size_and_mass(env, size[k], float(mass[k]))
+        with self._scope():
+            self._fields.write_body(name, envs)
+        self._after_model_change()
+
+    def set_contact_properties(
+        self, name: str, env_ids: Tensor, friction: Tensor | None = None, timeconst: Tensor | None = None
+    ) -> None:
+        envs = env_ids.tolist()
+        friction = None if friction is None else friction.detach().cpu().double().numpy()
+        timeconst = None if timeconst is None else timeconst.detach().cpu().double().numpy()
+        for k, env in enumerate(envs):
+            self._fields.contacts.set(
+                name,
+                env,
+                None if friction is None else friction[k],
+                None if timeconst is None else float(timeconst[k]),
+            )
+        with self._scope():
+            self._fields.write_contacts(envs)
+        self._after_model_change()
+
+    def _after_model_change(self) -> None:
+        if self._fields.relaid:
+            # A field now has a row per world, in a new array: recapture the step graph.
+            self._fields.relaid = False
+            self._graph = None
+            self._warmed = False
+        self._dirty = True
+
     def reset(self, env_ids: Tensor) -> None:
         env_ids = env_ids.to(self.device)
         self._reset_mask.zero_()
@@ -192,15 +279,19 @@ class MjWarpSim(Sim):
 
     def render(self, camera: str, env_ids: Tensor | None = None, width: int = 256, height: int = 256) -> Tensor:
         ids = slice(None) if env_ids is None else env_ids
+        worlds = range(self.num_envs) if env_ids is None else env_ids.tolist()
         q, v = self._qpos[ids].cpu().numpy(), self._qvel[ids].cpu().numpy()
         d = self._cpu.datas[0]
         if self.model.nmocap:
             mocap = wp.to_torch(self.data.mocap_pos)[ids].cpu().numpy()
         frames = []
-        for i in range(len(q)):
+        for i, world in enumerate(worlds):
             d.qpos[:], d.qvel[:] = q[i], v[i]
             if self.model.nmocap:
                 d.mocap_pos[:] = mocap[i]
+            for name, body in self._fields.bodies.items():  # each world's own object size
+                size, mass = torch.as_tensor(body.size[world])[None], torch.tensor([body.mass[world]])
+                self._cpu.set_body_size_and_mass(name, torch.tensor([0]), size, mass)
             self._cpu._dirty.add(0)
             frames.append(self._cpu.render(camera, None, width, height)[0])
         return torch.stack(frames).to(self.device)

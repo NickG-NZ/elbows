@@ -204,6 +204,8 @@ class So101CatchRoll(Task):
             physics_dt=0.005,
             decimation=4,  # 50 Hz control
             robot=robot,
+            # The CPU backend used at most 76 rows per world over 256 randomised episodes of v4 and random actions.
+            max_constraint_rows=128,
         )
         if len(joints) != len(READY_POSE):
             raise ValueError(f"the ready pose is for {len(READY_POSE)} joints; this URDF has {len(joints)}")

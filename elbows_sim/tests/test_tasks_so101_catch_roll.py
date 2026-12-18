@@ -1,9 +1,11 @@
-"""so101_catch_roll and the free-body support it needs in the MuJoCo backend."""
+"""so101_catch_roll and the free-body and contact support it needs, in the MuJoCo CPU and Warp backends."""
 
+import importlib.util
 import math
 
 import mujoco
 import numpy as np
+import pytest
 import torch
 from elbows_sim.backends.mujoco_bodies import FreeBody
 from elbows_sim.scenes import ARM_TABLETOP_ROLL
@@ -20,11 +22,13 @@ from elbows_sim.tasks.so101_catch_roll import (
 from elbows_sim import TaskEnv, make_sim
 
 N = 8
+# Backends for the tests of what the task needs from a simulator; the rest run on the CPU reference.
+BACKENDS = ["mujoco", *(["mjwarp"] if importlib.util.find_spec("mujoco_warp") else [])]
 
 
-def make_env(**task_kwargs) -> TaskEnv:
+def make_env(backend: str = "mujoco", **task_kwargs) -> TaskEnv:
     task = So101CatchRoll(**task_kwargs)
-    return TaskEnv(task, make_sim("mujoco", task.scene, num_envs=N), seed=0)
+    return TaskEnv(task, make_sim(backend, task.scene, num_envs=N, device="cpu"), seed=0)
 
 
 def test_horizontal_axis_quaternion_turns_z_onto_the_axis():
@@ -33,8 +37,9 @@ def test_horizontal_axis_quaternion_turns_z_onto_the_axis():
     torch.testing.assert_close(body_z_axis(horizontal_axis_quaternion(axis)), axis, atol=1e-6, rtol=0)
 
 
-def test_body_state_roundtrip():
-    env = make_env()
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_body_state_roundtrip(backend: str):
+    env = make_env(backend)
     env.reset(seed=0)
     ids = torch.arange(N)
     axis = torch.tensor([[0.0, 1.0, 0.0]]).repeat(N, 1)
@@ -52,9 +57,10 @@ def test_body_state_roundtrip():
     env.close()
 
 
-def test_size_and_mass_differ_per_env_and_change_the_physics():
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_size_and_mass_differ_per_env_and_change_the_physics(backend: str):
     """Two envs with the same roll but different radii: the larger cylinder rests higher."""
-    env = make_env()
+    env = make_env(backend)
     env.reset(seed=0)
     ids = torch.tensor([0, 1])
     size = torch.tensor([[0.02, 0.05, 0.0], [0.04, 0.05, 0.0]])
@@ -186,8 +192,9 @@ def test_mirror_image_of_a_state_evolves_as_the_mirror_image():
         env.close()
 
 
-def test_contact_force_counts_the_table_but_not_the_allowed_object():
-    env = make_env()
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_contact_force_counts_the_table_but_not_the_allowed_object(backend: str):
+    env = make_env(backend)
     env.reset(seed=0)
     sim, ids = env.sim, torch.arange(N)
     assert torch.all(sim.robot_contact_force((OBJECT,)) == 0), "the ready pose touches nothing"
@@ -233,8 +240,9 @@ def test_settle_penalty_charges_arm_motion_only_once_the_object_rests():
         env.close()
 
 
-def test_still_objective_pays_for_rest_only_while_the_arm_is_still():
-    env = make_env(reward=RewardConfig(still_arm_speed=0.2, smooth_rest_speed=0.05))
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_still_objective_pays_for_rest_only_while_the_arm_is_still(backend: str):
+    env = make_env(backend, reward=RewardConfig(still_arm_speed=0.2, smooth_rest_speed=0.05))
     ids = torch.arange(N)
     quaternion = horizontal_axis_quaternion(torch.tensor([[0.0, 1.0, 0.0]]).repeat(N, 1))
     resting = torch.cat([torch.tensor([0.3, 0.2, 0.0]).repeat(N, 1), quaternion, torch.zeros(N, 6)], dim=-1)
@@ -296,9 +304,10 @@ def test_servo_response_scale_slows_the_response():
     env.close()
 
 
-def test_sliding_friction_differs_per_env():
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_sliding_friction_differs_per_env(backend: str):
     """A cylinder pushed along its own axis slides rather than rolls; it stops sooner on higher friction."""
-    env = make_env()
+    env = make_env(backend)
     env.reset(seed=0)
     ids = torch.arange(N)
     env.sim.set_body_size_and_mass(OBJECT, ids, torch.tensor([0.03, 0.05, 0.0]).repeat(N, 1), torch.full((N,), 0.1))

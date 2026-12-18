@@ -41,9 +41,11 @@ class Rollout:
     rekicked: Tensor  # [envs]
 
 
-def run(policy: MLPPolicy | None, steps: int, episodes: int, seed: int, task_kwargs: dict) -> Rollout:
+def run(
+    policy: MLPPolicy | None, steps: int, episodes: int, seed: int, task_kwargs: dict, backend: str = "mujoco"
+) -> Rollout:
     task = So101CatchRoll(max_episode_steps=steps, **task_kwargs)
-    env = TaskEnv(task, make_sim("mujoco", task.scene, episodes, "cpu"), seed=seed)
+    env = TaskEnv(task, make_sim(backend, task.scene, episodes, "cpu"), seed=seed)
     obs = env.reset(seed=seed)
     start = env.sim.body_state(OBJECT).clone()
     hold = env.sim.action_of(env.sim.joint_pos())
@@ -79,6 +81,7 @@ def main() -> None:
     parser.add_argument("--rig", action="store_true", help="under the SO-101 rig's domain randomisation")
     parser.add_argument("--episodes", type=int, default=256)
     parser.add_argument("--seed", type=int, default=11)
+    parser.add_argument("--backend", default="mujoco", help="simulator backend (on the CPU), e.g. mjwarp")
     args = parser.parse_args()
     task_kwargs = {"randomisation": SO101_RIG_RANDOMISATION} if args.rig else {}
     policies: dict[str, MLPPolicy | None] = {"hold still": None}
@@ -89,7 +92,7 @@ def main() -> None:
     conditions = "rig randomisation" if args.rig else "nominal sim"
     for steps in (150, 200):
         print(f"\n=== {steps / 50:.0f} s episodes, {args.episodes} starts (seed {args.seed}), {conditions} ===")
-        held = run(None, steps, args.episodes, args.seed, task_kwargs)
+        held = run(None, steps, args.episodes, args.seed, task_kwargs, args.backend)
         position, velocity = held.start[:, :2], held.start[:, 7:9]
         toward = (position * velocity).sum(-1) < 0
         bearing = torch.atan2(position[:, 1], position[:, 0]) * 180 / math.pi
@@ -100,7 +103,9 @@ def main() -> None:
             + "   (groups: fell / fell untouched)"
         )
         for name, policy in policies.items():
-            rollout = held if policy is None else run(policy, steps, args.episodes, args.seed, task_kwargs)
+            rollout = (
+                held if policy is None else run(policy, steps, args.episodes, args.seed, task_kwargs, args.backend)
+            )
             deviation = (rollout.path - held.path).norm(dim=-1).nan_to_num(0).amax(0)
             untouched = rollout.fell & (deviation < 0.002)
             moving = ~rollout.success & ~rollout.fell

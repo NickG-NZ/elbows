@@ -7,6 +7,8 @@ a model before the backend steps, forwards or renders that env with it.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import mujoco
 import numpy as np
 
@@ -43,6 +45,18 @@ def half_extents(kind: str, size: np.ndarray) -> np.ndarray:
     if kind == "cylinder":
         return np.array([size[0], size[0], size[1]])
     return np.asarray(size[:3], dtype=float)
+
+
+@dataclass(frozen=True)
+class BodyValues:
+    """A free body's model values for one size and mass; the Warp backend writes the same ones per world."""
+
+    size: np.ndarray  # the geom's size parameters (3)
+    mass: float
+    inertia: np.ndarray  # principal moments (3)
+    bounding_radius: float
+    half_extents: np.ndarray  # of the geom's bounding box (3)
+    rotational_invweight: float  # mean inverse inertia, which scales contact softness
 
 
 class FreeBody:
@@ -112,30 +126,41 @@ class FreeBody:
     def size_dims(self) -> int:
         return {"sphere": 1, "cylinder": 2, "box": 3}[self.kind]
 
+    def values(self, env: int) -> BodyValues:
+        """The model values for env `env`'s size and mass (the model's own if the env never changed them)."""
+        size, mass = (self.size[env], float(self.mass[env])) if self.custom[env] else self.default
+        inertia = solid_inertia(self.kind, size, mass)
+        return BodyValues(
+            size=size,
+            mass=mass,
+            inertia=inertia,
+            bounding_radius=bounding_radius(self.kind, size),
+            half_extents=half_extents(self.kind, size),
+            rotational_invweight=float(np.mean(1 / inertia)),
+        )
+
     def apply(self, model: mujoco.MjModel, env: int) -> None:
         """Make `model` hold env `env`'s size and mass for this body."""
         source = env if self.custom[env] else -1
         if source == self.applied.get(id(model), -1):
             return
-        size, mass = (self.size[env], float(self.mass[env])) if source >= 0 else self.default
-        inertia = solid_inertia(self.kind, size, mass)
+        values = self.values(env)
         g, b = self.geom, self.body
-        model.geom_size[g] = size
-        model.geom_rbound[g] = bounding_radius(self.kind, size)
-        model.geom_aabb[g, 3:] = half_extents(self.kind, size)
+        model.geom_size[g] = values.size
+        model.geom_rbound[g] = values.bounding_radius
+        model.geom_aabb[g, 3:] = values.half_extents
         # The body's bounding-volume node gates collision checks: left at the old size, a bigger geom sinks into
         # things until its old extent touches them.
-        model.bvh_aabb[self.bvh_node, 3:] = half_extents(self.kind, size)
-        model.body_subtreemass[0] += mass - model.body_mass[b]
-        model.body_mass[b] = mass
-        model.body_subtreemass[b] = mass
-        model.body_inertia[b] = inertia
+        model.bvh_aabb[self.bvh_node, 3:] = values.half_extents
+        model.body_subtreemass[0] += values.mass - model.body_mass[b]
+        model.body_mass[b] = values.mass
+        model.body_subtreemass[b] = values.mass
+        model.body_inertia[b] = values.inertia
         # The constraint solver scales contact softness by these (MuJoCo computes them at compile time).
-        rotational = float(np.mean(1 / inertia))
-        model.body_invweight0[b] = [1 / mass, rotational]
-        model.dof_invweight0[self.qvel : self.qvel + 3] = 1 / mass
-        model.dof_invweight0[self.qvel + 3 : self.qvel + 6] = rotational
-        model.dof_M0[self.qvel : self.qvel + 3] = mass
-        model.dof_M0[self.qvel + 3 : self.qvel + 6] = inertia
-        model.dof_length[self.qvel + 3 : self.qvel + 6] = model.geom_rbound[g]
+        model.body_invweight0[b] = [1 / values.mass, values.rotational_invweight]
+        model.dof_invweight0[self.qvel : self.qvel + 3] = 1 / values.mass
+        model.dof_invweight0[self.qvel + 3 : self.qvel + 6] = values.rotational_invweight
+        model.dof_M0[self.qvel : self.qvel + 3] = values.mass
+        model.dof_M0[self.qvel + 3 : self.qvel + 6] = values.inertia
+        model.dof_length[self.qvel + 3 : self.qvel + 6] = values.bounding_radius
         self.applied[id(model)] = source
