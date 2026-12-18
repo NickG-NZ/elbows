@@ -28,7 +28,7 @@ Code:
 - Vision students and generalist object-conditioned policies will go in `elbows_learn/src/elbows_learn/reactive/`
   alongside the other reactive models. RL recipes live in `rl/recipes/`; where non-RL recipes go is open.
 
-Overlaps the [System 1](system-1.md) stabilization goal: catching a rolling cylinder is one of its examples.
+Overlaps the [System 1](system-1.md) stabilization goal: catching a rolling cylinder is one of its examples. Next tasks (falling pole, coffee carrying, moving targets, strikes) are in [reactive-tasks.md](reactive-tasks.md).
 
 ## Strategy: bootstrap RL from human videos
 

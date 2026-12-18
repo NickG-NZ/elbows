@@ -47,6 +47,7 @@ simulator tasks live in `elbows_sim/src/elbows_sim/tasks/`, generic training met
 | WAM post-training (paused) | Imitation then sim RL; FastWAM with a frozen or LoRA video branch | [wam-post-training.md](wam-post-training.md) | `elbows_learn/scripts/fastwam_so101/` |
 | Deformable materials | Open; candidate single-arm cloth and cable tasks, sim options, data | [deformables.md](deformables.md) | |
 | Datasets | Public data to pretrain or fine-tune on | [datasets.md](datasets.md) | |
+| Reactive task roadmap | Which reactive tasks to build next and why: task families, picks, SO-101 feasibility | [reactive-tasks.md](reactive-tasks.md) | `elbows_sim/.../tasks/so101_catch_roll.py` (built) |
 
 `elbows_learn/.../` is `elbows_learn/src/elbows_learn/`. Recipes are run with `uv run elbows-learn train <recipe>`
 and write to `runs/<recipe>-s<seed>/` (local, not committed).
