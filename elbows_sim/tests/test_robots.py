@@ -412,6 +412,28 @@ def test_action_of_inverts_set_action():
     torch.testing.assert_close(sim.target_of(a), q, atol=1e-5, rtol=0)
 
 
+def test_wrist_view_frames_the_soft_fin_tips_without_their_carriers():
+    sim = _make_with_robot(so101_robot(wrist_camera=True))
+    try:
+        model, data = sim.model, sim.datas[0]
+        mujoco.mj_forward(model, data)
+        # Keep even very close surfaces visible so clipping cannot hide a misframed carrier.
+        model.vis.map.znear = 0.002 / model.stat.extent
+        with mujoco.Renderer(model, height=240, width=320) as renderer:
+            renderer.update_scene(data, camera="wrist")
+            renderer.enable_segmentation_rendering()
+            seg = renderer.render()
+        visible = seg[:, :, 1] == int(mujoco.mjtObj.mjOBJ_GEOM)
+        geom_ids = seg[:, :, 0]
+        carrier_meshes = [model.mesh(name).id for name in ("fixed_carrier", "moving_carrier")]
+        assert not np.isin(model.geom_dataid[geom_ids[visible]], carrier_meshes).any()
+        for name in ("fixed_jaw", "moving_jaw"):
+            rows = np.where(visible & (geom_ids == model.geom(name).id))[0]
+            assert 150 <= rows.min() <= 167  # Physical tips near rows 157 and 162 at half resolution.
+    finally:
+        sim.close()
+
+
 def test_wrist_camera_rides_on_the_gripper():
     robot = so101_robot(wrist_camera=True)
     scene = SceneSpec(

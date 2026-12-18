@@ -24,11 +24,14 @@ STOCK_URDF = HERE / "upstream" / "so101_new_calib.urdf"
 SOFT_FIN_URDF = HERE / "soft_fin" / "so101_soft_fin.urdf"
 STOCK_ACTUATORS = HERE / "actuators.toml"
 STOCK_HARD_STOPS = HERE / "hard_stops.toml"
-# A camera beside the jaws, looking along them (tilted 20 degrees toward them) so both tips enter the bottom of the
-# image, as in SO-101 datasets' wrist views. In gripper_link's frame the tips are about 10 cm along -z and the jaws
-# open along x; the camera sits 4.5 cm off along +y, and the image's up is +y.
+# Lens-front position from the SO-101 hex-nut mount CAD, in gripper_link. The 22.4° downward pitch
+# and effective vertical FOV fit the fixed soft-fin jaw in the desk rig's 640 × 480 wrist frame.
 WRIST_CAMERA = BodyCamera(
-    name="wrist", body="gripper_link", pos=(0.005, 0.045, -0.01), quat=(0.9848, -0.1736, 0.0, 0.0), fovy=80.0
+    name="wrist",
+    body="gripper_link",
+    pos=(0.00250, 0.06230, -0.01723),
+    quat=(0.980955, -0.194234, 0.0, 0.0),
+    fovy=55.0,
 )
 
 
