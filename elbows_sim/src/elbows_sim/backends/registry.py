@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
+import sys
 
 import torch
 
@@ -21,10 +23,18 @@ def backend_class(name: str) -> type[Sim]:
     if name not in BACKENDS:
         raise KeyError(f"unknown backend {name!r}; choose from {sorted(BACKENDS)}")
     module, cls = BACKENDS[name].split(":")
+    load_triton_before_mujoco()
     try:
         return getattr(importlib.import_module(module), cls)
     except ImportError as e:
         raise ImportError(f"backend {name!r} is not installed ({e}); try `uv sync --extra {name}`") from e
+
+
+def load_triton_before_mujoco() -> None:
+    """Import Triton, if installed, before MuJoCo is: the other way round segfaults the process (mujoco 4.0.1 and
+    the Triton of torch 2.15's CUDA builds, on Linux), and Torch loads Triton lazily, e.g. when an optimizer is made."""
+    if "mujoco" not in sys.modules and importlib.util.find_spec("triton") is not None:
+        importlib.import_module("torch._dynamo")  # imports Triton
 
 
 def available_backends() -> list[str]:
