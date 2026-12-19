@@ -41,12 +41,11 @@ class Config:
     ent_coef: float = 0.001
     vf_coef: float = 0.5
     max_grad_norm: float = 1.0
+    # Adam's second-moment decay: the gradient norm grows ~30x over training as the action std shrinks, and 0.999
+    # (a ~1000-update average) lags behind it.
+    adam_beta2: float = 0.99
     hidden: tuple[int, ...] = (512, 512, 256)
     init_log_std: float = -1.0
-    # Temporally correlated exploration: each world's action noise is AR(1) with this step-to-step correlation, so
-    # its per-step marginal stays the policy's Gaussian (PPO's likelihoods are unchanged) but it moves the arm
-    # further than white noise does at 50 Hz.
-    noise_correlation: float = 0.8
     aux_coef: float = 0.1  # weight of the actor's auxiliary prediction of the exact object state
 
 
@@ -160,10 +159,8 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     obs_dim = env.spec.observations["policy"].shape[0]
     critic_dim = env.spec.observations["critic"].shape[0]
     model = ActorCritic(obs_dim, critic_dim, task_env.ACTION_DIM, config).to(device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=config.lr)
+    optimizer = torch.optim.Adam(model.parameters(), lr=config.lr, betas=(0.9, config.adam_beta2))
     steps, n = config.rollout_steps, config.num_envs
-    noise = torch.randn(n, task_env.ACTION_DIM, device=device)
-    innovation_scale = math.sqrt(1 - config.noise_correlation**2)
     observations = torch.zeros(steps, n, obs_dim, device=device)
     critic_observations = torch.zeros(steps, n, critic_dim, device=device)
     actions = torch.zeros(steps, n, task_env.ACTION_DIM, device=device)
@@ -188,8 +185,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 normalised = model.norm(observation)
                 critic_normalised = model.critic_norm(critic_observation)
                 dist = model.dist(normalised)
-                noise = config.noise_correlation * noise + innovation_scale * torch.randn_like(noise)
-                action = dist.mean + dist.stddev * noise
+                action = dist.sample()
                 scenario = scenario_index(critic_observation)
                 value = model.value(critic_normalised, scenario)
                 critic_observations[t] = critic_normalised
@@ -199,8 +195,6 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 # Time limits are bootstrapped with the value of the pre-step state.
                 rewards[t] = result.reward + config.gamma * value * result.truncated.float()
                 dones[t] = (result.terminated | result.truncated).float()
-                ended = dones[t].bool()
-                noise[ended] = torch.randn_like(noise[ended])
                 if "episode" in result.info:
                     episode_success.append(result.info["episode"]["success"])
                 observation, critic_observation = result.obs["policy"], result.obs["critic"]
