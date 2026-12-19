@@ -610,6 +610,16 @@ segmentation, latency, pixel noise and dropped frames. Findings:
   it is stopping it, so coasting on the old velocity shows a stopped object as still rolling. Kept, off by default.
 - Next: train with an observation-noise model matched to these errors (a wrapper in `elbows_learn`; `elbows_sim` is
   frozen for the reactive autoresearch lanes), and synthetic data for the detector.
+- Detector choice (2026-12-18). Inference runs on the Mac that runs robotd, within a 33 ms frame. Timings per
+  640x480 frame unless noted (benchmarked in isolated environments, nothing added to the project):
+  - RF-DETR-Seg Nano (Roboflow's default recommendation; Apache-2.0 for its instance segmentation sizes): too slow
+    here. `predict()` 104 ms on the Mac's GPU (MPS), 149 ms on CPU; the network alone 63 ms on MPS at its 312x312
+    input; ONNX Runtime 161 ms on CPU and 320 ms with CoreML (851 of 1,005 nodes supported, split into 108
+    partitions). Its speed claims are for NVIDIA GPUs.
+  - torchvision LR-ASPP MobileNetV3 (BSD-3, 3.2M parameters, binary object mask): 42 ms in PyTorch on MPS, but
+    converted to CoreML 3.4 ms on the Neural Engine (0.9 ms at 320x240; 13 ms on CPU and GPU only). Chosen: one
+    "rolling object" mask per frame, split into connected blobs. coremltools is tested with PyTorch up to 2.7, so the
+    conversion runs in its own pinned environment.
 
 ## Open decisions
 
