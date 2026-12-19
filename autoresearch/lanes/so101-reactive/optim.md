@@ -62,6 +62,8 @@
 - Ported the critic lane's best (12f34e2f, 69.36: asym critic obs + per-scenario heads + actor aux state
   regression) as my base; bar 70.9.
 
+- 5d343a5e discard 68.6+-0.04: minibatches 4 -> 8 on critic lane best (vs 69.36). Roll 77, tip 10.3.
+
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
 1 seed) are not comparable. Bar for my first new-setting run: 61.4, else revert train.py to main's baseline.
