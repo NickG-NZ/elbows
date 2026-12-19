@@ -6,6 +6,13 @@
 
 - 94bc02f keep 53.5: baseline rerun (symmetric 256x256 critic, i.e. reverting the asym critic). roll 46.6, tip 1.1 (fell 87%), wobble 73.6, still 92.7, false intervention 1.8. 280 iters vs 229 for the asym critic (bigger critic costs ~20% throughput).
 
+
+### Protocol change (2026-12-18)
+Proxy is now 40 min x 2 seeds (min_improvement 1.5); the ledger only compares same budget/seeds. Measured baseline:
+20 min x 4 seeds 50.4 +- 2.5; 40 min x 3 seeds 59.9 +- 0.2. The 20-min results above are not comparable. Bar: 59.9.
+The first run at the new setting will say KEEP regardless: treat it as kept only if it beats 61.4, else revert
+train.py to main's and commit.
+
 ## Current beliefs
 Noise: unmodified baseline single-seed proxy runs scored 50.9 (main), 53.5 (this lane) and 38.6 (another lane), so
 run-to-run spread is ~12-15 points and one-seed keep/discard decisions are unreliable. PAUSED by the launching

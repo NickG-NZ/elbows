@@ -31,12 +31,14 @@ class Config:
     gae_lambda: float = 0.95
     clip: float = 0.2
     lr: float = 1e-3
+    critic_lr: float = 3e-4
     desired_kl: float = 0.01
     lr_bounds: tuple[float, float] = (1e-5, 1e-2)
     ent_coef: float = 0.001
     vf_coef: float = 0.5
     max_grad_norm: float = 1.0
     hidden: tuple[int, ...] = (256, 256)
+    critic_hidden: tuple[int, ...] = (512, 512, 256)
     init_log_std: float = -1.0
 
 
@@ -78,11 +80,15 @@ def mlp(inputs: int, hidden: tuple[int, ...], outputs: int, out_gain: float) -> 
 
 
 class ActorCritic(nn.Module):
-    def __init__(self, obs_dim: int, act_dim: int, config: Config):
+    """An actor on the "policy" observation and a bigger asymmetric critic on the "critic" observation (exact object
+    state, size, mass and scenario), each with its own running normalisation."""
+
+    def __init__(self, obs_dim: int, critic_dim: int, act_dim: int, config: Config):
         super().__init__()
         self.norm = RunningNorm(obs_dim)
+        self.critic_norm = RunningNorm(critic_dim)
         self.actor = mlp(obs_dim, config.hidden, act_dim, out_gain=0.01)
-        self.critic = mlp(obs_dim, config.hidden, 1, out_gain=1.0)
+        self.critic = mlp(critic_dim, config.critic_hidden, 1, out_gain=1.0)
         self.log_std = nn.Parameter(torch.full((act_dim,), config.init_log_std))
 
     def dist(self, x: Tensor) -> torch.distributions.Normal:
@@ -109,7 +115,7 @@ class Policy:
 def load_policy(path: str, device: torch.device) -> Policy:
     checkpoint = torch.load(path, map_location=device, weights_only=False)
     config = Config(**checkpoint["config"])
-    model = ActorCritic(checkpoint["obs_dim"], checkpoint["act_dim"], config)
+    model = ActorCritic(checkpoint["obs_dim"], checkpoint["critic_dim"], checkpoint["act_dim"], config)
     model.load_state_dict(checkpoint["state_dict"])
     return Policy(model.to(device))
 
@@ -127,14 +133,22 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     device = task_env.device()
     env = task_env.make_env(config.num_envs, seed)
     obs_dim = env.spec.observations["policy"].shape[0]
-    model = ActorCritic(obs_dim, task_env.ACTION_DIM, config).to(device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=config.lr)
+    critic_dim = env.spec.observations["critic"].shape[0]
+    model = ActorCritic(obs_dim, critic_dim, task_env.ACTION_DIM, config).to(device)
+    # The actor's learning rate follows the KL; the bigger critic has its own optimiser at a fixed rate.
+    critic_parameters = [*model.critic.parameters()]
+    critic_ids = {id(p) for p in critic_parameters}
+    actor_parameters = [p for p in model.parameters() if id(p) not in critic_ids]
+    optimizer = torch.optim.Adam(actor_parameters, lr=config.lr)
+    critic_optimizer = torch.optim.Adam(critic_parameters, lr=config.critic_lr)
     steps, n = config.rollout_steps, config.num_envs
     observations = torch.zeros(steps, n, obs_dim, device=device)
+    critic_observations = torch.zeros(steps, n, critic_dim, device=device)
     actions = torch.zeros(steps, n, task_env.ACTION_DIM, device=device)
     log_probs, rewards, dones, values = (torch.zeros(steps, n, device=device) for _ in range(4))
 
-    observation = env.reset(seed=seed)["policy"]
+    observation_dict = env.reset(seed=seed)
+    observation, critic_observation = observation_dict["policy"], observation_dict["critic"]
     start = time.perf_counter()
     iteration = 0
     while time.perf_counter() - start < budget_s:
@@ -143,20 +157,23 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
         with torch.no_grad():
             for t in range(steps):
                 model.norm.update(observation)
+                model.critic_norm.update(critic_observation)
                 normalised = model.norm(observation)
+                critic_normalised = model.critic_norm(critic_observation)
                 dist = model.dist(normalised)
                 action = dist.sample()
-                value = model.value(normalised)
+                value = model.value(critic_normalised)
                 result = env.step(action)
                 observations[t], actions[t], values[t] = normalised, action, value
+                critic_observations[t] = critic_normalised
                 log_probs[t] = dist.log_prob(action).sum(-1)
                 # Time limits are bootstrapped with the value of the pre-step state.
                 rewards[t] = result.reward + config.gamma * value * result.truncated.float()
                 dones[t] = (result.terminated | result.truncated).float()
                 if "episode" in result.info:
                     episode_success.append(result.info["episode"]["success"])
-                observation = result.obs["policy"]
-            next_value = model.value(model.norm(observation))
+                observation, critic_observation = result.obs["policy"], result.obs["critic"]
+            next_value = model.value(model.critic_norm(critic_observation))
             advantages = torch.zeros_like(rewards)
             running = torch.zeros_like(next_value)
             for t in reversed(range(steps)):
@@ -170,6 +187,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
         batch = steps * n
         flat = (
             observations.reshape(batch, -1),
+            critic_observations.reshape(batch, -1),
             actions.reshape(batch, -1),
             log_probs.reshape(batch),
             advantages.reshape(batch),
@@ -181,21 +199,24 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             permutation = torch.randperm(batch, device=device)
             for i in range(config.minibatches):
                 index = permutation[i * minibatch : (i + 1) * minibatch]
-                obs_b, act_b, old_log_prob, adv_b, ret_b = (x[index] for x in flat)
+                obs_b, critic_obs_b, act_b, old_log_prob, adv_b, ret_b = (x[index] for x in flat)
                 dist = model.dist(obs_b)
                 log_ratio = dist.log_prob(act_b).sum(-1) - old_log_prob
                 ratio = log_ratio.exp()
                 adv_b = (adv_b - adv_b.mean()) / (adv_b.std() + 1e-8)
                 policy_loss = -torch.min(ratio * adv_b, ratio.clamp(1 - config.clip, 1 + config.clip) * adv_b).mean()
-                value_loss = (model.value(obs_b) - ret_b).pow(2).mean()
+                value_loss = (model.value(critic_obs_b) - ret_b).pow(2).mean()
                 entropy = dist.entropy().sum(-1).mean()
                 loss = policy_loss + config.vf_coef * value_loss - config.ent_coef * entropy
                 if not torch.isfinite(loss):
                     raise FloatingPointError("non-finite loss")
                 optimizer.zero_grad()
+                critic_optimizer.zero_grad()
                 loss.backward()
-                nn.utils.clip_grad_norm_(model.parameters(), config.max_grad_norm)
+                nn.utils.clip_grad_norm_(actor_parameters, config.max_grad_norm)
+                nn.utils.clip_grad_norm_(critic_parameters, config.max_grad_norm)
                 optimizer.step()
+                critic_optimizer.step()
                 with torch.no_grad():
                     kl = ((ratio - 1) - log_ratio).mean().item()
                 adapt_learning_rate(optimizer, kl, config)
@@ -215,6 +236,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             "state_dict": model.state_dict(),
             "config": asdict(config),
             "obs_dim": obs_dim,
+            "critic_dim": critic_dim,
             "act_dim": task_env.ACTION_DIM,
         },
         os.path.join(out_dir, "policy.pt"),
