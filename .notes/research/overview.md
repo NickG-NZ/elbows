@@ -76,3 +76,74 @@ Open question: how the fine-tuned model outputs actions.
 - **Gaussian policies:** one forward pass, direct log-probabilities, and the same form as the PPO teachers, so
   distillation and later RL are simplest. Unimodal, which matters for tasks with several valid strategies.
 - **Something else:** e.g. a deterministic head trained by DAgger, or a small Gaussian head on frozen video features.
+
+## Reactive policy plan
+
+Discussed 2026-12-18. Task picks are in [reactive-tasks.md](reactive-tasks.md).
+
+### Now: one reactive policy across several tasks
+
+Nick's scope for the first stage: one policy trained by RL across a range of reactive tasks (catch-roll, the falling
+pole, rescuing a tipping glass, carrying a coffee on a saucer), without one-shot learning from a demonstration. The
+core problem is **conditioning: how does the robot know what to do?** What it learns is when an object's motion is
+undesirable and what to do about it.
+
+Proposal (not yet tested):
+
+- **Condition on desired object states, not task names.** Each object in the scene carries a goal: stay where it is
+  and at rest (the default), stay upright, reach a region, or be carried with constraints (level, no spill). Motion is
+  undesirable when it predictably leads away from that goal, and the critic learns to predict that. A task ID is a
+  baseline only: the human, not the robot, decides what is happening. Goals stay runtime inputs, as in deployment.
+- **Train on contrasts.** The same motion should sometimes need a response and sometimes not: a roll toward the edge
+  against a roll into a target zone, a pole falling onto a cushion it may land on, a harmless wobble against an
+  impending fall, an object a person slides toward the robot on purpose. Without these pairs the policy can learn to
+  grab everything that moves.
+- **Score outcomes, not strategies.** Pinning, holding and propping all count when the goal holds. Report false
+  interventions next to saves.
+- **One observation layout for every task:** per-object slots (state, size, goal) plus proprioception and the
+  ongoing command. For vision, the goal is given with a mask or a point, as in the mask-conditioned SO-101 placements.
+- **Shared undesirable-event terms in the reward:** off the support surface, tipped past an angle, liquid over the
+  rim, impact speed, moving when it should be at rest. Each task adds its goal term on top.
+- **Before training each task,** run a scripted check that the arm can physically succeed (the ~1 Hz servo response
+  rules out the fastest cases), so impossible starts are not read as training failures.
+
+Evaluate on held-out combinations: goal types with objects they were not trained together on, and contrast cases.
+Ablations: object-goal conditioning against task IDs and against no conditioning (inferring intent from the scene).
+
+Open: what happens when goals conflict (a falling pole while carrying a coffee); priorities between objects, and
+whether a [System 0 router](system-1.md) decides them.
+
+### Workstreams that can run in parallel
+
+1. The shared conditioning and observation layout, and the per-task feasibility check.
+2. New tasks on that layout, one per session: falling pole first, then the coffee and the tipping glass.
+3. Autoresearch on the task suite once each task's evaluation is fixed by a person. Use a versioned suite with a
+   held-out score per task, not one task, so lanes cannot overfit a single reward.
+4. A vision student distilled from the teachers with plain MuJoCo rendering, to find out early whether cameras at
+   30 Hz carry enough information (a pole's fall rate, slosh seen only through the cup's motion). Realistic rendering
+   ([real-to-sim note](../real-to-sim-and-distillation.md)) pays off only after that.
+5. Feed the measured camera-to-command latency from the hardware tests into every task's randomisation.
+
+### Later: real video, demonstrations and online adaptation
+
+The eventual goal is a reactive policy that does a new, highly reactive task from a single demonstration in context,
+or by learning online (test-time training). Kept for after the first stage:
+
+- **One video-to-episode pipeline** serves checking the simulator, warm-starting RL from human demonstrations, and
+  giving the deployed policy its demonstration. From real video it extracts the scene, the object's 6D trajectory,
+  the hand or arm trajectory and contact events, in the format the simulator logs.
+- **Check the simulator against real video,** starting with objects alone (rolling, falling poles, tipping glasses,
+  a cup sliding on a saucer, sloshing). Fit friction, restitution, rolling resistance and the slosh pendulum to the
+  recordings, and give each task a sim-to-real fidelity score. Use high-speed video: a 0.5 s pole fall is 15 frames
+  at 30 fps.
+- **Demonstrations as an embodiment-free summary** first (object trajectory, contact place and time, approach
+  direction relative to the object). Simulation produces it exactly from teacher rollouts and real video with
+  measurable error. Pixels or hand poses later.
+- **Demonstration-conditioned training** pairs each episode with a demonstration of the same task from different
+  initial conditions, and needs task variants that only the demonstration resolves; otherwise the policy ignores it.
+- **Human demonstrations** (hypothesis 6) supply start states, exploration priors (approach side, contact region) and
+  test-time context, rather than behavior cloning into the base weights. Compare a human demonstration, a teacher
+  demonstration and none.
+- **In context first, then online updates.** A sequence model with the demonstration and its own history in context
+  is the baseline. Compare fast weights updated from prediction error ([adaptive control](system-1-adaptive-control.md)).
+  A demonstration says what to do; online updates adapt to how this object responds.
