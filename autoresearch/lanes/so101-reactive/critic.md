@@ -19,6 +19,9 @@ Tipping objects no longer lean away from the arm, standing objects must stay wit
 the table, smaller wobbles. Scripted expert: propping with an open gripper works, closing loses catches. Results
 above are v1 and not comparable. Waiting for the new v2 baseline bar.
 
+### Task v2 bar: baseline 64.13 +- 1.06 (4 seeds x 40 min; roll 63.5, tip 5.9, wobble 89.8, still 97.4). Keep only > 65.6.
+- 2694ea3 not-kept 62.3 +- 0.1 (v2): per-scenario advantage normalisation (mean 0/std 1 per scenario per minibatch), baseline nets. roll 60.4, tip 3.4 (fell 96%!), wobble 88.3, still 97.3. Reverted. Upscaling tip's mostly-noise advantages to unit variance hurts roll and knocks tipping objects over.
+
 ## Current beliefs
 On v1 the asym critic (with its own optimiser) is about neutral (+0.6); tip stays ~1.5%, so value estimation isn't
 the bottleneck there: the actor never finds the catch. The critic's privileged info can only help where advantages
