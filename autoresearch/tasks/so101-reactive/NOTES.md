@@ -18,6 +18,15 @@ Read alongside `autoresearch/program.md`. Humans own this file.
   -weighted sampling. Evaluation always uses the frozen ones.
 
 ## What is known (`.notes/research/rl-policies.md`, so101_reactive)
+- Task version 2 (2026-12-19): standing objects no longer lean within 45 deg of straight away from the arm's base
+  (out of its reach), success needs a standing object's axis within 70 deg of vertical (a lying box no longer
+  counts as up), bases stay whole on the table, and wobbles are smaller (they no longer topple over their other
+  edge). A held arm now saves ~5-15% of tipping objects (some fall onto it) and ~99% of wobbles and still objects.
+- A scripted, privileged tipping expert (`elbows_learn/scripts/so101_reactive/tip_expert.py`) caught 9% with its
+  best single strategy and 27% with any of 123 (falls away from the arm included): the arm cannot get between its
+  jaws in time, and going straight there sweeps through the object. What works is propping: the gripper held
+  open, the object stopping against the fixed jaw or arm near ~0.8 of its height at 40-50 deg tilt, reached by a
+  path around the object. Closing the gripper loses catches. Falls toward the arm are the catchable ones.
 - The baseline (v3's PPO, 256x256) learns rolls well (catch-roll alone: ~83-89% success) and leaves objects at rest
   alone (false interventions <= 2%), but catches few tipping objects: a thin pole falls past 60 deg in ~0.5-0.8 s,
   about the time the arm needs to arrive. Tipping objects now start 8-14 cm from the gripper, where some are
