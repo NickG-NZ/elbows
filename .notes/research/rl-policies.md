@@ -653,6 +653,13 @@ segmentation, latency, pixel noise and dropped frames. Findings:
   held outliers, occlusion and axis error fixed and never saw jitter under 2 mm. No exact-state episodes: the arm
   always observes through the tracker, so its lag and gating stay in every episode (a first draft gave a quarter of
   episodes exact state; stopped before training).
+  Results (`runs/catch_roll/warp_v11/`): training best eval 78.9%. 512 starts, success (fell): exact state 25% (39%),
+  v10 noise 71% (15%), v11 noise range 70% (15%); v10 81%/77% on the same, so v11 is no better in the tracker sim.
+  Fixed noise scale through the tracker (`eval_scale.txt`), v10 vs v11: 0x 83/81%, 0.25x 85/78%, 0.5x 84/79%,
+  1x 80/68%, 1.5x 61/45%. So v10 did not overfit to noisy detections: it is fine with clean ones through the tracker.
+  Its exact-state failure is the missing tracker, and its 33% end to end with the oracle segmenter comes from
+  something the noise model lacks (to trace). End to end, 30 starts: segmenter v1 70% (fell 20%), oracle 47%
+  (v9 53/73%, v10 57/33%); 30 starts is about +-9 points.
 - Robot node (`deploy/so101_catch_roll/robotd.py`, `elbows-so101-catch-roll`): robotd's scene-camera frames and
   states in, plans out. Each episode the arm must start near the trained ready pose (`--go-ready` moves it there
   slowly); the policy starts once the tracked object rolls faster than 0.1 m/s, runs 4 s (training's episode) or
