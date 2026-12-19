@@ -31,11 +31,13 @@ class Config:
     gae_lambda: float = 0.95
     clip: float = 0.2
     lr: float = 1e-3
-    desired_kl: float = 0.02
+    desired_kl: float = 0.01
     lr_bounds: tuple[float, float] = (1e-5, 1e-2)
     ent_coef: float = 0.001
     vf_coef: float = 0.5
     max_grad_norm: float = 1.0
+    # Penalty on action means beyond the [-1, 1] range the env clamps to, where the policy stops feeling its noise.
+    bounds_coef: float = 0.1
     hidden: tuple[int, ...] = (512, 512, 256)
     init_log_std: float = -1.0
 
@@ -176,7 +178,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             returns.reshape(batch),
         )
         minibatch = batch // config.minibatches
-        kl_sum, updates = 0.0, 0
+        kl_sum, updates, saturated_sum = 0.0, 0, 0.0
         for _ in range(config.epochs):
             permutation = torch.randperm(batch, device=device)
             for i in range(config.minibatches):
@@ -189,7 +191,14 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 policy_loss = -torch.min(ratio * adv_b, ratio.clamp(1 - config.clip, 1 + config.clip) * adv_b).mean()
                 value_loss = (model.value(obs_b) - ret_b).pow(2).mean()
                 entropy = dist.entropy().sum(-1).mean()
-                loss = policy_loss + config.vf_coef * value_loss - config.ent_coef * entropy
+                excess = (dist.mean.abs() - 1).clamp(min=0)
+                bounds_loss = excess.pow(2).sum(-1).mean()
+                loss = (
+                    policy_loss
+                    + config.vf_coef * value_loss
+                    - config.ent_coef * entropy
+                    + config.bounds_coef * bounds_loss
+                )
                 if not torch.isfinite(loss):
                     raise FloatingPointError("non-finite loss")
                 optimizer.zero_grad()
@@ -200,13 +209,14 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                     kl = ((ratio - 1) - log_ratio).mean().item()
                 adapt_learning_rate(optimizer, kl, config)
                 kl_sum += kl
+                saturated_sum += (excess > 0).float().mean().item()
                 updates += 1
         if iteration % 20 == 0:
             success = torch.cat(episode_success).mean().item() if episode_success else float("nan")
             print(
                 f"iter {iteration} minutes {(time.perf_counter() - start) / 60:.1f} steps {iteration * batch:,} "
                 f"success {success:.3f} kl {kl_sum / updates:.4f} lr {optimizer.param_groups[0]['lr']:.2e} "
-                f"std {model.log_std.exp().mean().item():.3f}",
+                f"std {model.log_std.exp().mean().item():.3f} saturated {saturated_sum / updates:.3f}",
                 flush=True,
             )
     env.close()

@@ -47,6 +47,10 @@
   64, tip 7. Worse again: the shared KL-adaptive LR (critic up to 1e-2 early) suits this task better. Dropping this
   direction.
 
+- 13f91643 discard 45.5+-8.9: desired KL 0.02 on 512-512-256. Training success 0.27 early while std stayed ~0.23
+  and never shrank: likely action means saturated past the env's +-1 clamp (noise no longer matters, bang-bang).
+  Next: a bounds loss on action means, with a saturation log to see if the baseline saturates too.
+
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
 1 seed) are not comparable. Bar for my first new-setting run: 61.4, else revert train.py to main's baseline.
