@@ -32,13 +32,12 @@ class Config:
     clip: float = 0.2
     lr: float = 1e-3
     desired_kl: float = 0.01
-    lr_bounds: tuple[float, float] = (1e-5, 1e-2)
+    lr_bounds: tuple[float, float] = (1e-5, 2e-3)
     ent_coef: float = 0.001
     vf_coef: float = 0.5
     max_grad_norm: float = 1.0
     hidden: tuple[int, ...] = (512, 512, 256)
     init_log_std: float = -1.0
-    min_std: float = 0.05  # floor on the action noise, which otherwise collapses under the KL-adaptive learning rate
 
 
 class RunningNorm(nn.Module):
@@ -85,11 +84,9 @@ class ActorCritic(nn.Module):
         self.actor = mlp(obs_dim, config.hidden, act_dim, out_gain=0.01)
         self.critic = mlp(obs_dim, config.hidden, 1, out_gain=1.0)
         self.log_std = nn.Parameter(torch.full((act_dim,), config.init_log_std))
-        self.min_log_std = math.log(config.min_std)
 
     def dist(self, x: Tensor) -> torch.distributions.Normal:
-        std = self.log_std.clamp(min=self.min_log_std).exp()
-        return torch.distributions.Normal(self.actor(x), std.expand(x.shape[0], -1))
+        return torch.distributions.Normal(self.actor(x), self.log_std.exp().expand(x.shape[0], -1))
 
     def value(self, x: Tensor) -> Tensor:
         return self.critic(x).squeeze(-1)

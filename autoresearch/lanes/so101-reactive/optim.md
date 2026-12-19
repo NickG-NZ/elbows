@@ -22,6 +22,9 @@
 - 83a2260f discard 60.9+-4.4: action-std floor 0.1. Worse and noisy (roll 61, still 93): too much noise. 0.05 is
   about the useful end.
 
+- a1b59e33 no gain 67.16+-0.4 (bar 68.6): std floor 0.05 on 512-512-256. Same as size lane's 67.15 without it
+  (roll 76.6, tip 5.5, wobble 89, still 97.5). Dropped the floor for simplicity; lane base is now plain 512-512-256.
+
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
 1 seed) are not comparable. Bar for my first new-setting run: 61.4, else revert train.py to main's baseline.
