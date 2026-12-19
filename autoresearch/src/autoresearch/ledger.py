@@ -4,7 +4,8 @@ Every run (and every claim of an idea about to be tried) is one JSON record. Par
 each other's records to avoid duplicate work and to borrow wins.
 
 Backends, picked by $AR_LEDGER:
-  local (default) -> autoresearch/.ledger/<task>.jsonl (fine for one machine / git worktrees)
+  local (default) -> autoresearch/.ledger/<task>.jsonl in the main worktree, shared by every git worktree of the
+                     repo on this machine (local lanes)
   modal           -> a Modal Dict named "autoresearch-ledger" (shared across cloud sessions)
 """
 
@@ -12,12 +13,30 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import time
 import uuid
+from pathlib import Path
 
 from .task import REPO_ROOT
 
-LOCAL_DIR = REPO_ROOT / "autoresearch" / ".ledger"
+
+def _main_worktree() -> Path:
+    """The repo's main worktree, so that lanes in other worktrees on this machine share one ledger."""
+    try:
+        common = subprocess.run(
+            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return REPO_ROOT
+    return Path(common).parent
+
+
+LOCAL_DIR = _main_worktree() / "autoresearch" / ".ledger"
 MODAL_DICT = "autoresearch-ledger"
 
 # Fields never shown to agents by default (held-out metrics live here).

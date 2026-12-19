@@ -25,7 +25,8 @@ object, so that leaving a safe object alone pays more than handling it.
 Observations are privileged: joint positions, velocities and the previous action; the gripper's position; the
 object's position, velocity, angular velocity, z and x axes (delays as randomised), its shape (one-hot), half-extents
 along its own axes (with size noise as randomised), mass (unless hidden) and offset from the gripper; then an empty
-goal slot of `goal_size` zeros, kept so that goal conditioning can be added later without changing the layout.
+goal slot of `goal_size` zeros, kept so that goal conditioning can be added later without changing the layout. A
+"critic" observation adds the exact object state, size, mass and scenario, for training only.
 """
 
 from __future__ import annotations
@@ -77,6 +78,9 @@ NEAR_GRIPPER_SPREAD_DEG = 135.0
 # Solver rows per world: standing objects pressed by the arm overflowed catch-roll's 128 on Warp, and the two unused
 # bodies resting on the floor add up to ~30 more.
 MAX_CONSTRAINT_ROWS = 256
+# Entries the "critic" observation adds to the policy's: exact object position, velocity, angular velocity, z and x
+# axes (15), half-extents (3), mass (1), scenario (4) and whether it must stay standing (1).
+PRIVILEGED_SIZE = 24
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -175,7 +179,8 @@ class So101Reactive(So101CatchRoll):
 
     def observation_spec(self) -> dict[str, TensorSpec]:
         j = self.num_joints
-        return {"policy": TensorSpec((3 * j + 3 + 3 * 5 + len(SHAPES) + 3 + 1 + 3 + self.scenarios.goal_size,))}
+        policy = 3 * j + 3 + 3 * 5 + len(SHAPES) + 3 + 1 + 3 + self.scenarios.goal_size
+        return {"policy": TensorSpec((policy,)), "critic": TensorSpec((policy + PRIVILEGED_SIZE,))}
 
     # --- reset ---------------------------------------------------------------------------------------------------
     def reset(self, sim: Sim, env_ids: Int[Tensor, " num_ids"], rng: torch.Generator) -> None:
@@ -427,7 +432,21 @@ class So101Reactive(So101CatchRoll):
             position - gripper,
             torch.zeros(self.num_envs, self.scenarios.goal_size, device=self.device),
         ]
-        return {"policy": torch.cat(parts, dim=-1)}
+        policy = torch.cat(parts, dim=-1)
+        # For training only (an asymmetric critic): the exact current object state, size and mass, and the scenario.
+        true_state = self.object_state(sim)
+        privileged = [
+            true_state[:, :3],
+            true_state[:, 7:10],
+            0.1 * true_state[:, 10:],
+            body_z_axis(true_state[:, 3:7]),
+            body_x_axis(true_state[:, 3:7]),
+            10.0 * self.half_extents,
+            self.object_shape[:, 2:],
+            torch.nn.functional.one_hot(self.scenario, len(SCENARIOS)).float(),
+            self.standing[:, None].float(),
+        ]
+        return {"policy": policy, "critic": torch.cat([policy, *privileged], dim=-1)}
 
     def mirror_observation(
         self,

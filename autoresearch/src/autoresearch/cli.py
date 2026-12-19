@@ -78,6 +78,9 @@ def cmd_run(a: argparse.Namespace) -> int:
     else:
         cache = os.environ.get("AR_CACHE_DIR", str(Path.home() / ".cache" / "autoresearch" / task.name))
         Path(cache).mkdir(parents=True, exist_ok=True)
+        parents = [str((REPO_ROOT / package).parent) for package in task.compute.packages]
+        if parents:
+            os.environ["PYTHONPATH"] = os.pathsep.join([*parents, os.environ.get("PYTHONPATH", "")]).rstrip(os.pathsep)
         out = runner.execute(
             str(task.dir),
             task.train_cmd,

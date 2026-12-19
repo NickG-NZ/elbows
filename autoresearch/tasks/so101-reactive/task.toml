@@ -1,0 +1,31 @@
+[task]
+description = "SO-101 reactive policy: stop rolls, catch tipping objects, leave wobbles and objects at rest alone (MuJoCo Warp, privileged state)"
+editable = ["train.py"]
+frozen = ["env.py", "eval.py"]
+
+[run]
+train = "python train.py"
+eval = "python eval.py"
+
+[metric]
+name = "reactive_score"  # 0-100: mean over roll, tip, wobble and still of each scenario's score
+goal = "max"
+# Seed-to-seed noise not yet measured; one-seed catch-roll runs differed by ~2 points. Revisit after promotions.
+min_improvement = 2.0
+
+# Inner loop: 20 min of training on one L4. The first run in a fresh cache volume also compiles Warp kernels (~4 min).
+[profiles.proxy]
+budget_s = 1200
+timeout_s = 2100
+seeds = 1
+
+# Promotion: 40 min, three seeds, run one after another.
+[profiles.promote]
+budget_s = 2400
+timeout_s = 3300
+seeds = 3
+
+[compute]
+backend = "modal"
+gpu = "L4"
+packages = ["elbows_sim/src/elbows_sim"]

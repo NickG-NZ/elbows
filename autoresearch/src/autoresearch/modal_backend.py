@@ -8,10 +8,12 @@ lives only inside the container: the agent's own environment never sees it.
 from __future__ import annotations
 
 from .runner import Outcome
-from .task import Profile, Task
+from .task import REPO_ROOT, Profile, Task
 
 CACHE_VOLUME = "autoresearch-cache"
 HOLDOUT_SECRET = "autoresearch-holdout"
+# Where the task's frozen packages (`Compute.packages`) go in the container; on the PYTHONPATH.
+PACKAGES_DIR = "/opt/packages"
 
 
 def run(task: Task, profile: Profile, payload: bytes) -> Outcome:
@@ -20,8 +22,12 @@ def run(task: Task, profile: Profile, payload: bytes) -> Outcome:
     image = (
         modal.Image.debian_slim(python_version=task.compute.python)
         .pip_install(*task.dependencies())
+        .env({"PYTHONPATH": PACKAGES_DIR})
         .add_local_python_source("autoresearch")
     )
+    for package in task.compute.packages:
+        name = package.rstrip("/").split("/")[-1]
+        image = image.add_local_dir(REPO_ROOT / package, f"{PACKAGES_DIR}/{name}", ignore=["**/__pycache__/**"])
     app = modal.App(f"autoresearch-{task.name}")
     secrets = [modal.Secret.from_name(HOLDOUT_SECRET), *(modal.Secret.from_name(s) for s in task.compute.modal_secrets)]
     volume = modal.Volume.from_name(CACHE_VOLUME, create_if_missing=True)

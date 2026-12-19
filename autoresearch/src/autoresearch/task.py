@@ -28,6 +28,9 @@ class Compute:
     gpu: str | None = None  # e.g. "H100", "L40S", "A10G"
     python: str = "3.12"
     modal_secrets: list[str] = field(default_factory=list)
+    # Repo-relative package directories (e.g. "elbows_sim/src/elbows_sim") the task imports. They are put on the
+    # PYTHONPATH of the train and eval steps, shipped to GPU containers, and frozen like the task's own frozen files.
+    packages: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -85,7 +88,10 @@ class Task:
         files = [*self.frozen, "task.toml", "pyproject.toml"]
         if (self.dir / "uv.lock").exists():
             files.append("uv.lock")
-        return {f: hashlib.sha256((self.dir / f).read_bytes()).hexdigest() for f in sorted(set(files))}
+        hashes = {f: hashlib.sha256((self.dir / f).read_bytes()).hexdigest() for f in sorted(set(files))}
+        for package in self.compute.packages:
+            hashes[f"package:{package}"] = package_hash(REPO_ROOT / package)
+        return hashes
 
     def lock(self) -> None:
         (self.dir / LOCK_NAME).write_text(json.dumps(self._hashes(), indent=2) + "\n")
@@ -97,6 +103,19 @@ class Task:
         want = json.loads(lock.read_text())
         have = self._hashes()
         return sorted(f for f in want.keys() | have.keys() if want.get(f) != have.get(f))
+
+
+def package_files(root: Path) -> list[Path]:
+    """A package directory's files, without caches."""
+    return sorted(p for p in root.rglob("*") if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc")
+
+
+def package_hash(root: Path) -> str:
+    """One hash over a package directory's file names and contents."""
+    digest = hashlib.sha256()
+    for path in package_files(root):
+        digest.update(str(path.relative_to(root)).encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
 
 
 def list_tasks() -> list[str]:
