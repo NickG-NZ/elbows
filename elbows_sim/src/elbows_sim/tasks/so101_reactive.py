@@ -136,7 +136,7 @@ class So101Reactive(So101CatchRoll):
                 size[group] = torch.where(upright[:, None], pole_size, lying_size)
                 mass[group] = torch.where(upright, pole_mass, lying_mass)
                 hollowness[group] = torch.where(upright, 0.0, lying_hollowness)
-                state[group] = self._still_start(uniform, size[group], upright)
+                state[group] = self._still_start(uniform, rng, size[group], upright)
                 standing[group] = upright
         self._set_object(sim, env_ids, size, mass, hollowness)
         sim.set_body_state(OBJECT, env_ids, state.to(sim.device))
@@ -188,19 +188,18 @@ class So101Reactive(So101CatchRoll):
             rate = torch.where(uniform((0.0, 1.0)) < 0.5, rate, -rate)
         return standing_pole_state(pivot, heading, tilt, rate, radius, half_length)
 
-    def _still_start(self, uniform, size: Float[Tensor, "n 3"], upright: Bool[Tensor, " n"]) -> Float[Tensor, "n 13"]:
-        """At rest: standing on its end, or lying on its side with a random heading."""
+    def _still_start(
+        self, uniform, rng: torch.Generator, size: Float[Tensor, "n 3"], upright: Bool[Tensor, " n"]
+    ) -> Float[Tensor, "n 13"]:
+        """At rest: standing on its end where poles start, or lying on its side where rolls start (clear of the
+        arm's base as rolls are), axis across a roll's heading."""
         n = len(size)
         radius, half_length = size[:, 0], size[:, 1]
         pole_position = self._place_pole(uniform, n)
-        spawn = self.spawn
-        distance = uniform(spawn.spawn_distance)
-        bearing = uniform((-self.spawn_bearing, self.spawn_bearing))
-        position = torch.stack([distance * bearing.cos(), distance * bearing.sin()], dim=-1)
-        heading = uniform((-math.pi, math.pi))
+        position, heading = self._clear_spawn(uniform, rng, size)
         zeros = torch.zeros(n)
         standing = standing_pole_state(pole_position, heading, zeros, zeros, radius, half_length)
-        axis = torch.stack([heading.cos(), heading.sin(), zeros], dim=-1)
+        axis = torch.stack([-heading.sin(), heading.cos(), zeros], dim=-1)
         lying = torch.cat([position, radius[:, None], horizontal_axis_quaternion(axis), torch.zeros(n, 6)], dim=-1)
         return torch.where(upright[:, None], standing, lying)
 

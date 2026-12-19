@@ -317,15 +317,8 @@ class So101CatchRoll(Task):
         """Free-body states (CPU) of cylinders of `size` lying on their side and rolling (see the module docstring)."""
         spawn = self.spawn
         n = len(size)
-        radius, half_length = size[:, 0], size[:, 1]
-        position, heading = self._spawn_roll(uniform, n)
-        if spawn.base_clearance > 0:
-            for _ in range(20):
-                close = self._base_gap(position, heading, radius, half_length) < spawn.base_clearance
-                if not close.any():
-                    break
-                count = int(close.sum())
-                position[close], heading[close] = self._spawn_roll(uniform_sampler(rng, count), count)
+        radius = size[:, 0]
+        position, heading = self._clear_spawn(uniform, rng, size)
         direction = torch.stack([heading.cos(), heading.sin()], dim=-1)
         speed = (distance_to_table_edge(position, direction) / uniform(spawn.time_to_edge)).clamp(max=spawn.max_speed)
         velocity = torch.cat([direction * speed[:, None], torch.zeros(n, 1)], dim=-1)
@@ -344,6 +337,21 @@ class So101CatchRoll(Task):
         # As if the previous step had held the start pose, so the first step's change isn't arbitrary.
         self.previous_action[env_ids] = sim.action_of(start)
         self.approach_potential[env_ids] = math.nan
+
+    def _clear_spawn(
+        self, uniform, rng: torch.Generator, size: Float[Tensor, "n 3"]
+    ) -> tuple[Float[Tensor, "n 2"], Float[Tensor, " n"]]:
+        """`_spawn_roll`'s positions and headings, redrawn where the cylinder would come within `base_clearance`."""
+        radius, half_length = size[:, 0], size[:, 1]
+        position, heading = self._spawn_roll(uniform, len(size))
+        if self.spawn.base_clearance > 0:
+            for _ in range(20):
+                close = self._base_gap(position, heading, radius, half_length) < self.spawn.base_clearance
+                if not close.any():
+                    break
+                count = int(close.sum())
+                position[close], heading[close] = self._spawn_roll(uniform_sampler(rng, count), count)
+        return position, heading
 
     def _spawn_roll(self, uniform, n: int) -> tuple[Float[Tensor, "n 2"], Float[Tensor, " n"]]:
         """Start positions and headings: anywhere in front of the arm in any direction, or with
