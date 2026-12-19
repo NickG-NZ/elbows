@@ -66,11 +66,20 @@ separate optimisers worse.
   critic lane's asym critic + actor aux state regression. roll 74.5 (base 79.9), tip 10.8 (base 10.7), wobble 89.8,
   still 97.9. Didn't stack: the aux state prediction already lifts tips to ~11, and roll lost 5 (8,192 worlds or the
   curriculum: confounded).
+- 2473c22 keep 68.9 +- 0.5 (ar KEEP vs lane 67.3; ledger relabelled to 0b242b10ec69): tip-heavy 30% curriculum on
+  the critic lane's best 12f34e2f at 16,384 worlds. roll 77.4 (base 79.9), tip 10.3 (10.7), wobble 90.4, still 97.5.
+  0.5 below its base: on top of the aux state prediction the curriculum adds nothing to tips and costs a little roll.
+  Lane now on the critic lane's base + curriculum.
 
 ## Current beliefs
-(2026-12-19, after 7 v2 history runs) Observation history is a dead end for this task as posed. Every form (stacks of
-5-10 frames, compact stacks of moving entries, explicit changes at short and long lags, actor-only, a GRU actor,
-history-fill awareness) scored below the same network without history, by 1-9 points; on the leading 512-512-256 base,
-by 1.7-4.5. The observation is nearly Markov (velocities given; tipping dynamics follow from tilt and angular velocity),
-and the extra inputs slow learning within 40 min. History would matter for deployment with a position-only tracker
-or under observation noise larger than the sim's; that is a task change, not a train.py change.
+(2026-12-19, after 19 v2 runs) Observation history is a dead end for this task as posed: 7 forms (frame stacks,
+compact stacks, short and long-lag changes, actor-only, a GRU actor, history-fill input) all scored below the same
+network without history. The observation is nearly Markov (velocities given; how a tip falls follows from tilt and
+angular velocity), and the extra inputs slow learning. History would matter with a position-only tracker.
+Worlds: 8,192 matches 16,384 on the 512 base with 70% more updates; 4,096 is worse.
+Tips: a curriculum (easier tips, tip-heavy shares, annealed to the evaluated task over the first 30% of the budget)
+doubles tips on the 512 + value-heads base (5.8 -> 12.6, 68.5), and reliably across seeds. But the critic lane's
+actor auxiliary state prediction gets the same tip gain (10.7), and the two don't stack (10.3); the curriculum costs
+1-3 points of roll. Tips look capped near 11-13% by these methods (scripted expert: 9% best single strategy, 27% any).
+Roll is where the leading runs now differ (critic 79.9). Next: shorten or drop the curriculum on this base, or target
+what the expert found (falls toward the arm are the catchable ones; propping with an open gripper).
