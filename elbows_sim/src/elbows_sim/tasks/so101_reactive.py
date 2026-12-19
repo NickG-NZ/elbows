@@ -17,8 +17,10 @@ other two stay on the floor beside the table. Each episode draws a scenario:
 intervention. A standing object's start (tilt, tip rate) differs between `tip` and `wobble` only near the tipping
 point, so the policy has to predict the outcome rather than react to motion.
 
-Objects that start standing must stay up: one whose top drops below a quarter of its height has fallen, which ends
-the episode like falling off the table. The rest reward and success follow catch-roll's (with `still_arm_speed`,
+Objects that start standing must stay up: one whose top drops below a quarter of its height, or whose axis tilts
+past 85 deg, has fallen, which ends the episode like falling off the table; success needs its top above half its
+height and its axis within 70 deg of vertical. Standing objects never lean within 45 deg of straight away from the
+arm's base, where they would fall out of its reach. The rest reward and success follow catch-roll's (with `still_arm_speed`,
 stillness of the object and the arm is the objective), plus a small `touch_penalty` per step the robot touches the
 object, so that leaving a safe object alone pays more than handling it.
 
@@ -70,6 +72,9 @@ TOUCH_FORCE = 0.01
 FALLEN_TOP = 0.25
 # Its top must stay above this fraction of its height for success.
 UPRIGHT_TOP = 0.5
+# And its axis within 70 deg of vertical; past 85 deg it has fallen (lying on its side).
+UPRIGHT_TILT_COS = math.cos(math.radians(70))
+FALLEN_TILT_COS = math.cos(math.radians(85))
 # Along a standing object, from its base, the fraction of its height that approach shaping guides the gripper to.
 GRIP_HEIGHT = 0.7
 # The gripper's horizontal position in the ready pose (m), and the directions near objects may start in from it.
@@ -97,6 +102,7 @@ class ScenarioConfig:
     tip_half_width: tuple[float, float] = (0.01, 0.04)  # m: a cylinder's radius, each of a box's two base half-sides
     tip_half_height: tuple[float, float] = (0.06, 0.30)  # m: 12-60 cm tall
     tip_min_aspect: float = 2.0  # half-height at least this many times the half-width it tips over
+    tip_min_base_ratio: float = 0.6  # a box's other base half-side at least this fraction of the one it tips over
     tip_mass: tuple[float, float] = (0.03, 0.6)  # kg, log-uniform
     tip_hollowness: tuple[float, float] = (0.0, 1.0)  # cylinders: solid to thin-walled (a bottle, a glass)
     # Where standing objects start: their base's edge this far (m) from where the gripper hangs in the ready pose (the
@@ -110,11 +116,17 @@ class ScenarioConfig:
     # Sliding friction of a standing object's base on the table, high enough to pivot rather than slide (replaces
     # the object's randomised friction).
     tip_friction: tuple[float, float] = (0.6, 1.0)
+    # Standing objects never lean within this angle (deg) of straight away from the arm's base: falling that way, their
+    # upper half leaves the arm's reach (a scripted expert caught 2% of such falls; rl-policies.md). 0: any direction.
+    tip_away_cone_deg: float = 45.0
     fall_tilt_beyond_deg: tuple[float, float] = (0.2, 3.0)  # tip: tilt past the tipping angle
     fall_rate: tuple[float, float] = (0.0, 0.2)  # tip: rad/s, toward the fall
-    wobble_tilt: tuple[float, float] = (0.2, 0.8)  # wobble: fraction of the tipping angle
-    # wobble: fraction of the energy needed to tip, either way. Rarely (~1%), a wobble still falls after rocking back.
-    wobble_energy: tuple[float, float] = (0.0, 0.6)
+    # wobble: fraction of the tipping angle. Started near it, an object holds most of the energy needed to go over its
+    # other edge after rocking back (up to f(2 - f) of it from the tilt alone), and some boxes did: 4-9% at up to 0.8.
+    wobble_tilt: tuple[float, float] = (0.1, 0.4)
+    # wobble: extra kinetic energy, as a fraction of what tipping needs, either way. With these ranges ~1-2% of
+    # wobbling boxes still fall (held arm).
+    wobble_energy: tuple[float, float] = (0.0, 0.15)
     still_standing_fraction: float = 0.4  # still: standing, else lying (a cylinder, a flat block or a sphere)
     block_half_extent: tuple[float, float] = (0.015, 0.05)  # still: a flat block's half-sides (m)
     touch_penalty: float = 0.02  # per step the robot touches the object
@@ -289,7 +301,11 @@ class So101Reactive(So101CatchRoll):
         config = self.scenarios
         box = uniform((0.0, 1.0)) < config.tip_box_fraction
         half_width = uniform(config.tip_half_width)  # over which it tips: a radius, or the box's x half-side
-        other_half_width = torch.where(box, uniform(config.tip_half_width), half_width)
+        # A box's other base side is at least `tip_min_base_ratio` of the one it tips over: a slab much thinner the
+        # other way is barely stable sideways (a few degrees) and topples off any wobble.
+        other_half_width = torch.where(
+            box, torch.maximum(uniform(config.tip_half_width), config.tip_min_base_ratio * half_width), half_width
+        )
         half_height = torch.maximum(uniform(config.tip_half_height), config.tip_min_aspect * half_width)
         mass = _log_uniform(uniform, config.tip_mass)
         hollowness = torch.where(box, 0.0, uniform(config.tip_hollowness))
@@ -299,8 +315,12 @@ class So101Reactive(So101CatchRoll):
             torch.stack([half_width, half_height, torch.zeros(n)], dim=-1),
         )
         half_extents = torch.stack([half_width, other_half_width, half_height], dim=-1)
-        pivot = self._place_standing(uniform, n, torch.maximum(half_width, other_half_width))
-        heading = uniform((-math.pi, math.pi))
+        footprint = torch.sqrt(half_width**2 + other_half_width**2)
+        pivot = self._place_standing(uniform, n, torch.maximum(half_width, other_half_width), footprint)
+        # Lean in any direction but within `tip_away_cone_deg` of straight away from the arm's base.
+        toward_base = torch.atan2(-pivot[:, 1], -pivot[:, 0])
+        spread = math.pi - math.radians(config.tip_away_cone_deg)
+        heading = toward_base + uniform((-spread, spread))
         tipping = torch.atan(half_width / half_height)
         if falling is None:
             tilt, rate = torch.zeros(n), torch.zeros(n)
@@ -332,19 +352,27 @@ class So101Reactive(So101CatchRoll):
             torch.ones(n, dtype=torch.bool),
         )
 
-    def _place_standing(self, uniform, n: int, half_width: Float[Tensor, " n"]) -> Float[Tensor, "n 2"]:
-        """Base positions on the table: near the gripper, or off to either side of the arm."""
+    def _place_standing(
+        self, uniform, n: int, half_width: Float[Tensor, " n"], footprint: Float[Tensor, " n"]
+    ) -> Float[Tensor, "n 2"]:
+        """Base positions on the table: near the gripper, or off to either side of the arm. Bases are kept whole on
+        the table (their circumscribed circle `footprint` 1 cm inside its edges): one overhanging the edge topples."""
         config = self.scenarios
         if config.tip_near_gripper is not None:
             spread = math.radians(NEAR_GRIPPER_SPREAD_DEG)
             distance = uniform(config.tip_near_gripper) + half_width
             direction = uniform((-spread, spread))
             offset = torch.stack([distance * direction.cos(), distance * direction.sin()], dim=-1)
-            return torch.tensor(READY_GRIPPER_XY) + offset
-        low, high = (math.radians(b) for b in config.tip_bearing_deg)
-        distance, bearing = uniform(config.tip_distance), uniform((low, high))
-        bearing = torch.where(uniform((0.0, 1.0)) < 0.5, bearing, -bearing)
-        return torch.stack([distance * bearing.cos(), distance * bearing.sin()], dim=-1)
+            position = torch.tensor(READY_GRIPPER_XY) + offset
+        else:
+            low, high = (math.radians(b) for b in config.tip_bearing_deg)
+            distance, bearing = uniform(config.tip_distance), uniform((low, high))
+            bearing = torch.where(uniform((0.0, 1.0)) < 0.5, bearing, -bearing)
+            position = torch.stack([distance * bearing.cos(), distance * bearing.sin()], dim=-1)
+        inset = footprint + 0.01
+        x = torch.minimum(torch.maximum(position[:, 0], TABLE_X[0] + inset), TABLE_X[1] - inset)
+        y = torch.minimum(torch.maximum(position[:, 1], TABLE_Y[0] + inset), TABLE_Y[1] - inset)
+        return torch.stack([x, y], dim=-1)
 
     def _draw_still(self, uniform, rng: torch.Generator, n: int) -> Draw:
         """At rest: standing upright, or lying where rolls start (clear of the arm's base): a cylinder on its side, a
@@ -474,8 +502,10 @@ class So101Reactive(So101CatchRoll):
         height = 2 * self.half_extents[:, 2]
         top = self.top_height(state)
         on_table = state[:, 2] > -0.02
-        fallen = self.standing & (top < FALLEN_TOP * height)
-        up = ~self.standing | (top > UPRIGHT_TOP * height)
+        tilt_cos = body_z_axis(state[:, 3:7])[:, 2]
+        # A squat box lying on its side keeps its top above half its height: tilt counts too.
+        fallen = self.standing & ((top < FALLEN_TOP * height) | (tilt_cos < FALLEN_TILT_COS))
+        up = ~self.standing | ((top > UPRIGHT_TOP * height) & (tilt_cos > UPRIGHT_TILT_COS))
         return {"state": state, "speed": state[:, 7:10].norm(dim=-1), "on_table": on_table, "fallen": fallen, "up": up}
 
     def _approach_potential(self, sim: Sim, state: Float[Tensor, "num_envs 13"]) -> Float[Tensor, " num_envs"]:

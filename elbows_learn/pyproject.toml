@@ -10,6 +10,13 @@ dependencies = ["elbows-sim", "torch>=2.4", "matplotlib>=3.8"]
 [project.optional-dependencies]
 g05 = ["msgpack>=1.1", "websockets>=15,<17", "pillow>=10"]  # lightweight policy server client (G0.5, GR00T)
 modal = ["modal>=1.0"]  # cloud GPU runs (e.g. deploy/pi05/pi05_libero.py)
+# Object segmentation and tracking for deployment; the segmenter runs on CoreML (Neural Engine) on macOS.
+perception = [
+    "torchvision>=0.29",
+    "imageio>=2.34",
+    "opencv-python-headless>=4.10",
+    "coremltools>=8.3; sys_platform == 'darwin'",
+]
 robot = ["elbows-rt", "mcap>=1.2"]  # policy nodes through robotd (builds Rust); `latency` reads recordings
 # SO-101 drivers, calibration, teleop, datasets and policies. LeRobot needs Python >= 3.12.
 lerobot = ["lerobot[feetech]==0.7.0; python_version >= '3.12'"]
