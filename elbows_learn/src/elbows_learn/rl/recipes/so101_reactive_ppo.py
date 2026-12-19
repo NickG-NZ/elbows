@@ -1,9 +1,11 @@
-"""PPO on elbows_sim's `so101_reactive`: one privileged-state teacher across reactive scenarios (rolling cylinders,
-falling poles) and contrast cases that need no response (wobbles that settle, objects at rest), with no task label or
-goal in the observation. Plan: the reactive policy plan in .notes/research/overview.md; results:
-.notes/research/rl-policies.md.
+"""PPO on elbows_sim's `so101_reactive`: one privileged-state teacher across reactive scenarios (rolling cylinders and
+spheres, tipping poles, bottles and blocks) and contrast cases that need no response (wobbles that settle, objects at
+rest), with no task label or goal in the observation. Plan: the reactive policy plan in .notes/research/overview.md;
+results: .notes/research/rl-policies.md.
 
-    uv run elbows-learn train so101_reactive_ppo_v1
+    uv run elbows-learn train so101_reactive_ppo_v3
+
+v1 and v2 (cylinders only, falling poles far from or near the gripper) are reproducible at commit 856cb17.
 """
 
 import dataclasses
@@ -29,59 +31,22 @@ def _recipe(name: str, description: str, weights: dict[str, float]) -> Recipe:
     )
 
 
-# Falling poles alone: the single-task teacher to compare the multi-task one against.
-SO101_REACTIVE_POLE_PPO_V1 = _recipe(
-    "so101_reactive_pole_ppo_v1",
-    "SO-101 catches falling poles (25-60 cm) from privileged state, with wobbling poles that need nothing; on Warp.",
-    {"pole": 0.8, "wobble": 0.2},
+# v3: every scenario over three shapes. Rolls are catch-roll v9's cylinders or spheres; standing objects (tipping,
+# wobbling or at rest) are cylinders or boxes 12-60 cm tall and 2-8 cm wide, starting 8-14 cm from the gripper; objects
+# at rest also lie as cylinders, flat blocks or spheres.
+SO101_REACTIVE_PPO_V3 = _recipe(
+    "so101_reactive_ppo_v3",
+    "SO-101 stops rolling cylinders and spheres and catches tipping poles, bottles and blocks, leaving wobbles and "
+    "objects at rest alone; one policy, on Warp.",
+    {"roll": 0.4, "tip": 0.4, "wobble": 0.1, "still": 0.1},
 )
-
-# Rolls alone, under the reactive task's reward: the roll teacher to compare against.
-SO101_REACTIVE_ROLL_PPO_V1 = _recipe(
-    "so101_reactive_roll_ppo_v1",
-    "catch-roll v9 under the reactive task's reward, with objects at rest that need nothing; on Warp.",
+SO101_REACTIVE_TIP_PPO_V3 = _recipe(
+    "so101_reactive_tip_ppo_v3",
+    "so101_reactive_ppo_v3's tipping objects and wobbles only.",
+    {"tip": 0.8, "wobble": 0.2},
+)
+SO101_REACTIVE_ROLL_PPO_V3 = _recipe(
+    "so101_reactive_roll_ppo_v3",
+    "so101_reactive_ppo_v3's rolls and objects at rest only.",
     {"roll": 0.8, "still": 0.2},
-)
-
-# One policy for rolls and falling poles, with both kinds of contrast case.
-SO101_REACTIVE_PPO_V1 = _recipe(
-    "so101_reactive_ppo_v1",
-    "SO-101 stops rolls and catches falling poles, leaving wobbles and objects at rest alone; one policy, on Warp.",
-    {"roll": 0.4, "pole": 0.4, "wobble": 0.1, "still": 0.1},
-)
-
-# v1: no policy caught a falling pole (all at the held arm's ~5%). Poles 15-28 cm from the base, off to the side, pass
-# 30 deg in ~0.5 s, and the gripper got within 4 cm of the pole before it passed 60 deg in only 12% of episodes, at
-# the joints' 4 rad/s limit: out of reach in time. v2 starts poles (falling and wobbling) 7-12 cm from where the
-# gripper hangs in the ready pose, as if the arm were working near a pole that starts to tip.
-_NEAR_POLES = {"pole_near_gripper": (0.07, 0.12)}
-
-
-def _recipe_v2(base: Recipe, name: str, description: str, ppo_changes: dict | None = None) -> Recipe:
-    scenarios = dataclasses.replace(base.task_kwargs["scenarios"], **_NEAR_POLES)
-    return dataclasses.replace(
-        base,
-        name=name,
-        description=description,
-        task_kwargs={**base.task_kwargs, "scenarios": scenarios},
-        ppo=dataclasses.replace(base.ppo, **(ppo_changes or {})),
-    )
-
-
-SO101_REACTIVE_POLE_PPO_V2 = _recipe_v2(
-    SO101_REACTIVE_POLE_PPO_V1,
-    "so101_reactive_pole_ppo_v2",
-    "so101_reactive_pole_ppo_v1 with poles starting 7-12 cm from the gripper.",
-)
-# v1's action noise collapsed to ~0.01 within 20 minutes; this variant keeps a larger entropy bonus.
-SO101_REACTIVE_POLE_PPO_V2_ENTROPY = _recipe_v2(
-    SO101_REACTIVE_POLE_PPO_V1,
-    "so101_reactive_pole_ppo_v2_entropy",
-    "so101_reactive_pole_ppo_v2 with an entropy bonus of 0.005 (v1: 0.001).",
-    {"ent_coef": 0.005},
-)
-SO101_REACTIVE_PPO_V2 = _recipe_v2(
-    SO101_REACTIVE_PPO_V1,
-    "so101_reactive_ppo_v2",
-    "so101_reactive_ppo_v1 with poles starting 7-12 cm from the gripper.",
 )

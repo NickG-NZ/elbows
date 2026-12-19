@@ -1,6 +1,6 @@
 """Score so101_reactive policies scenario by scenario, next to an arm held still.
 
-For each scenario (rolling cylinder, falling pole, wobbling pole, object at rest) it runs the same starts for every
+For each scenario (roll, tip, wobble, still) it runs the same starts for every
 policy (same seed, same draws) and reports success, the object at rest (with the arm still moving or not), falls,
 and how often the robot touched the object. Touching a wobble or an object at rest is a false intervention: both
 need nothing.
@@ -58,7 +58,7 @@ def run(policy: MLPPolicy | None, task_kwargs: dict, episodes: int, seed: int) -
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("policies", nargs="*", help="NAME=CHECKPOINT")
-    parser.add_argument("--recipe", default="so101_reactive_ppo_v1")
+    parser.add_argument("--recipe", default="so101_reactive_ppo_v3")
     parser.add_argument("--episodes", type=int, default=256)
     parser.add_argument("--seed", type=int, default=31)
     parser.add_argument("--scenarios", default=",".join(SCENARIOS))

@@ -202,6 +202,8 @@ def _config(cls: type[_Config], value: _Config | dict | None, overrides: dict) -
 class So101CatchRoll(Task):
     instruction = "stop the rolling object before it falls off the table"
     mirror_joint_signs = (-1.0, 1.0, 1.0, 1.0, -1.0, 1.0)  # shoulder_pan and wrist_roll flip
+    # The scene's free bodies that domain randomisation gives the object's friction and bounce.
+    object_bodies: tuple[str, ...] = (OBJECT,)
 
     def __init__(
         self,
@@ -414,7 +416,8 @@ class So101CatchRoll(Task):
                 else torch.full((n,), 3e-4)
             )
             friction = torch.stack([sliding, torch.full((n,), 0.005), rolling], dim=-1)
-            sim.set_contact_properties(OBJECT, env_ids, friction=friction.to(sim.device))
+            for name in self.object_bodies:
+                sim.set_contact_properties(name, env_ids, friction=friction.to(sim.device))
         if randomisation.robot_friction:
             # Torsional and rolling friction don't apply to the robot's 3-dimensional contacts.
             friction = torch.stack([uniform(randomisation.robot_friction), torch.zeros(n), torch.zeros(n)], dim=-1)
@@ -426,7 +429,7 @@ class So101CatchRoll(Task):
                 sim.set_contact_properties(body, env_ids, timeconst=timeconst)
         if randomisation.contact_dampratio:
             dampratio = uniform(randomisation.contact_dampratio).to(sim.device)
-            for name in (OBJECT, TABLE, *self.robot_links):
+            for name in (*self.object_bodies, TABLE, *self.robot_links):
                 sim.set_contact_properties(name, env_ids, dampratio=dampratio)
         observed = self.object_shape[env_ids].clone()
         if randomisation.size_noise:
