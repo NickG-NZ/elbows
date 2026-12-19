@@ -21,6 +21,11 @@ separate optimisers worse.
 - 913a3b1 discard 62.6 +- 3.0 (v2; size lane 67.1 with the same net, no history): compact history on 512-512-256.
   roll 59.7 +- 10.2, tip 4.7, wobble 89.2, still 96.8. 382 iters (vs 533 at 256x256). History cost ~4.5 points on
   the bigger net. (ar printed reset to a06bb39, the lane-best commit I had already reverted; reset to 1f57079.)
+- 57e7d5c discard 61.3 +- 0.2 (v2, bar 65.6): current obs + separately normalised changes (lags 1,2,4) of moving
+  entries, 256x256. roll 59.4, tip 0.25 (fell 99.4!), wobble 88.0, still 97.7. 542 iters.
+  Pattern over v2: tip 5.9 (baseline) -> 3.7 (compact stack) -> 0.25 (explicit changes). The more visible the
+  motion, the worse tips get, below a held arm (saves 5-15%). Reading: history lets the policy see tipping earlier
+  and go for it, but going straight in sweeps through the object (the scripted expert's finding).
 
 ## Current beliefs
 Noise (2026-12-18): unmodified baseline proxy runs scored 50.9 (main), 51.7 (this lane) and 38.6 (another lane), so
