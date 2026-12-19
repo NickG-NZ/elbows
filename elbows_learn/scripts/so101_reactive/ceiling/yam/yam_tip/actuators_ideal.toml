@@ -1,0 +1,41 @@
+# Near-ideal actuators on the YAM, the same definition as the SO-101 ceiling test's `ideal`: no setpoint speed limit or
+# response lag, joint speed limit ~20 rad/s (no_load_speed), stall torque 10x each joint's real peak, a stiff position
+# loop verified stable at the 5 ms physics step (`check_actuators.py`).
+
+[default]  # joints 1-3 (real: DM-J4340, 27 N·m)
+type = "position_servo"
+stall_torque = 270.0
+no_load_speed = 20.0
+kp = 3000.0
+kv = 10.0
+armature = 0.032
+frictionloss = 0.1
+
+[joints.joint4]  # joints 4-6 (real: DM-J4310, 7 N·m)
+stall_torque = 70.0
+no_load_speed = 20.0
+kp = 500.0
+kv = 1.0
+armature = 0.0018
+
+[joints.joint5]
+stall_torque = 70.0
+no_load_speed = 20.0
+kp = 500.0
+kv = 1.0
+armature = 0.0018
+
+[joints.joint6]
+stall_torque = 70.0
+no_load_speed = 20.0
+kp = 500.0
+kv = 1.0
+armature = 0.0018
+
+[joints.left_finger]  # per finger, N and m
+stall_torque = 500.0
+no_load_speed = 2.0
+kp = 20000.0
+kv = 30.0
+armature = 0.1
+frictionloss = 0.1
