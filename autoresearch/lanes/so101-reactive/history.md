@@ -60,6 +60,8 @@ separate optimisers worse.
   tip .6 wobble/still .075 -> .4/.4/.1/.1). roll 74.4, tip 12.6 +- 2.3 (both seeds; fell 86.7), wobble 89.5, still
   97.5, fi 1.35. Best score in any lane; tips doubled vs every non-curriculum run (~5-6). More tip episodes while easy
   makes the propping discovery reliable.
+- 61947b8 discard 68.4 +- 0.8: as b3ee230 but tip-heavy shares kept after the curriculum (.35/.5/.075/.075). roll 76.0,
+  tip 10.3, wobble 89.9, still 97.3. Same as b3ee230 (68.5): extra tip share after the curriculum adds nothing.
 
 ## Current beliefs
 (2026-12-19, after 7 v2 history runs) Observation history is a dead end for this task as posed. Every form (stacks of
