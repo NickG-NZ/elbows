@@ -12,14 +12,17 @@ Proxy is now 40 min x 2 seeds (min_improvement 1.5); the ledger only compares sa
 20 min x 4 seeds 50.4 +- 2.5; 40 min x 3 seeds 59.9 +- 0.2. The 20-min results above are not comparable. Bar: 59.9.
 The first run at the new setting will say KEEP regardless: treat it as kept only if it beats 61.4, else revert
 train.py to main's and commit.
+- 93cd1bb not-kept 60.5 +- 0.4 (40 min x 2, task v1): asym critic 512x512x256 on critic obs + own Adam 3e-4 + own grad clip. vs bar 59.9: +0.6, below 61.4, reverted. roll 64.4, tip 1.5 (fell 86.6%), wobble 80.2, still 96.0, false int 1.3. 461 iters. Fixing the optimiser removed the 20-min wobble/still collapse; the asym critic is roughly neutral and does nothing for tip. (Size lane: 62.96 with bigger nets.)
+
+### Task version 2 (2026-12-19)
+Tipping objects no longer lean away from the arm, standing objects must stay within 70 deg of vertical, bases stay on
+the table, smaller wobbles. Scripted expert: propping with an open gripper works, closing loses catches. Results
+above are v1 and not comparable. Waiting for the new v2 baseline bar.
 
 ## Current beliefs
-Noise: unmodified baseline single-seed proxy runs scored 50.9 (main), 53.5 (this lane) and 38.6 (another lane), so
-run-to-run spread is ~12-15 points and one-seed keep/discard decisions are unreliable. PAUSED by the launching
-session until the task gets more seeds per run and a new noise floor.
-What may still be signal: the asym critic (32.9) lost almost all of it on wobble (34.7 vs 73.6) and still (50.2 vs
-92.7), with roll the same (46.7 vs 46.6) and tip ~0 in both. Hypothesis: a critic that sees the scenario label values
-wobble/still states well regardless of the actor's ambiguity, so its advantages there are low-variance and the shared
-KL-adaptive lr (~3e-3, high for a 3x512 critic) plus its 20% throughput cost swamp it. Must re-test with seeds.
-Queued (drafted in scratch, not committed): asym critic with its own optimiser (fixed 3e-4, own grad clip);
-per-scenario value heads; per-scenario advantage normalisation (eval weights scenarios equally, training 0.4/0.4/0.1/0.1).
+On v1 the asym critic (with its own optimiser) is about neutral (+0.6); tip stays ~1.5%, so value estimation isn't
+the bottleneck there: the actor never finds the catch. The critic's privileged info can only help where advantages
+are noisy because of hidden state, which is exactly tip (object delay, mass). Next on v2, in order: per-scenario
+advantage normalisation (tip/roll advantages currently dominated by the 0.4/0.4 training shares and reward scales,
+cheap, no throughput cost); per-scenario value heads on the asym critic; combine with the size lane's bigger nets
+if it holds up.
