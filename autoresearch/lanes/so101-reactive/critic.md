@@ -35,11 +35,11 @@ above are v1 and not comparable. Waiting for the new v2 baseline bar.
 - b860a43 discard 68.9 +- 0.5 (-0.4): aux targets + true half-extents and mass (19). roll 76.9, tip 10.5, wobble 90.4, still 97.9. Size/mass add nothing.
 - 726a3f3 discard 68.9 +- 0.9 (-0.4): aux + exact object state 10 steps ahead (masked at episode ends). tip 12.9 +- 2.0 (best yet, fell 86.1%), roll 75.0 (-4.9), wobble 91.0, still 96.9. (First attempt REJECTED: main changed the task hash; merged main and reran.) Same tip-up/roll-down trade as the stronger aux.
 - 5a577e7 discard 70.0 +- 0.6 (+0.6; seeds 69.6/70.4): aux current + future (+10) state through an MLP aux head (256 ELU) instead of linear. roll 80.3 (recovered), tip 12.0 (fell 87.2%), wobble 89.8, still 97.9, false int 0.7. Highest score in the ledger but under the floor. The MLP head removes the roll cost of the stronger aux.
+- c1e5966 discard 69.4 +- 0.5 (+0.1): same with aux coef 0.2. roll 77.7, tip 11.7, wobble 90.5, still 97.8. More aux weight doesn't help even with the MLP head.
 
 ## Current beliefs
-Best: 69.4 = asym critic (critic obs) + actor aux exact-object-state regression on 512-512-256 + heads. The
-privileged critic observation helps most as a training signal for the actor's features (tip 5 -> 10.7), with the
-asym critic keeping roll high (~80). Critic-only changes (PopArt, lambda, a bigger critic) are noise or worse.
-Scenario classification as an aux target hurts roll. Next: aux targets richer in what tip needs (the object's
-future state, e.g. exact state k steps ahead, or the true tilt rate; the size/mass the policy can't see), aux from an
-earlier layer or a separate head depth, then a promotion run if something clears 70.9.
+Kept: 69.4 = asym critic (critic obs) + per-scenario heads + actor aux exact-object-state regression (coef 0.1, linear
+head) on 512-512-256. Variants on the aux (future state, MLP head, coef 0.2, size/mass) all score 68.9-70.0: tip now
+sits at ~11-13 (was ~5), roll ~75-80 depending on how much aux pressure the trunk takes; the MLP aux head + future
+state (70.0) is the best balance found but within noise. Critic-only changes are exhausted. Plateau ~69-70 across
+lanes (size lane ported this recipe + LayerNorm: 69.7). Promoting 69.4 to see whether it holds at 80 min x 3.
