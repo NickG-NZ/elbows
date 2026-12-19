@@ -27,14 +27,15 @@ separate optimisers worse.
   motion, the worse tips get, below a held arm (saves 5-15%). Reading: history lets the policy see tipping earlier
   and go for it, but going straight in sweeps through the object (the scripted expert's finding).
 
-## Current beliefs
-Noise (2026-12-18): unmodified baseline proxy runs scored 50.9 (main), 51.7 (this lane) and 38.6 (another lane), so
-single-seed 20-min runs vary by ~12 points, far above min_improvement 2.0. The history run's 42.0 sits inside that
-spread: it is NOT evidence that history hurts. Most of the gap is in wobble/still (62/79 vs 74/93: more false
-interventions or unsettled arm), not roll/tip. Tip is ~1-2% in every run, so it is the real target for history.
-Paused by the launching session until the task gets more seeds per run and a new noise floor. Next, once resumed:
-rerun the 10-frame stack under the new protocol; then shorter stack (3-5), actor-only history, current obs + frame
-differences, and a small GRU/1D-conv encoder.
+- 88359a9 discard 62.1 +- 0.0 (v2): compact history for the actor only, critic on current obs. roll 59.5, tip 1.5
+  (fell 98.2), wobble 89.8, still 97.4. Same as with critic history: the critic's input is not the problem.
 
-Object state is delayed 20-80 ms and joints are noisy; the policy observation already includes object velocity, so
-history should mainly help estimate delay, servo lag and tipping dynamics (angular acceleration).
+## Current beliefs
+(2026-12-19, after 4 v2 runs) Feed-forward observation history does not help this task under PPO: compact stack
+63.4, stack on 512-512-256 62.6 (vs 67.1 without), explicit normalised changes 61.3, actor-only history 62.1, all
+below the baseline's 64.1 +- 1.1. Tip_fell: baseline 93.9 +- 4.8, leaders 94.5; history 95.7, 94.6, 99.4, 98.2.
+History doesn't help tips and may make them worse, and costs ~2-4 points of roll. The policy observation already
+carries the object's (delayed) velocity and angular velocity, so what history adds (acceleration, delay) seems not to
+be what limits the score; the extra inputs make learning harder within 40 min. Remaining untested form: a recurrent
+actor (GRU) with a feed-forward path, so it can't be worse than the MLP in principle. After that, history is a dead
+end here unless the observation loses its velocities (e.g. a real tracker giving positions only).
