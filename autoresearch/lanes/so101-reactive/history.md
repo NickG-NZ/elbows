@@ -62,6 +62,10 @@ separate optimisers worse.
   makes the propping discovery reliable.
 - 61947b8 discard 68.4 +- 0.8: as b3ee230 but tip-heavy shares kept after the curriculum (.35/.5/.075/.075). roll 76.0,
   tip 10.3, wobble 89.9, still 97.3. Same as b3ee230 (68.5): extra tip share after the curriculum adds nothing.
+- 9a72eee discard 68.3 +- 0.2 (base: critic lane 12f34e2f, 69.4): tip-heavy 30% curriculum + 8,192 worlds on the
+  critic lane's asym critic + actor aux state regression. roll 74.5 (base 79.9), tip 10.8 (base 10.7), wobble 89.8,
+  still 97.9. Didn't stack: the aux state prediction already lifts tips to ~11, and roll lost 5 (8,192 worlds or the
+  curriculum: confounded).
 
 ## Current beliefs
 (2026-12-19, after 7 v2 history runs) Observation history is a dead end for this task as posed. Every form (stacks of
