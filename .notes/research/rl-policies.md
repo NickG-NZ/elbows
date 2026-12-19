@@ -476,6 +476,51 @@ Follow-ups (2026-12-18):
   in. The roll is reachable all along its path, and an expert that first hovers 10 cm above the intercept point and
   then drops stops it, while one that goes straight there sweeps into the roll from behind and pushes it off.
 
+## Results: one reactive teacher across scenarios, `so101_reactive` (2026-12-18)
+
+Plan: [overview, reactive policy plan](overview.md#reactive-policy-plan). One task draws a scenario per episode for
+the scene's cylinder: `roll` (catch-roll v9's rolls), `pole` (a 25-60 cm pole tipping past its tipping angle),
+`wobble` (the same pole below it, which settles on its own) and `still` (an object at rest, lying or standing). No
+task label or goal is observed: catch-roll v9's observation plus 8 zeros (the goal slot). Reward is v9's (stillness
+objective, rig randomisation, no mirroring) with `proximity_reward` off (it paid for being near any object) and a
+0.02-per-step penalty for touching the object, so leaving a safe object alone pays. Touching a wobble or a still
+object counts as a false intervention. Code: `elbows_sim/src/elbows_sim/tasks/so101_reactive.py`, recipes
+`so101_reactive_*` in `elbows_learn/src/elbows_learn/rl/recipes/so101_reactive_ppo.py`, evaluation
+`elbows_learn/scripts/so101_reactive/evaluate.py`.
+
+**Pole feasibility first** (`pole_feasibility.py`, 256 starts). An untouched pole's top drops below half its length
+in 0.5-1.0 s (median 0.60 s for 25-31 cm, 0.76 s for 48-60 cm, with starting tilt 0.2-3 deg past tipping and up to
+0.2 rad/s); fall time grows only with the square root of length and the log of the starting tilt. A scripted catch
+(IK to the point where the pole will be at 25-55 deg tilt, held) saves 7%: the arm reaches the point in ~0.4-0.6 s,
+but it knocks the pole on the way or the thin pole slides off a single contact. Only a weak lower bound.
+
+**v1** (`so101_reactive_{pole,roll}_ppo_v1`, `so101_reactive_ppo_v1`): v9's PPO settings, 16k worlds on one L4 each,
+40 min, seed 0. Poles start 15-28 cm from the base, 22-55 deg off straight ahead (a standing pole straight ahead
+passes through the arm's ready pose). 512 starts per scenario, the same for every policy (seed 31, CPU MuJoCo):
+
+| Scenario | Held arm | Pole teacher | Roll teacher | Multi-task (40/40/10/10) |
+|---|---|---|---|---|
+| roll: success / fell | 47.5% / 46.5% | 0.8% / 41.4% | **83.2% / 10.2%** | 76.2% / 12.7% |
+| pole: success / fell | 4.7% / 94.7% | 5.5% / 94.3% | 2.9% / 96.5% | 1.6% / 97.9% |
+| wobble: success / touched | 92.8% / 0.4% | 92.6% / 1.0% | 90.8% / 0.4% | 86.7% / 2.3% |
+| still: success / touched | 97.9% / 0.8% | 53.3% / 24.6% | 98.0% / 0.6% | 97.9% / 0.4% |
+
+- **Leaving safe objects alone works** without any goal input: false interventions on wobbles and objects at rest
+  stay at or under 2.3% for the policies that saw them. The pole teacher never saw lying objects and disturbs a
+  quarter of them.
+- **Multi-tasking costs 7 points on rolls** (83% to 76%) with half the roll episodes.
+- **No policy catches a falling pole** (all at the held arm's ~5%). The pole teacher touches half of them but saves
+  none. Its gripper gets within 4 cm of the pole before the pole passes 60 deg in only 12% of episodes (median pole
+  passes 30 deg at 0.52 s, 60 deg at 0.66 s), with joints at the 4 rad/s limit. Poles this far from the gripper are
+  out of reach in time for this arm, as the roadmap's speed ceiling predicted.
+- Action noise collapsed to std ~0.01 in every run (as in v8 and v9). MuJoCo Warp printed occasional "nefc overflow"
+  warnings at 128 solver rows per world (CPU and Warp peaks under random actions were 86); `so101_reactive` now
+  asks for 192.
+
+**v2** (running): poles start 7-12 cm from the gripper's ready position (a held arm still lets 93% fall; 2% start
+touching the arm), to separate "out of reach" from "not learnable". Pole teacher, the same with entropy bonus 0.005,
+and the multi-task policy.
+
 ## Open decisions
 
 - **Renderer.** Accept slow CPU rendering for the first `reach` runs, or build a batch renderer first? Recommendation: CPU first. Build the batch renderer before moving to the SO-101.

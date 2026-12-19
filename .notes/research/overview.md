@@ -164,6 +164,31 @@ numbers, judged after the fact, untested for policy learning).
 Open: what happens when goals conflict (a falling pole while carrying a coffee); priorities between objects, and
 whether a [System 0 router](system-1.md) decides them.
 
+#### Decision: start without conditioning (2026-12-18)
+
+Nick: start with no goal input (option 5) and add conditioning only if it is needed. Catch-roll, the falling pole and
+the tipping glass share one implicit goal (keep objects on the table, standing ones up, and at rest), so the policy
+can learn when motion is undesirable from physics alone. The contrast cases then come from outcomes, not goals: a
+wobble that settles against a real fall, an object at rest against a roll. False interventions on those are the key
+extra score. The observation keeps an empty goal slot so conditioning can be added by fine-tuning. The coffee's
+destination is a command (the robot's ongoing target), not conditioning.
+
+Add conditioning when a task arrives where motion is intended (a handover, placing onto a moving target, letting
+something roll into a bin), or when false interventions on harmless motion stay high. Righting a fallen object is an
+early trigger: a cylinder lying on its side is fine, a glass on its side is not, so the policy must know which
+objects should stand (a goal-slot flag, or inferred from what the object is).
+
+Steps (Nick approved training on Modal for 1-4):
+1. Shared observation layout (catch-roll's privileged object slot plus the empty goal slot) and shared
+   undesirable-event reward terms. Built as `so101_reactive` (`elbows_sim/src/elbows_sim/tasks/so101_reactive.py`).
+2. Harmless-motion episodes: `wobble` (a pole below its tipping angle that settles) and `still` (an object at rest).
+3. The falling pole, after a feasibility check (`elbows_learn/scripts/so101_reactive/pole_feasibility.py`).
+4. A pole-only teacher, a roll-only teacher and one policy for both, compared per scenario
+   (`elbows_learn/scripts/so101_reactive/evaluate.py`). Results in [rl-policies.md](rl-policies.md).
+5. Next: picking up and righting a tipped or fallen cylinder, even after a missed catch. A separate teacher first,
+   with episodes starting from the states missed catches leave (object lying still on the table, a tipped glass),
+   merged into the multi-task policy later. Check the gripper's opening against the widest cylinders (10 cm).
+
 ### Workstreams that can run in parallel
 
 1. The shared conditioning and observation layout, and the per-task feasibility check.
