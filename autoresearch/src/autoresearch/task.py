@@ -16,11 +16,14 @@ LOCK_NAME = ".frozen.json"
 
 @dataclass
 class Profile:
-    """How long to train and how many seeds to run. `proxy` is the default inner-loop profile."""
+    """How long to train and how many seeds to run. `proxy` is the default inner-loop profile; another profile with
+    `inner = true` is an inner loop too (its runs get keep/discard verdicts among runs with the same budget and seeds),
+    e.g. a longer budget for a lane studying bigger networks."""
 
     budget_s: int
     timeout_s: int
     seeds: int = 1
+    inner: bool = False
 
 
 @dataclass
@@ -95,10 +98,14 @@ class Task:
         return hashes
 
     def version(self) -> str:
-        """A short hash of the committed lock: runs under different frozen files (another task version) aren't
-        comparable."""
+        """A short hash of the committed lock without task.toml: runs under different frozen files (another task
+        version) aren't comparable. task.toml (profiles, descriptions) is locked but left out, so adding a profile
+        keeps every bar; a change to what is scored belongs in eval.py or env.py, which bump the version."""
         lock = self.dir / LOCK_NAME
-        return hashlib.sha256(lock.read_bytes()).hexdigest()[:12] if lock.exists() else ""
+        if not lock.exists():
+            return ""
+        hashes = {key: value for key, value in json.loads(lock.read_text()).items() if key != "task.toml"}
+        return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()[:12]
 
     def lock(self) -> None:
         (self.dir / LOCK_NAME).write_text(json.dumps(self._hashes(), indent=2) + "\n")

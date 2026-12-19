@@ -74,11 +74,11 @@ def run(recipe: str, num_envs: int, seed: int, train: bool, steps: int, name: st
     import torch
     from elbows_learn.rl.recipes import RECIPES
 
-    from elbows_sim import TASKS, TaskEnv, make_sim
+    from elbows_sim import TaskEnv, make_sim
 
     torch.manual_seed(seed)
     config = RECIPES[recipe]
-    task = TASKS[config.task](**config.task_kwargs)
+    task = config.make_task()
     env = TaskEnv(task, make_sim("mjwarp", task.scene, num_envs, "cuda"), seed=seed)
     try:
         env.reset()

@@ -18,7 +18,7 @@ import time
 
 import numpy as np
 import torch
-from elbows_learn.deploy.so101_catch_roll import CatchRollController, Cylinder
+from elbows_learn.deploy.so101_catch_roll import CatchRollController, Cylinder, trained_tracker_config
 from elbows_learn.perception import CameraModel
 from elbows_learn.perception.segmenter import CoreMLSegmenter, Segmenter
 from elbows_learn.rl import MLPPolicy
@@ -61,7 +61,8 @@ def main() -> None:
     if args.oracle == (args.segmenter is not None):
         raise SystemExit("give exactly one of --segmenter and --oracle")
     task_kwargs = with_object(dict(RECIPES[args.recipe].task_kwargs), args.object)
-    policy = MLPPolicy.load(args.policy)[0]
+    policy, checkpoint = MLPPolicy.load(args.policy)
+    tracker_config = trained_tracker_config(checkpoint)
     world_task = So101CatchRoll(**task_kwargs)
     world = TaskEnv(world_task, make_sim("mujoco", world_task.scene, 1, "cpu"), seed=args.seed)
     camera = CameraModel.from_mujoco(world.sim.model, world.sim.datas[0], args.camera, WIDTH, HEIGHT)
@@ -77,7 +78,7 @@ def main() -> None:
         world.reset(seed=args.seed + episode)
         shape = world_task.object_shape[0]
         cylinder = Cylinder(diameter=2 * float(shape[0]), length=2 * float(shape[1]))
-        controller = CatchRollController(policy, task_kwargs, camera, segmenter, cylinder)
+        controller = CatchRollController(policy, task_kwargs, camera, segmenter, cylinder, tracker_config)
         controller.begin(world.sim.joint_pos()[0].numpy())
         hold = world.sim.action_of(world.sim.joint_pos())
         pending: list[tuple[float, float, np.ndarray]] = []  # (arrives at, taken at, frame)

@@ -12,13 +12,14 @@ import torch
 from elbows_sim.backends import BACKENDS
 from elbows_sim.evaluate import evaluate, save_video
 
-from elbows_sim import TASKS, TaskEnv, make_sim
+from elbows_sim import TaskEnv, make_sim
 
 from .deploy import latency
 from .deploy.so101_pose import sim as deploy_sim
 from .plots import plot_training
 from .rl import MLPPolicy, PPOConfig, train_ppo
 from .rl.recipes import RECIPES, Recipe
+from .rl.wrappers import build_task
 
 
 def resolve(args: argparse.Namespace) -> Recipe:
@@ -69,7 +70,7 @@ def cmd_train(args: argparse.Namespace) -> None:
     out.mkdir(parents=True, exist_ok=True)
     (out / "recipe.json").write_text(json.dumps(recipe.to_dict(), indent=2))
     torch.manual_seed(args.seed)
-    task = TASKS[recipe.task](**recipe.task_kwargs)
+    task = recipe.make_task()
     env = TaskEnv(task, make_sim(recipe.backend, task.scene, recipe.num_envs, args.device), seed=args.seed)
     log_path = out / "train.jsonl"
     log_file = log_path.open("w")
@@ -88,7 +89,7 @@ def cmd_train(args: argparse.Namespace) -> None:
     eval_env = None
     evaluate_policy = None
     if recipe.eval_episodes:
-        eval_task = TASKS[recipe.task](**recipe.task_kwargs)
+        eval_task = recipe.make_task()
         eval_num_envs = min(recipe.num_envs, recipe.eval_episodes)
         eval_sim = make_sim(recipe.backend, eval_task.scene, eval_num_envs, args.device)
         eval_env = TaskEnv(eval_task, eval_sim, seed=args.seed + 1)
@@ -134,10 +135,14 @@ def run_eval(
     device: str | None,
     seed: int,
     video: Path | None,
+    wrapper: str | None = None,
 ) -> None:
+    """`wrapper`: evaluate under this task wrapper ("none" for none) instead of the checkpoint's own."""
     policy, ckpt = MLPPolicy.load(checkpoint)
     r = ckpt["recipe"]
-    task = TASKS[r["task"]](**r["task_kwargs"])
+    wrapper_kwargs = r.get("wrapper_kwargs") if wrapper is None else {}
+    wrapper = r.get("wrapper") if wrapper is None else None if wrapper == "none" else wrapper
+    task = build_task(r["task"], r["task_kwargs"], wrapper, wrapper_kwargs)
     env = TaskEnv(task, make_sim(backend or r["backend"], task.scene, num_envs, device), seed=seed)
     policy.to(env.device)
     stats, frames = evaluate(env, policy, episodes, video_env=0 if video else None)
@@ -157,6 +162,7 @@ def cmd_eval(args: argparse.Namespace) -> None:
         args.device,
         args.seed,
         Path(args.video) if args.video else None,
+        args.wrapper,
     )
 
 
@@ -189,6 +195,7 @@ def main() -> None:
     e.add_argument("--num-envs", type=int, default=16)
     e.add_argument("--episodes", type=int, default=32)
     e.add_argument("--video", default=None)
+    e.add_argument("--wrapper", default=None, help="evaluate under this task wrapper instead of the checkpoint's")
     e.set_defaults(fn=cmd_eval)
 
     deploy_sim.add_parser(sub)
