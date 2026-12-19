@@ -47,7 +47,7 @@ class Config:
     learning_starts: int = 10  # environment steps before the first update
     updates_per_step: int = 4
     policy_frequency: int = 2  # critic updates per actor update
-    gamma: float = 0.99
+    gamma: float = 0.97
     tau: float = 0.05
     lr: float = 3e-4
     weight_decay: float = 0.001
@@ -65,6 +65,11 @@ class Config:
     autotune_alpha: bool = False
     # bfloat16 autocast rounds observations and actions to ~3 digits, coarser than the policy's action noise.
     amp: bool = True
+    # Behaviour policy only (the critic's targets use the actor's own samples): Gaussian noise added to each world's
+    # actions, its std drawn log-uniformly per episode from this range (FastTD3's mixed noise). (0, 0): off.
+    exploration_std: tuple[float, float] = (0.0, 0.0)
+    # The first worlds act on the actor's mean with no noise: their success is the deterministic policy's.
+    deterministic_worlds: int = 256
     log_interval: int = 500  # environment steps
 
 
@@ -307,8 +312,18 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
 
     observation_dict = env.reset(seed=seed)
     observation, critic_observation = observation_dict["policy"], observation_dict["critic"]
-    episodes = torch.zeros(NUM_SCENARIOS, device=device)
-    successes = torch.zeros(NUM_SCENARIOS, device=device)
+    # Episode counts and successes by scenario: row 0 the exploring worlds, row 1 the deterministic ones.
+    episodes = torch.zeros(2, NUM_SCENARIOS, device=device)
+    successes = torch.zeros(2, NUM_SCENARIOS, device=device)
+    deterministic = torch.arange(config.num_envs, device=device) < config.deterministic_worlds
+
+    def draw_exploration_std(count: int) -> Tensor:
+        low, high = config.exploration_std
+        if high <= 0:
+            return torch.zeros(count, device=device)
+        return torch.exp(torch.empty(count, device=device).uniform_(math.log(low), math.log(high)))
+
+    exploration_std = draw_exploration_std(config.num_envs)
     stats: dict[str, Tensor] = {}
     start = time.perf_counter()
     step, updates = 0, 0
@@ -319,7 +334,11 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             actor.norm.update(observation)
             critic_norm.update(critic_observation)
             with autocast():
-                action, _ = actor.sample(actor.norm(observation))
+                normalised = actor.norm(observation)
+                action, _ = actor.sample(normalised)
+                mean, _ = actor(normalised)
+            action = (action + exploration_std[:, None] * torch.randn_like(action)).clamp(-1, 1)
+            action = torch.where(deterministic[:, None], torch.tanh(mean), action)
             scenario = scenario_index(critic_observation)
             step_start = time.perf_counter()
             result = env.step(action)
@@ -340,8 +359,10 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             )
             if "episode" in result.info:
                 ended = (result.terminated | result.truncated).nonzero().squeeze(-1)
-                episodes.index_add_(0, scenario[ended], torch.ones(len(ended), device=device))
-                successes.index_add_(0, scenario[ended], result.info["episode"]["success"].to(device))
+                group = deterministic[ended].long() * NUM_SCENARIOS + scenario[ended]
+                episodes.view(-1).index_add_(0, group, torch.ones(len(ended), device=device))
+                successes.view(-1).index_add_(0, group, result.info["episode"]["success"].to(device))
+                exploration_std[ended] = draw_exploration_std(len(ended))
             observation, critic_observation = next_observation, next_critic_observation
 
         if step > config.learning_starts:
@@ -355,8 +376,10 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 raise FloatingPointError("non-finite critic loss")
 
         if step % config.log_interval == 0:
-            rates = " ".join(
-                f"{name} {rate:.3f}" for name, rate in zip(SCENARIO_NAMES, (successes / episodes.clamp(min=1)).tolist())
+            exploring_rates, deterministic_rates = (successes / episodes.clamp(min=1)).tolist()
+            rates = " ".join(f"{name} {rate:.3f}" for name, rate in zip(SCENARIO_NAMES, exploring_rates))
+            rates += " deterministic: " + " ".join(
+                f"{name} {rate:.3f}" for name, rate in zip(SCENARIO_NAMES, deterministic_rates)
             )
             losses = " ".join(f"{name} {value.item():.3f}" for name, value in stats.items())
             print(
