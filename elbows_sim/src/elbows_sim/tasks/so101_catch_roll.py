@@ -276,13 +276,20 @@ class So101CatchRoll(Task):
 
     # --- reset ---------------------------------------------------------------------------------------------------
     def reset(self, sim: Sim, env_ids: Int[Tensor, " num_ids"], rng: torch.Generator) -> None:
-        spawn = self.spawn
         n = len(env_ids)
-
-        def uniform(bounds: tuple[float, float], *shape: int) -> Tensor:
-            return bounds[0] + (bounds[1] - bounds[0]) * torch.rand(*shape if shape else (n,), generator=rng)
-
+        uniform = uniform_sampler(rng, n)
         sim.reset(env_ids)
+        size, mass, hollowness = self._draw_object(uniform, n)
+        self._set_object(sim, env_ids, size, mass, hollowness if self.spawn.hollowness != (0.0, 0.0) else None)
+        sim.set_body_state(OBJECT, env_ids, self._roll_start(uniform, rng, size).to(sim.device))
+        self._start_arm(sim, env_ids, rng)
+        self._randomise(sim, env_ids, rng)
+        self.object_history[:, env_ids] = sim.body_state(OBJECT)[env_ids].to(self.device)
+
+    def _draw_object(self, uniform, n: int) -> tuple[Float[Tensor, "n 3"], Float[Tensor, " n"], Float[Tensor, " n"]]:
+        """A cylinder's size (radius, half-length, 0), mass and hollowness, on the CPU. Draws hollowness only when
+        its range is not (0, 0), so seeds keep their episodes."""
+        spawn = self.spawn
         radius = uniform(spawn.radius_range)
         half_length = uniform(spawn.half_length_range)
         if spawn.log_mass:
@@ -290,10 +297,27 @@ class So101CatchRoll(Task):
         else:
             mass = uniform(spawn.mass_range)
         size = torch.stack([radius, half_length, torch.zeros(n)], dim=-1)
-        hollowness = uniform(spawn.hollowness).to(sim.device) if spawn.hollowness != (0.0, 0.0) else None
-        sim.set_body_size_and_mass(OBJECT, env_ids, size.to(sim.device), mass.to(sim.device), hollowness)
-        self.object_shape[env_ids] = torch.stack([radius, half_length, mass], dim=-1).to(self.device)
+        hollowness = uniform(spawn.hollowness) if spawn.hollowness != (0.0, 0.0) else torch.zeros(n)
+        return size, mass, hollowness
 
+    def _set_object(
+        self,
+        sim: Sim,
+        env_ids: Int[Tensor, " num_ids"],
+        size: Float[Tensor, "num_ids 3"],
+        mass: Float[Tensor, " num_ids"],
+        hollowness: Float[Tensor, " num_ids"] | None,
+    ) -> None:
+        """Give the envs' cylinders their size and mass, and remember them."""
+        hollowness = None if hollowness is None else hollowness.to(sim.device)
+        sim.set_body_size_and_mass(OBJECT, env_ids, size.to(sim.device), mass.to(sim.device), hollowness)
+        self.object_shape[env_ids] = torch.stack([size[:, 0], size[:, 1], mass], dim=-1).to(self.device)
+
+    def _roll_start(self, uniform, rng: torch.Generator, size: Float[Tensor, "n 3"]) -> Float[Tensor, "n 13"]:
+        """Free-body states (CPU) of cylinders of `size` lying on their side and rolling (see the module docstring)."""
+        spawn = self.spawn
+        n = len(size)
+        radius, half_length = size[:, 0], size[:, 1]
         position, heading = self._spawn_roll(uniform, n)
         if spawn.base_clearance > 0:
             for _ in range(20):
@@ -310,17 +334,16 @@ class So101CatchRoll(Task):
         quaternion = horizontal_axis_quaternion(axis)
         angular_velocity = torch.stack([-velocity[:, 1], velocity[:, 0], torch.zeros(n)], dim=-1) / radius[:, None]
         centre = torch.cat([position, radius[:, None]], dim=-1)
-        state = torch.cat([centre, quaternion, velocity, angular_velocity], dim=-1)
-        sim.set_body_state(OBJECT, env_ids, state.to(sim.device))
+        return torch.cat([centre, quaternion, velocity, angular_velocity], dim=-1)
 
-        noise = (torch.rand(n, self.num_joints, generator=rng) * 2 - 1) * spawn.start_noise
+    def _start_arm(self, sim: Sim, env_ids: Int[Tensor, " num_ids"], rng: torch.Generator) -> None:
+        """Put the arm near the ready pose, at rest."""
+        noise = (torch.rand(len(env_ids), self.num_joints, generator=rng) * 2 - 1) * self.spawn.start_noise
         start = (torch.tensor(READY_POSE) + noise).clamp(self.joint_lower, self.joint_upper).to(sim.device)
         sim.set_joint_state(env_ids, start, torch.zeros_like(start))
         # As if the previous step had held the start pose, so the first step's change isn't arbitrary.
         self.previous_action[env_ids] = sim.action_of(start)
         self.approach_potential[env_ids] = math.nan
-        self._randomise(sim, env_ids, rng)
-        self.object_history[:, env_ids] = sim.body_state(OBJECT)[env_ids].to(self.device)
 
     def _spawn_roll(self, uniform, n: int) -> tuple[Float[Tensor, "n 2"], Float[Tensor, " n"]]:
         """Start positions and headings: anywhere in front of the arm in any direction, or with
