@@ -1,8 +1,11 @@
 """Train a reactive SO-101 policy with PPO within the time budget, and save it for eval.py. Editable.
 
-Baseline: elbows_learn's PPO as `so101_reactive_ppo_v3` runs it, with 8,192 MuJoCo Warp worlds (v3: 16,384), 32-step rollouts,
-5 epochs of 4 minibatches, a 256x256 ELU actor and critic on the "policy" observation (running mean/std
+Baseline: elbows_learn's PPO as `so101_reactive_ppo_v3` runs it, with 16,384 MuJoCo Warp worlds, 32-step
+rollouts, 5 epochs of 4 minibatches, a 256x256 ELU actor and critic on the "policy" observation (running mean/std
 normalisation), a learning rate adapted to hold the approximate KL near 0.01, entropy bonus 0.001.
+Curriculum: tipping objects start easier (nearer the gripper, less far past tipping and slower) and more common,
+and anneal linearly to the evaluated settings and training's scenario shares over the first `curriculum_fraction` of
+the budget; the rest trains on the evaluated task.
 
 Contract with eval.py: write `$AR_OUT_DIR/policy.pt`, and define `load_policy(path, device)` returning an object with
 `act(observation)` (the "policy" observation, [n, 54] -> actions [n, 6]) and `reset(env_ids)`. Train within
@@ -11,6 +14,7 @@ Contract with eval.py: write `$AR_OUT_DIR/policy.pt`, and define `load_policy(pa
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import os
 import time
@@ -21,11 +25,14 @@ import torch
 from torch import Tensor, nn
 
 NUM_SCENARIOS = 4
+# The exact object state at the start of the critic observation's privileged part: position, velocity, angular
+# velocity, z and x axes.
+PRIVILEGED_STATE = 15
 
 
 @dataclass
 class Config:
-    num_envs: int = 8192
+    num_envs: int = 16384
     rollout_steps: int = 32
     epochs: int = 5
     minibatches: int = 4
@@ -40,6 +47,16 @@ class Config:
     max_grad_norm: float = 1.0
     hidden: tuple[int, ...] = (512, 512, 256)
     init_log_std: float = -1.0
+    curriculum_fraction: float = 0.3
+    # Tipping objects at the curriculum's start: base edge this far (m) from the gripper, tilt past tipping (deg) and
+    # rate toward the fall (rad/s); evaluated: (0.08, 0.14), (0.2, 3.0), (0.0, 0.2).
+    easy_tip_near_gripper: tuple[float, float] = (0.05, 0.11)
+    easy_fall_tilt_beyond_deg: tuple[float, float] = (0.2, 1.5)
+    easy_fall_rate: tuple[float, float] = (0.0, 0.1)
+    # Scenario shares at the curriculum's start (training's own afterwards: roll 0.4, tip 0.4, wobble 0.1, still 0.1).
+    easy_weights: tuple[tuple[str, float], ...] = (("roll", 0.25), ("tip", 0.6), ("wobble", 0.075), ("still", 0.075))
+
+    aux_coef: float = 0.1  # weight of the actor's auxiliary prediction of the exact object state
 
 
 class RunningNorm(nn.Module):
@@ -80,16 +97,27 @@ def mlp(inputs: int, hidden: tuple[int, ...], outputs: int, out_gain: float) -> 
 
 
 class ActorCritic(nn.Module):
-    def __init__(self, obs_dim: int, act_dim: int, config: Config):
+    def __init__(self, obs_dim: int, critic_dim: int, act_dim: int, config: Config):
         super().__init__()
         self.norm = RunningNorm(obs_dim)
+        self.critic_norm = RunningNorm(critic_dim)
         self.actor = mlp(obs_dim, config.hidden, act_dim, out_gain=0.01)
         # One value head per scenario; the training loop selects it with the scenario label (critic only).
-        self.critic = mlp(obs_dim, config.hidden, NUM_SCENARIOS, out_gain=1.0)
+        # The critic sees the "critic" observation (exact object state, size, mass and scenario).
+        self.critic = mlp(critic_dim, config.hidden, NUM_SCENARIOS, out_gain=1.0)
         self.log_std = nn.Parameter(torch.full((act_dim,), config.init_log_std))
+        # For training only: from the actor's last hidden layer, predict the exact current object state (the policy
+        # observes it delayed and noisy), so the actor learns to estimate where the object is and how it moves.
+        self.aux_head = nn.Linear(config.hidden[-1], PRIVILEGED_STATE)
+        self.state_norm = RunningNorm(PRIVILEGED_STATE)
 
     def dist(self, x: Tensor) -> torch.distributions.Normal:
         return torch.distributions.Normal(self.actor(x), self.log_std.exp().expand(x.shape[0], -1))
+
+    def dist_and_aux(self, x: Tensor) -> tuple[torch.distributions.Normal, Tensor]:
+        features = self.actor[:-1](x)
+        mean = self.actor[-1](features)
+        return torch.distributions.Normal(mean, self.log_std.exp().expand(x.shape[0], -1)), self.aux_head(features)
 
     def value(self, x: Tensor, scenario: Tensor) -> Tensor:
         return self.critic(x).gather(-1, scenario[:, None]).squeeze(-1)
@@ -112,14 +140,37 @@ class Policy:
 def load_policy(path: str, device: torch.device) -> Policy:
     checkpoint = torch.load(path, map_location=device, weights_only=False)
     config = Config(**checkpoint["config"])
-    model = ActorCritic(checkpoint["obs_dim"], checkpoint["act_dim"], config)
+    model = ActorCritic(checkpoint["obs_dim"], checkpoint["critic_dim"], checkpoint["act_dim"], config)
     model.load_state_dict(checkpoint["state_dict"])
     return Policy(model.to(device))
+
+
+def privileged_state(critic_observation: Tensor, obs_dim: int) -> Tensor:
+    return critic_observation[:, obs_dim : obs_dim + PRIVILEGED_STATE]
 
 
 def scenario_index(critic_observation: Tensor) -> Tensor:
     """The scenario from the critic observation's one-hot label, which sits before its last entry (standing)."""
     return critic_observation[:, -1 - NUM_SCENARIOS : -1].argmax(-1)
+
+
+def curriculum_scenarios(evaluated, config: Config, progress: float):
+    """The scenario settings at `progress` (0-1) through the curriculum: easy tipping objects at 0, evaluated at 1."""
+
+    def blend(easy: tuple[float, float], target: tuple[float, float]) -> tuple[float, float]:
+        return tuple(e + (t - e) * progress for e, t in zip(easy, target, strict=True))
+
+    easy_weights = dict(config.easy_weights)
+    weights = {
+        name: easy_weights[name] + (share - easy_weights[name]) * progress for name, share in evaluated.weights.items()
+    }
+    return dataclasses.replace(
+        evaluated,
+        weights=weights,
+        tip_near_gripper=blend(config.easy_tip_near_gripper, evaluated.tip_near_gripper),
+        fall_tilt_beyond_deg=blend(config.easy_fall_tilt_beyond_deg, evaluated.fall_tilt_beyond_deg),
+        fall_rate=blend(config.easy_fall_rate, evaluated.fall_rate),
+    )
 
 
 def adapt_learning_rate(optimizer: torch.optim.Optimizer, kl: float, config: Config) -> None:
@@ -135,29 +186,41 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     device = task_env.device()
     env = task_env.make_env(config.num_envs, seed)
     obs_dim = env.spec.observations["policy"].shape[0]
-    model = ActorCritic(obs_dim, task_env.ACTION_DIM, config).to(device)
+    critic_dim = env.spec.observations["critic"].shape[0]
+    model = ActorCritic(obs_dim, critic_dim, task_env.ACTION_DIM, config).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=config.lr)
     steps, n = config.rollout_steps, config.num_envs
     observations = torch.zeros(steps, n, obs_dim, device=device)
+    critic_observations = torch.zeros(steps, n, critic_dim, device=device)
     actions = torch.zeros(steps, n, task_env.ACTION_DIM, device=device)
     log_probs, rewards, dones, values = (torch.zeros(steps, n, device=device) for _ in range(4))
     scenarios = torch.zeros(steps, n, dtype=torch.long, device=device)
+    states = torch.zeros(steps, n, PRIVILEGED_STATE, device=device)
 
     observation_dict = env.reset(seed=seed)
     observation, critic_observation = observation_dict["policy"], observation_dict["critic"]
     start = time.perf_counter()
     iteration = 0
+    evaluated_scenarios = env.task.scenarios
     while time.perf_counter() - start < budget_s:
         iteration += 1
+        progress = min(1.0, (time.perf_counter() - start) / (config.curriculum_fraction * budget_s))
+        env.task.scenarios = curriculum_scenarios(evaluated_scenarios, config, progress)
         episode_success: list[Tensor] = []
         with torch.no_grad():
             for t in range(steps):
                 model.norm.update(observation)
+                state = privileged_state(critic_observation, obs_dim)
+                model.state_norm.update(state)
+                states[t] = model.state_norm(state)
+                model.critic_norm.update(critic_observation)
                 normalised = model.norm(observation)
+                critic_normalised = model.critic_norm(critic_observation)
                 dist = model.dist(normalised)
                 action = dist.sample()
                 scenario = scenario_index(critic_observation)
-                value = model.value(normalised, scenario)
+                value = model.value(critic_normalised, scenario)
+                critic_observations[t] = critic_normalised
                 result = env.step(action)
                 observations[t], actions[t], values[t], scenarios[t] = normalised, action, value, scenario
                 log_probs[t] = dist.log_prob(action).sum(-1)
@@ -167,7 +230,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 if "episode" in result.info:
                     episode_success.append(result.info["episode"]["success"])
                 observation, critic_observation = result.obs["policy"], result.obs["critic"]
-            next_value = model.value(model.norm(observation), scenario_index(critic_observation))
+            next_value = model.value(model.critic_norm(critic_observation), scenario_index(critic_observation))
             advantages = torch.zeros_like(rewards)
             running = torch.zeros_like(next_value)
             for t in reversed(range(steps)):
@@ -181,7 +244,9 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
         batch = steps * n
         flat = (
             scenarios.reshape(batch),
+            states.reshape(batch, -1),
             observations.reshape(batch, -1),
+            critic_observations.reshape(batch, -1),
             actions.reshape(batch, -1),
             log_probs.reshape(batch),
             advantages.reshape(batch),
@@ -193,15 +258,18 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             permutation = torch.randperm(batch, device=device)
             for i in range(config.minibatches):
                 index = permutation[i * minibatch : (i + 1) * minibatch]
-                scenario_b, obs_b, act_b, old_log_prob, adv_b, ret_b = (x[index] for x in flat)
-                dist = model.dist(obs_b)
+                scenario_b, state_b, obs_b, critic_obs_b, act_b, old_log_prob, adv_b, ret_b = (x[index] for x in flat)
+                dist, aux = model.dist_and_aux(obs_b)
+                aux_loss = (aux - state_b).pow(2).mean()
                 log_ratio = dist.log_prob(act_b).sum(-1) - old_log_prob
                 ratio = log_ratio.exp()
                 adv_b = (adv_b - adv_b.mean()) / (adv_b.std() + 1e-8)
                 policy_loss = -torch.min(ratio * adv_b, ratio.clamp(1 - config.clip, 1 + config.clip) * adv_b).mean()
-                value_loss = (model.value(obs_b, scenario_b) - ret_b).pow(2).mean()
+                value_loss = (model.value(critic_obs_b, scenario_b) - ret_b).pow(2).mean()
                 entropy = dist.entropy().sum(-1).mean()
-                loss = policy_loss + config.vf_coef * value_loss - config.ent_coef * entropy
+                loss = (
+                    policy_loss + config.vf_coef * value_loss - config.ent_coef * entropy + config.aux_coef * aux_loss
+                )
                 if not torch.isfinite(loss):
                     raise FloatingPointError("non-finite loss")
                 optimizer.zero_grad()
@@ -227,6 +295,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             "state_dict": model.state_dict(),
             "config": asdict(config),
             "obs_dim": obs_dim,
+            "critic_dim": critic_dim,
             "act_dim": task_env.ACTION_DIM,
         },
         os.path.join(out_dir, "policy.pt"),
