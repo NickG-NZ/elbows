@@ -132,6 +132,10 @@ gives 69.7 (kept) and a 512x4 LN critic ~70.2 (twice, +0.5, under the bar). Roll
 512-512-256 lost at 20 min and won at 40). Promotion skipped: the new arch lane's first run is this lane best (7853265e) at the 80-min budget, and it owns
 bigger architectures at long budgets. This lane stays on the 40-min proxy.
 
+- 87689f6a discard 70.78 +- 0.48 (+1.10): SiLU instead of ELU with LayerNorm (256x4 on lane best). tip 16.0 (best
+  yet, fell 83), roll 78.9, wobble 90.7, still 97.6. With LN, SiLU no longer destabilises rolls. Next: combine with
+  the 512x4 LN critic (+0.6 twice).
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
