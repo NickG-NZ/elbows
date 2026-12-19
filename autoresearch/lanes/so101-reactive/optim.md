@@ -18,7 +18,9 @@
 
 - a7622420 below bar 65.2 (seeds 66.0/64.4; bar 65.6): action-std floor 0.05. Roll up (71/67 vs base 63.5), tip ~5,
   wobble 91, still 97. Std hits the floor by ~30 min; training success stays low (0.13 vs 0.42) but the deterministic
-  eval is fine. +1.1 over baseline: suggestive, under the bar. Reverted; trying a stronger floor next.
+  eval is fine. +1.1 over baseline: suggestive, under the bar.
+- 83a2260f discard 60.9+-4.4: action-std floor 0.1. Worse and noisy (roll 61, still 93): too much noise. 0.05 is
+  about the useful end.
 
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
@@ -30,6 +32,11 @@ wobbles. Runs are compared only within one task version. v2 baseline 64.13 +- 1.
 Old-version cross-lane: size 512-512-256 +3.0 (only clear gain), asym critic noise, history worse, my separate optimisers worse.
 
 ## Current beliefs
+(2026-12-19, v2) Size lane's 512-512-256 (67.1) is the only result above the bar. My ideas so far: separate
+optimisers hurt (actor LR runs too high without the critic's KL coupling), failure weighting wastes samples on
+barely-learnable tips, std floor 0.05 is a small (+1) maybe-gain helping rolls. Next: stack the floor on 512-512-256
+(bar 68.6). Tip stays ~3-6 everywhere: optimiser/exploration knobs are not what limits it.
+
 NOISE: main's unmodified baseline scored 50.9 and my unmodified rerun 38.6, so one-seed 20-min proxy runs differ by ~12
 points; min_improvement 2.0 is far below that. Keep/discard on these runs is not meaningful. Lanes paused until the
 task gets more seeds per run and a new noise floor. Exp 1's +9 is suggestive (false interventions 21% -> 2% is a large,
