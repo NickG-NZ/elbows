@@ -2,6 +2,7 @@
 
 ## Log
 - 58e2562 keep 69.78 (bar): critic lane best 12f34e2f unchanged at long (80 min x 2: 69.9, 69.6). roll 80, tip 11, wobble 90, still 98. ~757 iterations (6.4 s each); 40 min gave 69.4, so the plain 512-512-256 MLP has plateaued: more time alone buys ~0.4
+- 66b6e24 discard 60.99 (63.1, 58.9): SimBa whole, actor 256x2 blocks, critic 512x2, AdamW wd 1e-2, 5.3M params. Starved of updates, not worse per update: the update step took 10.8 s against ~1.8 s (rollout 4.6 s), so 313 iterations against 757, and the curve was still climbing ~7 points per 10 min at the end (41 -> 49 -> 59, 47 -> 56 -> 63). Curve dips at 30-60 min (wobble/still fall to ~55-70 while it learns to reach) then recovers
 
 ## Current beliefs
 Starting from the critic lane's best (12f34e2f: asymmetric critic + actor aux state regression, 512-512-256 ELU,
