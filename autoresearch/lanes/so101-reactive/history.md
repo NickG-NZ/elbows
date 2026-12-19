@@ -29,6 +29,9 @@ separate optimisers worse.
 
 - 88359a9 discard 62.1 +- 0.0 (v2): compact history for the actor only, critic on current obs. roll 59.5, tip 1.5
   (fell 98.2), wobble 89.8, still 97.4. Same as with critic history: the critic's input is not the problem.
+- 6f7f9e2 discard 55.7 +- 0.4 (v2): recurrent actor (encoder 256 -> GRUCell 128 -> head on both, BPTT over 32-step
+  rollouts, state zeroed on reset), MLP critic. roll 38.7, tip 1.2 (fell 98.3), wobble 87.3, still 95.7. 475 iters.
+  Stable (KL ~0.013) but slower: training success still rising at the end. Not competitive at 40 min.
 
 ## Current beliefs
 (2026-12-19, after 4 v2 runs) Feed-forward observation history does not help this task under PPO: compact stack
@@ -39,3 +42,7 @@ carries the object's (delayed) velocity and angular velocity, so what history ad
 be what limits the score; the extra inputs make learning harder within 40 min. Remaining untested form: a recurrent
 actor (GRU) with a feed-forward path, so it can't be worse than the MLP in principle. After that, history is a dead
 end here unless the observation loses its velocities (e.g. a real tracker giving positions only).
+GRU result (55.7) confirms it. Why, in principle: the observed state is nearly Markov. Tilt, angular velocity and
+the object's (observed, noisy) size determine whether it falls, and gravity-driven acceleration is a function of that
+state. What history could add is the per-episode delay (not identifiable without contact) and latent physics
+(rolling friction, mass, damping), which need longer windows than 0.1-0.2 s to show up in the motion.
