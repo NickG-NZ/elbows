@@ -102,6 +102,10 @@ collapse). Width past 256 adds nothing at 3 layers. Both actor and critic benefi
 (SiLU), LayerNorm, TF32 and a lower KL target are all within the noise bar. Tips stay at 3-10% whatever the network:
 not a capacity problem. Open question: does LayerNorm make 4 layers trainable (deep RL nets usually need it)?
 
+- 0c06b784 discard 68.39 +- 0.15 (+1.24, under the 1.5 bar; highest score of any lane so far): hidden 256x4 +
+  LayerNorm. roll 76.2, tip 10.0 (fell 89), wobble 89.8, still 97.5; ~411 iterations. LayerNorm makes depth
+  trainable (4 layers: 51.3 without, 68.4 with) and keeps its tip gain without losing rolls. Next: deeper with LN.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
