@@ -33,6 +33,7 @@ above are v1 and not comparable. Waiting for the new v2 baseline bar.
 - discard 68.2 +- 2.0 (+0.9; seeds 66.8/69.6): aux exact object state regression only, coef 0.1. roll 77.2, tip 8.4 +- 5.2 (fell 90.9%), wobble 89.8, still 97.4. Best of my runs with asym (68.1); dropping the scenario CE removed the roll cost.
 - 12f34e2 KEEP 69.4 +- 0.6 (+2.1; seeds 69.8/68.9): asym critic on the critic obs + actor aux exact object state regression (coef 0.1), 512-512-256 + per-scenario heads. roll 79.9, tip 10.7 +- 3.2 (fell 88.7%), wobble 89.3, still 97.5, false int 0.8. New global best. Privileged info on both sides: the critic for roll, the actor's representation for tip.
 - b860a43 discard 68.9 +- 0.5 (-0.4): aux targets + true half-extents and mass (19). roll 76.9, tip 10.5, wobble 90.4, still 97.9. Size/mass add nothing.
+- 726a3f3 discard 68.9 +- 0.9 (-0.4): aux + exact object state 10 steps ahead (masked at episode ends). tip 12.9 +- 2.0 (best yet, fell 86.1%), roll 75.0 (-4.9), wobble 91.0, still 96.9. (First attempt REJECTED: main changed the task hash; merged main and reran.) Same tip-up/roll-down trade as the stronger aux.
 
 ## Current beliefs
 Best: 69.4 = asym critic (critic obs) + actor aux exact-object-state regression on 512-512-256 + heads. The
