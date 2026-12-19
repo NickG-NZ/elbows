@@ -48,6 +48,8 @@ def cmd_run(a: argparse.Namespace) -> int:
         "branch": git("rev-parse", "--abbrev-ref", "HEAD"),
         "description": a.message,
         "profile": a.profile,
+        "budget_s": profile.budget_s,
+        "seeds": profile.seeds,
         "backend": backend,
     }
 
@@ -95,7 +97,8 @@ def cmd_run(a: argparse.Namespace) -> int:
     (task.dir / "run.log").write_text(out.log)
 
     value = out.metrics.get(task.metric)
-    prev = ledger.best(task.metric, task.goal, lane)
+    setting = {"budget_s": profile.budget_s, "seeds": profile.seeds}
+    prev = ledger.best(task.metric, task.goal, lane, setting)
     prev_v = prev["metrics"][task.metric] if prev else None
     if out.status != "ok" or value is None:
         status = out.status if out.status != "ok" else "crash"
@@ -107,7 +110,7 @@ def cmd_run(a: argparse.Namespace) -> int:
         {**base, "status": status, "metrics": out.metrics, "hidden": out.hidden, "seconds": round(out.seconds, 1)}
     )
 
-    glob = ledger.best(task.metric, task.goal)
+    glob = ledger.best(task.metric, task.goal, setting=setting)
     print(f"run {rec['id']}  task={task.name} lane={lane} commit={commit} profile={a.profile} backend={backend}")
     print("  " + "  ".join(f"{k}={fmt(v)}" for k, v in out.metrics.items()) or "  (no metrics)")
     print(
