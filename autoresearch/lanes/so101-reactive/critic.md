@@ -24,13 +24,15 @@ above are v1 and not comparable. Waiting for the new v2 baseline bar.
 - e9467c2 not-kept 64.5 +- 0.5 (v2): per-scenario value heads (4 outputs, true scenario selects), 256x256 symmetric critic. roll 68.0 (+4.5 vs baseline), tip 2.4 (fell 97%), wobble 90.4, still 97.3, false int 0.9. ar said KEEP vs my 62.3, below my 65.6 bar: reverted. Heads help roll; tip remains noise-level.
 - 5fa47e4 keep 67.3 +- 0.5 (v2): per-scenario value heads + 512-512-256 actor/critic (size lane's net). roll 76.5, tip 4.9 (fell 94.6%), wobble 89.6, still 98.0. Clears 65.6, but equals size lane's 67.1 (roll 75.6, tip 5.1, wobble 90.3, still 97.6): heads add ~nothing once nets are big. 383 iters (vs ~545 at 256x256).
 - c47ae5d discard 68.1 +- 0.4 (+0.9): asym critic (critic obs, own running norm) + heads, 512-512-256, shared optimiser. roll 79.6 (+3.1), tip 6.2, wobble 89.2, still 97.4. Consistent small roll gain; below the 1.5 floor.
+- a1cefd2 discard 67.1 +- 0.5 (-0.2): per-scenario PopArt on the value heads (normalised targets, output-preserving head rescale), 512 sym critic. roll 75.0 (-1.5), tip 6.8 (+1.9, fell 92.7%), wobble 89.3, still 97.1.
+- 09220d0 discard 67.4 +- 0.9 (+0.2): asym critic obs + PopArt heads combined. roll 77.6, tip 5.0, wobble 90.0, still 97.0. The near-misses didn't add.
+- 1011414 discard 65.6 +- 0.4 (-1.6): asym critic 1024-1024-512 (bigger than the 512-512-256 actor) + heads. 276 iters vs 383 (-28%); roll 71.2 +- 5.1. A bigger critic costs more throughput than it gives.
+- f47185f discard 67.1 +- 0.5 (-0.2): GAE lambda 0.98. tip 7.4 (+2.5, best tip so far, fell 91.8%), roll 75.2 (-1.3), wobble 88.3, still 97.5. Same tip-up/roll-down trade as PopArt.
 
 ## Current beliefs
-v2 numbers (40 min x 2): the size lane's 512-512-256 nets are the only big gain (64.1 -> 67.1). On top of them, my critic
-changes are small and positive on roll (heads +0.9 roll, asym obs +3 roll) but within noise in total; wobble/still
-are saturated (~90/97, the held arm gets ~99 on both: the remaining wobble loss is touching) and tip is ~5% with
-94% falling, no better than holding still. Tip carries 25% of the score and is where any real gain must come from.
-Critic-side levers for tip: privileged info reduces advantage noise but the actor still has to find a catch
-(scripted expert: open-gripper propping on falls toward the arm, ~9-27%). Next: (a) asym critic + heads + more
-tip in training (scenario weights) so the better critic gets more tip samples; (b) gamma/lambda for short tip
-episodes; (c) wobble touching penalty is already there; check whether value heads for tip are learning at all.
+All lanes sit at 67-68 on v2 with 512-512-256 nets; every critic-side change I tried on top (heads, asym obs,
+PopArt, both, a bigger critic, lambda 0.98) lands within +-1, except the bigger critic (throughput loss). Value
+estimation is not the bottleneck. Tip is ~5-7% (scripted expert ceiling ~9-27%), so at most ~+5 there; roll 76
+(catch-roll alone 83-89) and wobble 89 / still 97 (held arm ~99) are the other headroom. Training draws 0.4/0.4/0.1/0.1
+while eval weighs scenarios equally: try equal training weights (the clean version of the failed per-scenario
+advantage normalisation).

@@ -133,7 +133,8 @@ def adapt_learning_rate(optimizer: torch.optim.Optimizer, kl: float, config: Con
 def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     torch.manual_seed(seed)
     device = task_env.device()
-    env = task_env.make_env(config.num_envs, seed)
+    # Train on the scenario shares the evaluation weighs equally (the task's default draws 0.4/0.4/0.1/0.1).
+    env = task_env.make_env(config.num_envs, seed, task_env.eval_task_kwargs())
     obs_dim = env.spec.observations["policy"].shape[0]
     model = ActorCritic(obs_dim, task_env.ACTION_DIM, config).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=config.lr)
