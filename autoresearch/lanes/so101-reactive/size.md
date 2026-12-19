@@ -64,6 +64,11 @@ Next: TF32 + LayerNorm together; then a lower actor LR at 512; then 768-wide wit
 - b947631c discard 67.14 +- 0.37 (+0.0): TF32 + LayerNorm at 512-512-256. tip 10.1 (LN's tip gain holds), roll 71.5
   (lower), ~397 iterations per seed. TF32's extra iterations don't add on top of LN; LN trades rolls for tips.
 
+- de530127 discard 66.08 +- 0.27: desired KL 0.005 (the meaningful "lower actor LR" under the KL-adaptive LR, which
+  otherwise undoes an actor LR scale). roll 68.6, tip 7.6. LR settled ~1-3e-4; slower learning loses rolls.
+- Sideways (after ~7 v2 runs): all lanes plateau at 67-68 on top of 512-512-256 (critic per-scenario heads 67.26,
+  optim std floor 67.16, entropy 0.005 68.36 discard). Tips (5-10%) are everyone's bottleneck.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
