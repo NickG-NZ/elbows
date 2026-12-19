@@ -1,8 +1,21 @@
-"""Train a reactive SO-101 policy with PPO within the time budget, and save it for eval.py. Editable.
+"""Train a reactive SO-101 policy with FastSAC within the time budget, and save it for eval.py. Editable.
 
-Baseline: elbows_learn's PPO as `so101_reactive_ppo_v3` runs it. 16,384 MuJoCo Warp worlds, 32-step rollouts,
-5 epochs of 4 minibatches, a 256x256 ELU actor and critic on the "policy" observation (running mean/std
-normalisation), a learning rate adapted to hold the approximate KL near 0.01, entropy bonus 0.001.
+FastSAC as in holosoma (github.com/amazon-far/holosoma; Seo et al. 2025, arXiv 2512.01996), its whole-body-tracking
+settings: 4,096 MuJoCo Warp worlds, a GPU replay buffer of 1,024 steps per world, 4 critic updates per environment
+step on batches of 8,192 with an actor update every second one, a tanh-Gaussian actor (512-256-128, LayerNorm, SiLU,
+std at most 1) on the "policy" observation, two distributional (C51) critics (768-384-192) on the "critic"
+observation, each trained against its own target network and averaged for the actor, an auto-tuned temperature
+starting at 0.001, AdamW (weight decay 0.001, betas 0.9/0.95), bfloat16 autocast, no gradient clipping.
+
+What differs from the reference, and why:
+- Actions here are already normalised joint targets in [-1, 1], so the action scale is 1. The reference measures
+  entropy in its scaled action space (several units per joint), so its target entropy is restated per action
+  dimension in ours (`target_entropy_per_dim`).
+- Rewards are not scaled by the control step, so the value support is [-10, 100] instead of [-20, 20].
+- The environment resets inside `step` and returns no final observation. Time-outs bootstrap from the observation
+  before the step (20 ms earlier) in place of the one after it; terminations do not bootstrap.
+- Observation statistics are updated from the rollout rather than from replay batches.
+- No torch.compile; losses are computed in float32 outside the autocast region.
 
 Contract with eval.py: write `$AR_OUT_DIR/policy.pt`, and define `load_policy(path, device)` returning an object with
 `act(observation)` (the "policy" observation, [n, 54] -> actions [n, 6]) and `reset(env_ids)`. Train within
@@ -11,6 +24,7 @@ Contract with eval.py: write `$AR_OUT_DIR/policy.pt`, and define `load_policy(pa
 
 from __future__ import annotations
 
+import copy
 import math
 import os
 import time
@@ -18,35 +32,46 @@ from dataclasses import asdict, dataclass
 
 import env as task_env
 import torch
+import torch.nn.functional as F
 from torch import Tensor, nn
+
+NUM_SCENARIOS = 4
+SCENARIO_NAMES = ("roll", "tip", "wobble", "still")
 
 
 @dataclass
 class Config:
-    num_envs: int = 16384
-    rollout_steps: int = 32
-    epochs: int = 5
-    minibatches: int = 4
+    num_envs: int = 4096
+    buffer_steps: int = 1024  # per world
+    batch_size: int = 8192
+    learning_starts: int = 10  # environment steps before the first update
+    updates_per_step: int = 4
+    policy_frequency: int = 2  # critic updates per actor update
     gamma: float = 0.99
-    gae_lambda: float = 0.95
-    clip: float = 0.2
-    lr: float = 1e-3
-    desired_kl: float = 0.01
-    lr_bounds: tuple[float, float] = (1e-5, 1e-2)
-    ent_coef: float = 0.001
-    vf_coef: float = 0.5
-    max_grad_norm: float = 1.0
-    hidden: tuple[int, ...] = (256, 256)
-    init_log_std: float = -1.0
+    tau: float = 0.05
+    lr: float = 3e-4
+    weight_decay: float = 0.001
+    adam_betas: tuple[float, float] = (0.9, 0.95)
+    actor_hidden: int = 512
+    critic_hidden: int = 768
+    num_q_networks: int = 2
+    num_atoms: int = 251
+    v_min: float = -10.0
+    v_max: float = 100.0
+    alpha_init: float = 0.001
+    target_entropy_per_dim: float = -2.0
+    log_std_min: float = -5.0
+    log_std_max: float = 0.0
+    log_interval: int = 500  # environment steps
 
 
 class RunningNorm(nn.Module):
-    def __init__(self, dim: int, eps: float = 1e-8):
+    def __init__(self, dim: int, eps: float = 1e-2):
         super().__init__()
         self.eps = eps
         self.register_buffer("mean", torch.zeros(dim))
         self.register_buffer("var", torch.ones(dim))
-        self.register_buffer("count", torch.tensor(eps))
+        self.register_buffer("count", torch.tensor(0.0))
 
     @torch.no_grad()
     def update(self, x: Tensor) -> None:
@@ -59,48 +84,130 @@ class RunningNorm(nn.Module):
         self.count = total
 
     def forward(self, x: Tensor) -> Tensor:
-        return ((x - self.mean) / torch.sqrt(self.var + self.eps)).clamp(-10, 10)
+        return (x - self.mean) / (torch.sqrt(self.var) + self.eps)
 
 
-def mlp(inputs: int, hidden: tuple[int, ...], outputs: int, out_gain: float) -> nn.Sequential:
+def trunk(inputs: int, widths: tuple[int, ...]) -> nn.Sequential:
     layers: list[nn.Module] = []
     width = inputs
-    for size in hidden:
-        layers += [nn.Linear(width, size), nn.ELU()]
+    for size in widths:
+        layers += [nn.Linear(width, size), nn.LayerNorm(size), nn.SiLU()]
         width = size
-    layers.append(nn.Linear(width, outputs))
-    for layer in layers:
-        if isinstance(layer, nn.Linear):
-            nn.init.orthogonal_(layer.weight, gain=math.sqrt(2))
-            nn.init.zeros_(layer.bias)
-    nn.init.orthogonal_(layers[-1].weight, gain=out_gain)
     return nn.Sequential(*layers)
 
 
-class ActorCritic(nn.Module):
+class Actor(nn.Module):
+    """A tanh-squashed Gaussian policy on the normalised "policy" observation."""
+
     def __init__(self, obs_dim: int, act_dim: int, config: Config):
         super().__init__()
+        hidden = config.actor_hidden
+        self.log_std_min, self.log_std_max = config.log_std_min, config.log_std_max
         self.norm = RunningNorm(obs_dim)
-        self.actor = mlp(obs_dim, config.hidden, act_dim, out_gain=0.01)
-        self.critic = mlp(obs_dim, config.hidden, 1, out_gain=1.0)
-        self.log_std = nn.Parameter(torch.full((act_dim,), config.init_log_std))
+        self.net = trunk(obs_dim, (hidden, hidden // 2, hidden // 4))
+        self.mean_head = nn.Linear(hidden // 4, act_dim)
+        self.log_std_head = nn.Linear(hidden // 4, act_dim)
+        for head in (self.mean_head, self.log_std_head):
+            nn.init.zeros_(head.weight)
+            nn.init.zeros_(head.bias)
 
-    def dist(self, x: Tensor) -> torch.distributions.Normal:
-        return torch.distributions.Normal(self.actor(x), self.log_std.exp().expand(x.shape[0], -1))
+    def forward(self, normalised: Tensor) -> tuple[Tensor, Tensor]:
+        """The Gaussian's mean and log std before squashing, in float32."""
+        features = self.net(normalised)
+        mean = self.mean_head(features).float()
+        squashed = torch.tanh(self.log_std_head(features).float())
+        log_std = self.log_std_min + 0.5 * (self.log_std_max - self.log_std_min) * (squashed + 1)
+        return mean, log_std
 
-    def value(self, x: Tensor) -> Tensor:
-        return self.critic(x).squeeze(-1)
+    def sample(self, normalised: Tensor) -> tuple[Tensor, Tensor]:
+        """A reparameterised action in [-1, 1] and its log probability."""
+        mean, log_std = self(normalised)
+        dist = torch.distributions.Normal(mean, log_std.exp())
+        raw_action = dist.rsample()
+        action = torch.tanh(raw_action)
+        log_prob = dist.log_prob(raw_action) - torch.log(1 - action.pow(2) + 1e-6)
+        return action, log_prob.sum(-1)
+
+
+class Critic(nn.Module):
+    """Independent distributional (C51) Q-networks on the normalised "critic" observation and the action."""
+
+    def __init__(self, critic_dim: int, act_dim: int, config: Config):
+        super().__init__()
+        hidden = config.critic_hidden
+        self.v_min, self.v_max, self.num_atoms = config.v_min, config.v_max, config.num_atoms
+        self.networks = nn.ModuleList(
+            nn.Sequential(
+                trunk(critic_dim + act_dim, (hidden, hidden // 2, hidden // 4)),
+                nn.Linear(hidden // 4, config.num_atoms),
+            )
+            for _ in range(config.num_q_networks)
+        )
+        self.register_buffer("support", torch.linspace(config.v_min, config.v_max, config.num_atoms))
+
+    def forward(self, critic_normalised: Tensor, action: Tensor) -> Tensor:
+        """Logits over the support, [num_q, batch, atoms], in float32."""
+        inputs = torch.cat([critic_normalised, action], dim=-1)
+        return torch.stack([network(inputs) for network in self.networks]).float()
+
+    def value(self, probabilities: Tensor) -> Tensor:
+        return (probabilities * self.support).sum(-1)
+
+    def projection(self, next_logits: Tensor, reward: Tensor, bootstrap: Tensor, discount: float) -> Tensor:
+        """Each network's next-state distribution, shifted by the reward and discount and put back on the support."""
+        delta_z = (self.v_max - self.v_min) / (self.num_atoms - 1)
+        target_z = reward[:, None] + bootstrap[:, None] * discount * self.support
+        position = (target_z.clamp(self.v_min, self.v_max) - self.v_min) / delta_z
+        lower, upper = position.floor().long(), position.ceil().long()
+        on_atom = upper == lower
+        at_bottom = lower == 0
+        lower = torch.where(on_atom & ~at_bottom, lower - 1, lower)
+        upper = torch.where(on_atom & at_bottom, upper + 1, upper)
+        next_probabilities = F.softmax(next_logits, dim=-1)
+        projected = torch.zeros_like(next_probabilities)
+        projected.scatter_add_(-1, lower.expand_as(projected), next_probabilities * (upper - position))
+        projected.scatter_add_(-1, upper.expand_as(projected), next_probabilities * (position - lower))
+        return projected
+
+
+class ReplayBuffer:
+    """The last `steps` transitions of every world, on the device. Observations are stored unnormalised."""
+
+    def __init__(self, num_envs: int, steps: int, obs_dim: int, critic_dim: int, act_dim: int, device: torch.device):
+        self.num_envs, self.steps, self.count = num_envs, steps, 0
+        self.fields = {
+            "observation": torch.zeros(num_envs, steps, obs_dim, device=device),
+            "critic_observation": torch.zeros(num_envs, steps, critic_dim, device=device),
+            "next_observation": torch.zeros(num_envs, steps, obs_dim, device=device),
+            "next_critic_observation": torch.zeros(num_envs, steps, critic_dim, device=device),
+            "action": torch.zeros(num_envs, steps, act_dim, device=device),
+            "reward": torch.zeros(num_envs, steps, device=device),
+            "bootstrap": torch.zeros(num_envs, steps, device=device),
+        }
+
+    def add(self, **transition: Tensor) -> None:
+        index = self.count % self.steps
+        for name, value in transition.items():
+            self.fields[name][:, index] = value
+        self.count += 1
+
+    def sample(self, batch_size: int) -> dict[str, Tensor]:
+        device = self.fields["reward"].device
+        env_index = torch.randint(0, self.num_envs, (batch_size,), device=device)
+        step_index = torch.randint(0, min(self.count, self.steps), (batch_size,), device=device)
+        return {name: values[env_index, step_index] for name, values in self.fields.items()}
 
 
 class Policy:
-    """The deterministic actor, for eval.py."""
+    """The deterministic actor (the squashed mean), for eval.py."""
 
-    def __init__(self, model: ActorCritic):
-        self.model = model.eval()
+    def __init__(self, actor: Actor):
+        self.actor = actor.eval()
 
     @torch.no_grad()
     def act(self, observation: Tensor) -> Tensor:
-        return self.model.actor(self.model.norm(observation)).clamp(-1, 1)
+        mean, _ = self.actor(self.actor.norm(observation))
+        return torch.tanh(mean)
 
     def reset(self, env_ids: Tensor) -> None:
         pass
@@ -109,117 +216,153 @@ class Policy:
 def load_policy(path: str, device: torch.device) -> Policy:
     checkpoint = torch.load(path, map_location=device, weights_only=False)
     config = Config(**checkpoint["config"])
-    model = ActorCritic(checkpoint["obs_dim"], checkpoint["act_dim"], config)
-    model.load_state_dict(checkpoint["state_dict"])
-    return Policy(model.to(device))
+    actor = Actor(checkpoint["obs_dim"], checkpoint["act_dim"], config)
+    actor.load_state_dict(checkpoint["state_dict"])
+    return Policy(actor.to(device))
 
 
-def adapt_learning_rate(optimizer: torch.optim.Optimizer, kl: float, config: Config) -> None:
-    for group in optimizer.param_groups:
-        if kl > 2 * config.desired_kl:
-            group["lr"] = max(group["lr"] / 1.5, config.lr_bounds[0])
-        elif kl < config.desired_kl / 2:
-            group["lr"] = min(group["lr"] * 1.5, config.lr_bounds[1])
+def scenario_index(critic_observation: Tensor) -> Tensor:
+    """The scenario from the critic observation's one-hot label, which sits before its last entry (standing)."""
+    return critic_observation[:, -1 - NUM_SCENARIOS : -1].argmax(-1)
 
 
 def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     torch.manual_seed(seed)
+    torch.set_float32_matmul_precision("high")
     device = task_env.device()
+    use_cuda = device.type == "cuda"
     env = task_env.make_env(config.num_envs, seed)
     obs_dim = env.spec.observations["policy"].shape[0]
-    model = ActorCritic(obs_dim, task_env.ACTION_DIM, config).to(device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=config.lr)
-    steps, n = config.rollout_steps, config.num_envs
-    observations = torch.zeros(steps, n, obs_dim, device=device)
-    actions = torch.zeros(steps, n, task_env.ACTION_DIM, device=device)
-    log_probs, rewards, dones, values = (torch.zeros(steps, n, device=device) for _ in range(4))
+    critic_dim = env.spec.observations["critic"].shape[0]
+    act_dim = task_env.ACTION_DIM
 
-    observation = env.reset(seed=seed)["policy"]
-    start = time.perf_counter()
-    iteration = 0
-    while time.perf_counter() - start < budget_s:
-        iteration += 1
-        episode_success: list[Tensor] = []
-        with torch.no_grad():
-            for t in range(steps):
-                model.norm.update(observation)
-                normalised = model.norm(observation)
-                dist = model.dist(normalised)
-                action = dist.sample()
-                value = model.value(normalised)
-                result = env.step(action)
-                observations[t], actions[t], values[t] = normalised, action, value
-                log_probs[t] = dist.log_prob(action).sum(-1)
-                # Time limits are bootstrapped with the value of the pre-step state.
-                rewards[t] = result.reward + config.gamma * value * result.truncated.float()
-                dones[t] = (result.terminated | result.truncated).float()
-                if "episode" in result.info:
-                    episode_success.append(result.info["episode"]["success"])
-                observation = result.obs["policy"]
-            next_value = model.value(model.norm(observation))
-            advantages = torch.zeros_like(rewards)
-            running = torch.zeros_like(next_value)
-            for t in reversed(range(steps)):
-                nonterminal = 1.0 - dones[t]
-                delta = rewards[t] + config.gamma * next_value * nonterminal - values[t]
-                running = delta + config.gamma * config.gae_lambda * nonterminal * running
-                advantages[t] = running
-                next_value = values[t]
-            returns = advantages + values
+    actor = Actor(obs_dim, act_dim, config).to(device)
+    critic = Critic(critic_dim, act_dim, config).to(device)
+    critic_target = copy.deepcopy(critic).requires_grad_(False)
+    critic_norm = RunningNorm(critic_dim).to(device)
+    log_alpha = torch.tensor([math.log(config.alpha_init)], device=device, requires_grad=True)
+    target_entropy = config.target_entropy_per_dim * act_dim
 
-        batch = steps * n
-        flat = (
-            observations.reshape(batch, -1),
-            actions.reshape(batch, -1),
-            log_probs.reshape(batch),
-            advantages.reshape(batch),
-            returns.reshape(batch),
+    def optimiser(parameters, weight_decay: float) -> torch.optim.AdamW:
+        return torch.optim.AdamW(
+            parameters, lr=config.lr, weight_decay=weight_decay, betas=config.adam_betas, fused=use_cuda
         )
-        minibatch = batch // config.minibatches
-        kl_sum, updates = 0.0, 0
-        for _ in range(config.epochs):
-            permutation = torch.randperm(batch, device=device)
-            for i in range(config.minibatches):
-                index = permutation[i * minibatch : (i + 1) * minibatch]
-                obs_b, act_b, old_log_prob, adv_b, ret_b = (x[index] for x in flat)
-                dist = model.dist(obs_b)
-                log_ratio = dist.log_prob(act_b).sum(-1) - old_log_prob
-                ratio = log_ratio.exp()
-                adv_b = (adv_b - adv_b.mean()) / (adv_b.std() + 1e-8)
-                policy_loss = -torch.min(ratio * adv_b, ratio.clamp(1 - config.clip, 1 + config.clip) * adv_b).mean()
-                value_loss = (model.value(obs_b) - ret_b).pow(2).mean()
-                entropy = dist.entropy().sum(-1).mean()
-                loss = policy_loss + config.vf_coef * value_loss - config.ent_coef * entropy
-                if not torch.isfinite(loss):
-                    raise FloatingPointError("non-finite loss")
-                optimizer.zero_grad()
-                loss.backward()
-                nn.utils.clip_grad_norm_(model.parameters(), config.max_grad_norm)
-                optimizer.step()
-                with torch.no_grad():
-                    kl = ((ratio - 1) - log_ratio).mean().item()
-                adapt_learning_rate(optimizer, kl, config)
-                kl_sum += kl
+
+    actor_optimiser = optimiser(actor.parameters(), config.weight_decay)
+    critic_optimiser = optimiser(critic.parameters(), config.weight_decay)
+    alpha_optimiser = optimiser([log_alpha], 0.0)
+    buffer = ReplayBuffer(config.num_envs, config.buffer_steps, obs_dim, critic_dim, act_dim, device)
+
+    def autocast() -> torch.autocast:
+        return torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_cuda)
+
+    def update_critic(batch: dict[str, Tensor]) -> dict[str, Tensor]:
+        observation = critic_norm(batch["critic_observation"])
+        next_observation = critic_norm(batch["next_critic_observation"])
+        alpha = log_alpha.exp()
+        with torch.no_grad(), autocast():
+            next_action, next_log_prob = actor.sample(actor.norm(batch["next_observation"]))
+            next_logits = critic_target(next_observation, next_action)
+        with torch.no_grad():
+            bootstrap = batch["bootstrap"]
+            soft_reward = batch["reward"] - config.gamma * bootstrap * alpha * next_log_prob
+            target = critic_target.projection(next_logits, soft_reward, bootstrap, config.gamma)
+        with autocast():
+            logits = critic(observation, batch["action"])
+        critic_loss = -(target * F.log_softmax(logits, dim=-1)).sum(-1).mean(1).sum(0)
+        critic_optimiser.zero_grad(set_to_none=True)
+        critic_loss.backward()
+        critic_optimiser.step()
+
+        alpha_loss = (-log_alpha.exp() * (next_log_prob + target_entropy)).mean()
+        alpha_optimiser.zero_grad(set_to_none=True)
+        alpha_loss.backward()
+        alpha_optimiser.step()
+
+        with torch.no_grad():
+            for target_parameter, parameter in zip(critic_target.parameters(), critic.parameters(), strict=True):
+                target_parameter.lerp_(parameter, config.tau)
+        return {
+            "critic_loss": critic_loss.detach(),
+            "q": critic_target.value(target).mean(),
+            "entropy": -next_log_prob.mean(),
+        }
+
+    def update_actor(batch: dict[str, Tensor]) -> Tensor:
+        critic.requires_grad_(False)
+        with autocast():
+            action, log_prob = actor.sample(actor.norm(batch["observation"]))
+            logits = critic(critic_norm(batch["critic_observation"]), action)
+        q_value = critic.value(F.softmax(logits, dim=-1)).mean(0)
+        actor_loss = (log_alpha.exp().detach() * log_prob - q_value).mean()
+        actor_optimiser.zero_grad(set_to_none=True)
+        actor_loss.backward()
+        actor_optimiser.step()
+        critic.requires_grad_(True)
+        return actor_loss.detach()
+
+    observation_dict = env.reset(seed=seed)
+    observation, critic_observation = observation_dict["policy"], observation_dict["critic"]
+    episodes = torch.zeros(NUM_SCENARIOS, device=device)
+    successes = torch.zeros(NUM_SCENARIOS, device=device)
+    stats: dict[str, Tensor] = {}
+    start = time.perf_counter()
+    step, updates = 0, 0
+    while time.perf_counter() - start < budget_s:
+        step += 1
+        with torch.no_grad():
+            actor.norm.update(observation)
+            critic_norm.update(critic_observation)
+            with autocast():
+                action, _ = actor.sample(actor.norm(observation))
+            scenario = scenario_index(critic_observation)
+            result = env.step(action)
+            next_observation, next_critic_observation = result.obs["policy"], result.obs["critic"]
+            # The observation after a time-out belongs to the next episode: bootstrap from the one before the step.
+            truncated = result.truncated[:, None]
+            buffer.add(
+                observation=observation,
+                critic_observation=critic_observation,
+                next_observation=torch.where(truncated, observation, next_observation),
+                next_critic_observation=torch.where(truncated, critic_observation, next_critic_observation),
+                action=action,
+                reward=result.reward,
+                bootstrap=(~result.terminated).float(),
+            )
+            if "episode" in result.info:
+                ended = (result.terminated | result.truncated).nonzero().squeeze(-1)
+                episodes.index_add_(0, scenario[ended], torch.ones(len(ended), device=device))
+                successes.index_add_(0, scenario[ended], result.info["episode"]["success"].to(device))
+            observation, critic_observation = next_observation, next_critic_observation
+
+        if step > config.learning_starts:
+            for update in range(config.updates_per_step):
+                batch = buffer.sample(config.batch_size)
+                stats = update_critic(batch)
+                if update % config.policy_frequency == 1 or config.updates_per_step == 1:
+                    stats["actor_loss"] = update_actor(batch)
                 updates += 1
-        if iteration % 20 == 0:
-            success = torch.cat(episode_success).mean().item() if episode_success else float("nan")
+            if not torch.isfinite(stats["critic_loss"]):
+                raise FloatingPointError("non-finite critic loss")
+
+        if step % config.log_interval == 0:
+            rates = " ".join(
+                f"{name} {rate:.3f}" for name, rate in zip(SCENARIO_NAMES, (successes / episodes.clamp(min=1)).tolist())
+            )
+            losses = " ".join(f"{name} {value.item():.3f}" for name, value in stats.items())
             print(
-                f"iter {iteration} minutes {(time.perf_counter() - start) / 60:.1f} steps {iteration * batch:,} "
-                f"success {success:.3f} kl {kl_sum / updates:.4f} lr {optimizer.param_groups[0]['lr']:.2e} "
-                f"std {model.log_std.exp().mean().item():.3f}",
+                f"step {step} minutes {(time.perf_counter() - start) / 60:.1f} transitions {step * config.num_envs:,} "
+                f"updates {updates} success: {rates} alpha {log_alpha.exp().item():.5f} {losses}",
                 flush=True,
             )
+            episodes.zero_()
+            successes.zero_()
     env.close()
     torch.save(
-        {
-            "state_dict": model.state_dict(),
-            "config": asdict(config),
-            "obs_dim": obs_dim,
-            "act_dim": task_env.ACTION_DIM,
-        },
+        {"state_dict": actor.state_dict(), "config": asdict(config), "obs_dim": obs_dim, "act_dim": act_dim},
         os.path.join(out_dir, "policy.pt"),
     )
-    print(f"trained {iteration} iterations in {(time.perf_counter() - start) / 60:.1f} min", flush=True)
+    print(f"trained {step} steps, {updates} updates in {(time.perf_counter() - start) / 60:.1f} min", flush=True)
 
 
 if __name__ == "__main__":
