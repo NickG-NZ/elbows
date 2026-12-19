@@ -11,6 +11,11 @@
   train.py to main's baseline. Lesson: the shared KL-adaptive LR implicitly keeps the actor LR low; a separate actor
   needs a much lower upper bound.
 
+- d372209f below bar 59.6+-0.6 (v2, bar 65.6): failure-weighted scenario sampling (0.5 uniform + 0.5 failure EMA).
+  roll 47.9 (base 63.5), tip 2.9, wobble 89.9, still 97.5. Training-time scores are ~0 while action std > ~0.07
+  (noise keeps the arm from being still), so shares stayed uniform for 20 min; then tip took 0.42, roll 0.29. Tip
+  barely learns, so its extra share is wasted and roll pays. Std 0.20 -> 0.012 by 35 min. Reverted.
+
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
 1 seed) are not comparable. Bar for my first new-setting run: 61.4, else revert train.py to main's baseline.
