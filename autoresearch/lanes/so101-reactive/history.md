@@ -39,6 +39,10 @@ separate optimisers worse.
 - 744bf97 discard 64.9 +- 1.4 (v2; base 67.26): as 27d2ab0 + an input for the fraction of history that is real (not
   reset padding). roll 70.5, tip 5.1 +- 4.3, wobble 87.0, still 96.8, fi 1.5. Tip back to baseline level (noisy),
   roll and wobble lower. No gain.
+- 766e9c5 keep 67.3 +- 0.8 (v2; ar KEEP vs lane 65.6; equals its base 67.26, not above 68.8): critic lane best
+  (512-512-256 + per-scenario heads) with 8,192 worlds instead of 16,384. roll 75.5, tip 5.8, wobble 90.3, still
+  97.8, fi 0.85. 668 iters vs ~390: ~5.5M vs ~6.4M env steps x 32. Same score for ~15% fewer samples and 70% more
+  updates; half the worlds isn't half the sim time. Lane now on the leading base for further runs.
 
 ## Current beliefs
 (2026-12-19, after 7 v2 history runs) Observation history is a dead end for this task as posed. Every form (stacks of
