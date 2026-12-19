@@ -20,6 +20,8 @@ import env as task_env
 import torch
 from torch import Tensor, nn
 
+NUM_SCENARIOS = 4
+
 
 @dataclass
 class Config:
@@ -114,6 +116,22 @@ def load_policy(path: str, device: torch.device) -> Policy:
     return Policy(model.to(device))
 
 
+def scenario_index(critic_observation: Tensor) -> Tensor:
+    """The scenario from the critic observation's one-hot label, which sits before its last entry (standing)."""
+    return critic_observation[:, -1 - NUM_SCENARIOS : -1].argmax(-1)
+
+
+def normalise_per_scenario(advantages: Tensor, scenario: Tensor) -> Tensor:
+    """Normalise advantages within each scenario, so every scenario's policy gradient has the same scale, as the
+    evaluation weighs scenarios equally."""
+    counts = torch.zeros(NUM_SCENARIOS, device=advantages.device).index_add_(0, scenario, torch.ones_like(advantages))
+    sums = torch.zeros_like(counts).index_add_(0, scenario, advantages)
+    means = sums / counts.clamp(min=1)
+    centred = advantages - means[scenario]
+    variances = torch.zeros_like(counts).index_add_(0, scenario, centred**2) / counts.clamp(min=1)
+    return centred / (variances[scenario].sqrt() + 1e-8)
+
+
 def adapt_learning_rate(optimizer: torch.optim.Optimizer, kl: float, config: Config) -> None:
     for group in optimizer.param_groups:
         if kl > 2 * config.desired_kl:
@@ -133,8 +151,10 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     observations = torch.zeros(steps, n, obs_dim, device=device)
     actions = torch.zeros(steps, n, task_env.ACTION_DIM, device=device)
     log_probs, rewards, dones, values = (torch.zeros(steps, n, device=device) for _ in range(4))
+    scenarios = torch.zeros(steps, n, dtype=torch.long, device=device)
 
-    observation = env.reset(seed=seed)["policy"]
+    observation_dict = env.reset(seed=seed)
+    observation, critic_observation = observation_dict["policy"], observation_dict["critic"]
     start = time.perf_counter()
     iteration = 0
     while time.perf_counter() - start < budget_s:
@@ -149,13 +169,14 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 value = model.value(normalised)
                 result = env.step(action)
                 observations[t], actions[t], values[t] = normalised, action, value
+                scenarios[t] = scenario_index(critic_observation)
                 log_probs[t] = dist.log_prob(action).sum(-1)
                 # Time limits are bootstrapped with the value of the pre-step state.
                 rewards[t] = result.reward + config.gamma * value * result.truncated.float()
                 dones[t] = (result.terminated | result.truncated).float()
                 if "episode" in result.info:
                     episode_success.append(result.info["episode"]["success"])
-                observation = result.obs["policy"]
+                observation, critic_observation = result.obs["policy"], result.obs["critic"]
             next_value = model.value(model.norm(observation))
             advantages = torch.zeros_like(rewards)
             running = torch.zeros_like(next_value)
@@ -169,6 +190,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
 
         batch = steps * n
         flat = (
+            scenarios.reshape(batch),
             observations.reshape(batch, -1),
             actions.reshape(batch, -1),
             log_probs.reshape(batch),
@@ -181,11 +203,11 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             permutation = torch.randperm(batch, device=device)
             for i in range(config.minibatches):
                 index = permutation[i * minibatch : (i + 1) * minibatch]
-                obs_b, act_b, old_log_prob, adv_b, ret_b = (x[index] for x in flat)
+                scenario_b, obs_b, act_b, old_log_prob, adv_b, ret_b = (x[index] for x in flat)
                 dist = model.dist(obs_b)
                 log_ratio = dist.log_prob(act_b).sum(-1) - old_log_prob
                 ratio = log_ratio.exp()
-                adv_b = (adv_b - adv_b.mean()) / (adv_b.std() + 1e-8)
+                adv_b = normalise_per_scenario(adv_b, scenario_b)
                 policy_loss = -torch.min(ratio * adv_b, ratio.clamp(1 - config.clip, 1 + config.clip) * adv_b).mean()
                 value_loss = (model.value(obs_b) - ret_b).pow(2).mean()
                 entropy = dist.entropy().sum(-1).mean()
