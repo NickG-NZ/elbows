@@ -54,8 +54,10 @@ def execute(
     cache_dir: str,
     holdout_salt: str,
     wrap: list[str],
+    first_seed: int = 0,
 ) -> Outcome:
-    """Run train+eval for each seed inside `task_dir`. Pure stdlib so it also runs inside Modal."""
+    """Run train+eval for seeds `first_seed` .. `first_seed + seeds - 1` inside `task_dir`. Pure stdlib so it also
+    runs inside Modal."""
     t0 = time.time()
     log_parts: list[str] = []
     visible: list[dict[str, float]] = []
@@ -63,7 +65,7 @@ def execute(
     out_dir = Path(task_dir) / "artifacts"
     base_env = {k: v for k, v in os.environ.items() if k not in ("AR_HOLDOUT_SALT", "AR_HIDDEN_METRICS_FILE")}
 
-    for seed in range(seeds):
+    for seed in range(first_seed, first_seed + seeds):
         out_dir.mkdir(parents=True, exist_ok=True)
         env = {
             **base_env,
@@ -121,6 +123,24 @@ def execute(
         hidden=_aggregate(hidden) if hidden and hidden[0] else {},
         seconds=time.time() - t0,
         log="".join(log_parts),
+    )
+
+
+def combine(outcomes: list[Outcome]) -> Outcome:
+    """One outcome from per-seed outcomes run separately: the first failure if any seed failed, else metrics averaged
+    across seeds (with `_std` entries), as `execute` reports several seeds."""
+    log = "".join(o.log for o in outcomes)
+    seconds = max(o.seconds for o in outcomes)
+    for outcome in outcomes:
+        if outcome.status != "ok":
+            return Outcome(outcome.status, seconds=seconds, log=log)
+    hidden = [o.hidden for o in outcomes if o.hidden]
+    return Outcome(
+        "ok",
+        metrics=_aggregate([o.metrics for o in outcomes]),
+        hidden=_aggregate(hidden) if hidden else {},
+        seconds=seconds,
+        log=log,
     )
 
 
