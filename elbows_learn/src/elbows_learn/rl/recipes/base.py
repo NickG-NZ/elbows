@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 
 from ..ppo import PPOConfig
+from ..wrappers import build_task
 
 
 @dataclass(frozen=True)
@@ -24,6 +25,12 @@ class Recipe:
     eval_episodes: int = 32
     # Explicit model/robot adapter, independent of the environment used to train it.
     deployment_adapter: str | None = None
+    # A task wrapper (a key of rl.wrappers.WRAPPERS) that changes what the policy observes, and its kwargs.
+    wrapper: str | None = None
+    wrapper_kwargs: dict = field(default_factory=dict)
+
+    def make_task(self):
+        return build_task(self.task, self.task_kwargs, self.wrapper, self.wrapper_kwargs)
 
     def to_dict(self) -> dict:
         return asdict(self)

@@ -458,3 +458,6 @@ unchanged. Use one explicit measurement reference for the screen, table and inde
 On the desk Mac, importing Tk succeeded but creating the first window failed because uv's Python
 searched the venv for init.tcl. Its Tcl and Tk scripts are under sys.base_prefix/lib. Exercise the
 actual preview window when testing the capture path.
+- Anything the training CLI imports (recipes, wrappers and what they import) must not import MuJoCo at module level:
+  on Modal's Linux CUDA image, MuJoCo loaded before Triton segfaults the Warp run at its first optimizer. The registry
+  loads Triton first only if MuJoCo isn't loaded yet. `perception/camera.py` imports it inside `from_mujoco`.

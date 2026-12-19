@@ -46,3 +46,40 @@ Read alongside `autoresearch/program.md`. Humans own this file.
   2e-5 initial, KL 0.01, clip 0.1 each).
 - Per-scenario value heads or scenario labels in the critic only, with advantages normalised across scenarios.
 - Exploration: entropy, a floor on action std, failure-weighted scenario sampling during training.
+
+## Architecture lane (arch, from 2026-12-19)
+Nick's direction: network architecture matters here, so this lane gets leeway. Build whole architectures from prior
+work as one experiment each, as the papers specify them, rather than ablating every piece first; ablate only once
+something wins. Train with `--profile long` (80 min, 2 seeds): bigger networks get fewer updates in 40 min, and a
+network that needs more training than the proxy allows shouldn't be discarded for it. Its first run is the current
+global best commit, unchanged, at the long budget: that sets the lane's bar.
+- **SimBa** (Lee et al., ICLR 2025): running observation normalisation, a linear embedding, residual blocks of
+  pre-LayerNorm -> Linear(4x) -> ReLU -> Linear -> add, a final LayerNorm before the output head. Shown to let PPO
+  and SAC scale with width and depth where plain MLPs degrade. SimbaV2 (2025) adds hyperspherical normalisation
+  and a distributional critic.
+- **BRO / BroNet** (Nauman et al., NeurIPS 2024): Linear -> LayerNorm -> ReLU, then residual blocks of Linear ->
+  LayerNorm -> ReLU -> Linear -> LayerNorm with a skip; scale the critic (wide, ~5M) more than the actor.
+- LayerNorm, residual connections, dropout with LayerNorm in the critic (DroQ), weight decay (AdamW), periodic
+  partial resets against lost plasticity (Nikishin et al. 2022), SiLU (SuperSONIC).
+- What's known here: plain 4-layer 512-wide collapsed (51); 4x256 with LayerNorm reached 68.4 at 40 min; 1024-wide
+  and 768-wide plain MLPs lost to 512-512-256 at 40 min (perhaps short of updates, not capacity). The best so far
+  (69.4) is an asymmetric critic on the critic observation plus an actor auxiliary loss regressing the exact object
+  state (critic lane).
+- Log a learning curve: evaluate a few hundred worlds every ~10 min of training and print it, so a slow-starting,
+  higher-ceiling network shows up in `run.log` even when it loses at the end.
+
+## Off-policy lanes (fasttd3, fastsac, from 2026-12-19)
+Nick's direction: try off-policy algorithms built for massively parallel simulation. Each lane replaces PPO in
+`train.py` with its algorithm, whole, as the papers and reference code specify it (one experiment), then tunes it.
+Proxy profile (40 min, 2 seeds); the bar is the global best (69.4 at 40 min), not your lane's first run.
+- **FastTD3** (Seo et al., arXiv 2505.22642, May 2025; github.com/younggyoseo/FastTD3): TD3 with many parallel
+  envs (~1-4k), a GPU replay buffer, very large batches (~32k), n-step returns (3), a distributional (C51) critic
+  with clipped double Q, mixed exploration noise per env, several gradient updates per env step, AMP and
+  torch.compile. Solved HumanoidBench tasks in under 3 h on one A100.
+- **FastSAC** (cited as Shukla et al. 2025; used in Seo et al., "Learning Sim-to-Real Humanoid Locomotion in 15
+  Minutes", arXiv 2512.01996; code in github.com/amazon-far/holosoma): SAC with the same parallel recipe, auto-tuned
+  entropy, LayerNorm, careful handling of action bounds and of the entropy target in high-dimensional action spaces.
+- Off-policy needs truncation handled right: bootstrap through time-outs, not through terminations. The asymmetric
+  critic observation and the critic lane's auxiliary state regression still apply (critic on the "critic"
+  observation, actor on "policy" only). Keep `load_policy`'s contract: a deterministic actor (the mean / tanh mean).
+- Expect the tip scenario to be where off-policy helps, if anywhere: rare successes get replayed.

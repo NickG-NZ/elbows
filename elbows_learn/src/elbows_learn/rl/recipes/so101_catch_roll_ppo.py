@@ -10,7 +10,9 @@ import dataclasses
 
 from elbows_sim.tasks.so101_catch_roll import RandomisationConfig, RewardConfig, SpawnConfig
 
+from ...perception.tracker import TrackerConfig
 from ..ppo import PPOConfig
+from ..wrappers import TrackingNoise
 from .base import Recipe
 
 SO101_CATCH_ROLL_PPO = Recipe(
@@ -205,4 +207,39 @@ SO101_CATCH_ROLL_PPO_SMOKE = Recipe(
     num_envs=16,
     eval_episodes=8,
     ppo=PPOConfig(total_steps=50_000, hidden=(64, 64), init_log_std=-1.0, eval_every=40),
+)
+
+# v9 succeeded in 53% of simulated episodes through the real controller (rendered frames, segmenter v1, the camera
+# tracker), against 73% with a perfect segmenter and ~88% with exact state: detection jitter reads as object velocity
+# and the policy never settles. v10 observes what the robot's tracker reports, fed by simulated detections
+# (`rl/wrappers/tracked_object.py`): 30 FPS frames, per-frame and per-episode position error, outliers, missed frames,
+# detections shifted and missed near the gripper. The object delay becomes the detection latency alone (20-60 ms),
+# since the wrapper adds each frame's age.
+SO101_CATCH_ROLL_PPO_V10 = dataclasses.replace(
+    SO101_CATCH_ROLL_PPO_V9,
+    name="so101_catch_roll_ppo_v10",
+    description="so101_catch_roll_ppo_v9 observing the object through the camera tracker, with detection noise.",
+    task_kwargs={
+        **SO101_CATCH_ROLL_PPO_V9.task_kwargs,
+        "randomisation": dataclasses.replace(
+            SO101_CATCH_ROLL_PPO_V9.task_kwargs["randomisation"], object_delay=(0.02, 0.06)
+        ),
+    },
+    wrapper="tracked_object",
+    wrapper_kwargs={"noise": TrackingNoise(), "tracker": TrackerConfig()},
+)
+
+# v10 stops 79% of rolls through the simulated tracker (v9: 48%), but only 30% on exact state, and end to end with
+# rendered frames 57% with segmenter v1 (v9: 53%) and just 33% with a perfect segmenter (v9: 73%): it fits the
+# trained noise, not the object. v11 varies the observation as classifier-free guidance drops its conditioning
+# (Nick): a quarter of episodes see the exact delayed state, the rest the tracker with every detection error scaled by
+# 0-1.5 per episode, so one policy must work from clean to worse-than-trained detections, not told which it has.
+SO101_CATCH_ROLL_PPO_V11 = dataclasses.replace(
+    SO101_CATCH_ROLL_PPO_V10,
+    name="so101_catch_roll_ppo_v11",
+    description="so101_catch_roll_ppo_v10 with exact-state episodes and detection noise scaled 0-1.5 per episode.",
+    wrapper_kwargs={
+        "noise": TrackingNoise(exact_fraction=0.25, scale=(0.0, 1.5)),
+        "tracker": TrackerConfig(),
+    },
 )
