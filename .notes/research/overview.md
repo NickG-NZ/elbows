@@ -110,6 +110,57 @@ Proposal (not yet tested):
 Evaluate on held-out combinations: goal types with objects they were not trained together on, and contrast cases.
 Ablations: object-goal conditioning against task IDs and against no conditioning (inferring intent from the scene).
 
+#### Ways to give the goal, without a language input
+
+Goal images alone don't work: a picture of the cylinder at rest fixes one exact pose when any rest pose is fine, and
+it can't say "carry it level", "don't spill" or "brace until it settles", which are about the motion, not the end.
+They suit placement (location is the point), hindsight relabelling and goals imagined by a planner. So split the
+goal: where (a goal image, mask or point, only when location matters), how (constraint flags that hold throughout:
+at rest, upright, level, no spill), and which object (a mask). No goal image means "stay at rest where it is".
+
+π\*0.6's RECAP conditions on an advantage passed as a language token. That tells a model to act like its better
+data, not what the task is, and our PPO teachers don't need it. If we post-train on mixed-quality real data,
+advantage-weighted regression or a scalar advantage embedding (FiLM, dropped at random for classifier-free guidance)
+does the same without a token.
+
+Candidate conditioning signals, each removable as an ablation:
+
+1. **Desirability maps.** An image channel or top-down map marking where objects may rest and where they must not
+   go (the table edge, inside a bin, a fragile zone). Solves the rolling cylinder ("anywhere on the table, not off
+   it"), works with state or vision, and a person or planner can draw it.
+2. **Reward-term weights.** A vector of how much each undesirable event matters (off the surface, tipping, spill,
+   impact force, moving at all), injected with FiLM. Zero weight on "at rest" lets a cylinder roll; a high impact
+   weight means catch softly. With successor features, new weight combinations need no retraining. Also a single
+   aggressiveness dial.
+3. **Event predictors, in two layers.** "What will happen" (falls, tips, spills) is physics: small heads at 30 Hz
+   that read state or images plus the proposed action and output each event's probability in the next second,
+   trained in simulation on exact labels, like ReAP's action-conditioned risk prediction
+   ([arXiv 2610.16309](https://arxiv.org/abs/2610.16309)). "Do we care" (was the push intended, is it fragile, may
+   it roll into the bin) is a slow judgement about the scene, suited to a VLM decision model: typed answers with
+   calibrated probabilities (Jev and RoboJev, and models from Google, OpenAI, Laya, OpenJev and others). The slow
+   judge sets the maps and weights at ~1-2 Hz, labels real video offline, and could score real episodes; the fast
+   heads are trained in sim and checked against the judge's labels on real video. Train with proper scoring rules
+   and check calibration, since the policy and a router act on thresholds.
+4. **A nominal object trajectory with a tolerance.** A planner says what each object should do over time (stay
+   still, follow this carry path); leaving the tube is undesirable. Covers carrying and stabilising, and matches the
+   nominal plan as intent in [reactive-control.md](reactive-control.md), but can't say where a caught object should
+   end up, so it pairs with option 1. Listed for completeness; not planned.
+5. **No goal input.** Default goals only, with intent visible in the scene in contrast cases. The baseline that
+   shows whether conditioning is needed.
+
+Leading combination: 1 for where, 2 for what matters, 3 for when.
+
+**Judge benchmark.** Choose the slow judge by our own test, not by model docs, since the models keep changing:
+rendered sim clips with exact outcomes plus 20-30 real SO-101 clips labelled by Nick, typed questions (did the object
+leave the table, did the glass tip, did liquid spill, was intervention needed, was the push intended, did it
+succeed), and one interface (question and clip in, typed calibrated answer out) with an adapter per model. Score
+agreement, calibration, the sim-to-real gap, latency and cost per 1,000 clips. What separates candidates: video
+versus stills only (tipping and sloshing are events over time), open weights for LoRA tuning on event questions,
+calibration out of the box, and whether sending rig video to an API is acceptable. RoboJev (open weights, LoRA on
+JEV-27B-VL, ~0.26 s per episode on an H100) reports 95.2% balanced accuracy and 0.993 AUROC on 268 held-out SO-101
+success judgements and 0.890 AUROC on unseen robots ([arXiv 2610.33718](https://arxiv.org/abs/2610.33718); authors'
+numbers, judged after the fact, untested for policy learning).
+
 Open: what happens when goals conflict (a falling pole while carrying a coffee); priorities between objects, and
 whether a [System 0 router](system-1.md) decides them.
 
