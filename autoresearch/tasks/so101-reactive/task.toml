@@ -10,19 +10,27 @@ eval = "python eval.py"
 [metric]
 name = "reactive_score"  # 0-100: mean over roll, tip, wobble and still of each scenario's score
 goal = "max"
-# Seed-to-seed noise not yet measured; one-seed catch-roll runs differed by ~2 points. Revisit after promotions.
-min_improvement = 2.0
+# Measured on the unmodified baseline (2026-12-18): 20 min x 4 seeds 50.4 +- 2.5 (and one 38.6 single run);
+# 40 min x 3 seeds 59.9 +- 0.2. The proxy is 40 min x 2 seeds.
+min_improvement = 1.5
 
-# Inner loop: 20 min of training on one L4. The first run in a fresh cache volume also compiles Warp kernels (~4 min).
+# Inner loop: 40 min of training, two seeds in parallel L4 containers. A fresh cache volume also compiles Warp kernels
+# (~4 min).
 [profiles.proxy]
-budget_s = 1200
-timeout_s = 2100
-seeds = 1
-
-# Promotion: 40 min, three seeds, run one after another.
-[profiles.promote]
 budget_s = 2400
 timeout_s = 3300
+seeds = 2
+
+# Run-to-run noise of the unmodified code at the proxy budget (human use).
+[profiles.noise]
+budget_s = 1200
+timeout_s = 2100
+seeds = 4
+
+# Promotion: 80 min, three seeds, in parallel containers.
+[profiles.promote]
+budget_s = 4800
+timeout_s = 5700
 seeds = 3
 
 [compute]
