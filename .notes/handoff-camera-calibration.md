@@ -76,9 +76,20 @@ Nick has no printer. Show a ChArUco board full-screen on a tablet or laptop inst
 - Generic camera calibration (no SO-101 assumptions): `hardware/src/hardware/camera_calibration.py`, with a CLI in
   `hardware/pyproject.toml` (e.g. `camera-calibrate intrinsics|extrinsics|verify --setup hardware/setups/so101
   --camera scene_camera`), and a board generator for the screen.
-- Output per camera: `hardware/setups/so101/calibration/scene_camera.toml` (local): image size, K, distortion,
-  camera pose in the robot base frame, date, method, reprojection and verification errors, focus and field-of-view
-  settings. Keep raw captures in `hardware/outputs/` (ignored).
+- Output per camera: `hardware/setups/so101/calibration/scene_camera.toml` (local), in the format the object tracker
+  reads (`elbows_learn/src/elbows_learn/perception/camera.py`, `CameraModel.from_toml`):
+  ```toml
+  width = 640
+  height = 480
+  K = [[fx, 0, cx], [0, fy, cy], [0, 0, 1]]      # pixels
+  dist = [k1, k2, p1, p2, k3]                    # OpenCV's 5-term model
+  # The camera in the robot base frame (m), OpenCV axes (x right, y down, z forward):
+  # rotation's columns are the camera's x, y, z axes in base coordinates.
+  position = [x, y, z]
+  rotation = [[r00, r01, r02], [r10, r11, r12], [r20, r21, r22]]
+  ```
+  Add the rest (date, method, reprojection and verification errors, focus and field-of-view settings) as extra
+  keys; the tracker ignores them. Keep raw captures in `hardware/outputs/` (ignored).
 - A loader and a `pixel_to_plane(u, v, z)` function (undistort, cast the ray, intersect the plane z) for the tracker.
 - Tests in `hardware/tests/` on synthetic data: project a known board with a known K and pose, recover them.
 - Lint with ruff, test with pytest, commit to `main` as Nick (no agent trailers), rebase first, never force-push.
