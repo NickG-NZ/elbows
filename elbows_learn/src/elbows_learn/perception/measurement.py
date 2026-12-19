@@ -57,3 +57,18 @@ def locate_cylinder(detection: Detection, camera: CameraModel, radius: float) ->
         if eigenvalues[1] > 1.5 * eigenvalues[0]:  # elongated enough for its long direction to mean something
             axis = main / np.linalg.norm(main)
     return CylinderMeasurement(position, axis, length, width)
+
+
+def occluded_fraction(detection: Detection, robot_mask: Bool[np.ndarray, "height width"], margin: int = 6) -> float:
+    """How much of the detection's box, grown by `margin` pixels, the robot covers in the same frame. The robot's
+    silhouette comes from its known pose (rendered from the calibrated camera), so a detection the arm partly hides,
+    whose centroid is then off, can be trusted less."""
+    height, width = robot_mask.shape
+    x0, y0, x1, y1 = detection.box
+    x0 = int(max(x0 - margin, 0))
+    y0 = int(max(y0 - margin, 0))
+    x1 = int(min(x1 + margin, width))
+    y1 = int(min(y1 + margin, height))
+    if x1 <= x0 or y1 <= y0:
+        return 0.0
+    return float(robot_mask[y0:y1, x0:x1].mean())
