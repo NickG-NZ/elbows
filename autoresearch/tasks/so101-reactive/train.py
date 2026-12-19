@@ -14,7 +14,7 @@ from __future__ import annotations
 import math
 import os
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 
 import env as task_env
 import torch
@@ -25,7 +25,7 @@ from torch import Tensor, nn
 class Config:
     num_envs: int = 16384
     rollout_steps: int = 32
-    epochs: int = 3
+    epochs: int = 5
     minibatches: int = 4
     gamma: float = 0.99
     gae_lambda: float = 0.95
@@ -38,6 +38,11 @@ class Config:
     max_grad_norm: float = 1.0
     hidden: tuple[int, ...] = (512, 512, 256)
     init_log_std: float = -1.0
+    # Training scenario shares (evaluation weighs them equally): rolls are learnable and have the most headroom, tips
+    # barely learn, so rolls get more of the data.
+    scenario_weights: dict[str, float] = field(
+        default_factory=lambda: {"roll": 0.5, "tip": 0.3, "wobble": 0.1, "still": 0.1}
+    )
 
 
 class RunningNorm(nn.Module):
@@ -125,7 +130,8 @@ def adapt_learning_rate(optimizer: torch.optim.Optimizer, kl: float, config: Con
 def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     torch.manual_seed(seed)
     device = task_env.device()
-    env = task_env.make_env(config.num_envs, seed)
+    scenarios = replace(task_env.TASK_KWARGS["scenarios"], weights=config.scenario_weights)
+    env = task_env.make_env(config.num_envs, seed, {**task_env.TASK_KWARGS, "scenarios": scenarios})
     obs_dim = env.spec.observations["policy"].shape[0]
     model = ActorCritic(obs_dim, task_env.ACTION_DIM, config).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=config.lr)

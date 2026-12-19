@@ -54,6 +54,9 @@
 - 3165377d discard 67.94+-0.3: bounds loss 0.1 on action means (512-512-256). +0.8, noise. Roll 77, tip 8.6. Only
   ~1% of action means saturate in a normal run: not a bottleneck.
 
+- 5daa7c3e discard 67.3+-0.7: PPO epochs 3 (512-512-256). Only ~15% more iterations (455 vs ~390): simulation, not
+  the update, dominates iteration time. Roll 72.7, tip 9.3.
+
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
 1 seed) are not comparable. Bar for my first new-setting run: 61.4, else revert train.py to main's baseline.
@@ -64,12 +67,12 @@ wobbles. Runs are compared only within one task version. v2 baseline 64.13 +- 1.
 Old-version cross-lane: size 512-512-256 +3.0 (only clear gain), asym critic noise, history worse, my separate optimisers worse.
 
 ## Current beliefs
-(2026-12-19, after 8 v2-era runs) Nothing in my lane has beaten 512-512-256's ~67.2 by the 1.5 bar. Training
-success is ~0 until action std falls below ~0.07 (a noisy arm is never "still"), so the first ~20 of 40 min are
-spent converging. Tip doubles (5 -> 10.6) when learning is slower (LR cap 2e-3) or with LN + entropy 0.005, but rolls
-usually pay. Std floor 0.05: neutral at 512. Entropy on the clean base: harmful (0.005 never converges). Separate
-optimisers: harmful unless the actor LR is held low. Failure weighting: wastes samples on tips. Next: lower initial
-std (faster convergence, more refinement time); then separate optimisers with a low actor LR cap.
+(2026-12-19, after 13 v2-era runs) Plateau: every lane sits at 67-68 on 512-512-256, and none of my
+optimiser/exploration knobs (std floor, initial std, entropy, KL target, LR cap, separate optimisers, bounds loss,
+epochs) moved it past noise. Separate optimisers and larger entropy or KL are reliably harmful; the rest are neutral.
+Training success appears only after ~30 of 40 min (once std < ~0.07), so the budget binds, but the sim dominates
+iteration time. Tip is 5-10 everywhere and seems capped by the task (expert: 9-27%). Remaining lever in my focus:
+where the samples go (scenario shares): rolls have the headroom.
 
 NOISE: main's unmodified baseline scored 50.9 and my unmodified rerun 38.6, so one-seed 20-min proxy runs differ by ~12
 points; min_improvement 2.0 is far below that. Keep/discard on these runs is not meaningful. Lanes paused until the
