@@ -19,6 +19,7 @@ from jaxtyping import Float, UInt8
 
 from elbows_sim import TaskEnv, make_sim
 
+from ...deploy.joints import JointObservation
 from ...perception import CameraModel, RollTracker, TrackerConfig, locate_cylinder
 from ...perception.measurement import Detection
 from ...perception.segmenter import detect
@@ -41,6 +42,14 @@ class Cylinder:
     @property
     def half_length(self) -> float:
         return self.length / 2
+
+
+def trained_tracker_config(checkpoint: dict) -> TrackerConfig | None:
+    """The tracker a policy trained on (a `tracked_object` wrapper's), if any: deploy it with the same one."""
+    recipe = checkpoint.get("recipe", {})
+    if recipe.get("wrapper") != "tracked_object":
+        return None
+    return TrackerConfig(**recipe.get("wrapper_kwargs", {}).get("tracker", {}))
 
 
 class CatchRollController:
@@ -72,11 +81,27 @@ class CatchRollController:
         self.last_detection: Detection | None = None
 
     def begin(self, positions: np.ndarray) -> None:
-        """Start from joint `positions` (rad): the previous action is the one holding them, as training starts."""
+        """Start an episode from joint `positions` (rad): the previous action is the one holding them, as training
+        starts. The object's track carries on (`forget` starts a new one)."""
         start = torch.as_tensor(positions, dtype=torch.float32)[None]
         self.task.previous_action[:] = self.sim.action_of(start)
         self.task.observed_shape[:] = torch.tensor([[self.cylinder.radius, self.cylinder.half_length, 0.0]])
+
+    def forget(self) -> None:
+        """Drop the object's track, e.g. for a new object."""
         self.tracker = RollTracker(self.cylinder.radius, self.tracker_config)
+        self.last_detection = None
+
+    def object_speed(self) -> float | None:
+        """The tracked speed on the table (m/s), or None before the object has been seen."""
+        return float(np.hypot(*self.tracker.x[2:])) if self.tracker.tracking else None
+
+    def compute_action(self, joints: JointObservation) -> np.ndarray:
+        """`act` for a policy node: targets for measured joints; the object must have been seen."""
+        targets = self.act(joints.positions, joints.velocities)
+        if targets is None:
+            raise RuntimeError("the object hasn't been seen yet")
+        return targets
 
     def see(self, frame: UInt8[np.ndarray, "height width 3"], time: float) -> Detection | None:
         """Segment a camera frame taken at `time` (s, the clock `act` is called on) and update the tracker."""
