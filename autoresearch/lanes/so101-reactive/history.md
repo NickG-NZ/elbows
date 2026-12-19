@@ -2,7 +2,16 @@
 
 ## Log
 - 5920fb9 keep 42.0 (lane first; main baseline 50.9): stack 10 obs for actor+critic. roll 25, tip 1.8, wobble 62, still 79. 251 iters in 20 min. Worse than main baseline; kept only because lane had no runs (two INFRA baselines: laptop sleep)
+- 7f18664 keep 51.7: unmodified main train.py as lane reference. roll 38, tip 1.2, wobble 74, still 93. 275 iters in 20 min (history run: 251, ~9% slower)
 
 ## Current beliefs
+Noise (2026-12-18): unmodified baseline proxy runs scored 50.9 (main), 51.7 (this lane) and 38.6 (another lane), so
+single-seed 20-min runs vary by ~12 points, far above min_improvement 2.0. The history run's 42.0 sits inside that
+spread: it is NOT evidence that history hurts. Most of the gap is in wobble/still (62/79 vs 74/93: more false
+interventions or unsettled arm), not roll/tip. Tip is ~1-2% in every run, so it is the real target for history.
+Paused by the launching session until the task gets more seeds per run and a new noise floor. Next, once resumed:
+rerun the 10-frame stack under the new protocol; then shorter stack (3-5), actor-only history, current obs + frame
+differences, and a small GRU/1D-conv encoder.
+
 Object state is delayed 20-80 ms and joints are noisy; the policy observation already includes object velocity, so
 history should mainly help estimate delay, servo lag and tipping dynamics (angular acceleration).
