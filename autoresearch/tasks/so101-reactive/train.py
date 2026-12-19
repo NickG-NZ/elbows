@@ -14,11 +14,14 @@ from __future__ import annotations
 import math
 import os
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 import env as task_env
 import torch
+from elbows_sim.tasks.so101_reactive import SCENARIOS, STILL, WOBBLE
 from torch import Tensor, nn
+
+from elbows_sim import TaskEnv
 
 
 @dataclass
@@ -38,6 +41,10 @@ class Config:
     max_grad_norm: float = 1.0
     hidden: tuple[int, ...] = (256, 256)
     init_log_std: float = -1.0
+    # Failure-weighted scenario sampling: each scenario's training share mixes uniform shares with its failure rate (an
+    # EMA of 1 - the evaluated score: success for roll and tip, success without touching for wobble and still).
+    failure_weight_mix: float = 0.5  # 0: uniform shares, 1: shares proportional to failure
+    failure_ema: float = 0.9
 
 
 class RunningNorm(nn.Module):
@@ -122,6 +129,25 @@ def adapt_learning_rate(optimizer: torch.optim.Optimizer, kl: float, config: Con
             group["lr"] = min(group["lr"] * 1.5, config.lr_bounds[1])
 
 
+def scenario_scores(episode: dict[str, Tensor]) -> tuple[Tensor, Tensor]:
+    """Finished episodes' scenarios and evaluated scores (success; without touching for harmless scenarios)."""
+    scenario = episode["scenario"].long()
+    harmless = (scenario == WOBBLE) | (scenario == STILL)
+    score = torch.where(harmless, episode["success"] * (1 - episode["touched"]), episode["success"])
+    return scenario, score
+
+
+def update_scenario_weights(env: TaskEnv, failure: Tensor, scenario: Tensor, score: Tensor, config: Config) -> None:
+    for index in range(len(SCENARIOS)):
+        mask = scenario == index
+        if mask.any():
+            rate = 1 - score[mask].mean()
+            failure[index] = config.failure_ema * failure[index] + (1 - config.failure_ema) * rate
+    shares = (1 - config.failure_weight_mix) / len(SCENARIOS) + config.failure_weight_mix * failure / failure.sum()
+    weights = {name: shares[index].item() for index, name in enumerate(SCENARIOS)}
+    env.task.scenarios = replace(env.task.scenarios, weights=weights)
+
+
 def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     torch.manual_seed(seed)
     device = task_env.device()
@@ -134,12 +160,16 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     actions = torch.zeros(steps, n, task_env.ACTION_DIM, device=device)
     log_probs, rewards, dones, values = (torch.zeros(steps, n, device=device) for _ in range(4))
 
+    failure = torch.ones(len(SCENARIOS), device=device)
+    update_scenario_weights(env, failure, torch.zeros(0, device=device), torch.zeros(0, device=device), config)
     observation = env.reset(seed=seed)["policy"]
     start = time.perf_counter()
     iteration = 0
     while time.perf_counter() - start < budget_s:
         iteration += 1
         episode_success: list[Tensor] = []
+        episode_scenario: list[Tensor] = []
+        episode_score: list[Tensor] = []
         with torch.no_grad():
             for t in range(steps):
                 model.norm.update(observation)
@@ -155,6 +185,9 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 dones[t] = (result.terminated | result.truncated).float()
                 if "episode" in result.info:
                     episode_success.append(result.info["episode"]["success"])
+                    scenario, score = scenario_scores(result.info["episode"])
+                    episode_scenario.append(scenario.to(device))
+                    episode_score.append(score.to(device))
                 observation = result.obs["policy"]
             next_value = model.value(model.norm(observation))
             advantages = torch.zeros_like(rewards)
@@ -166,6 +199,9 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 advantages[t] = running
                 next_value = values[t]
             returns = advantages + values
+
+        if episode_scenario:
+            update_scenario_weights(env, failure, torch.cat(episode_scenario), torch.cat(episode_score), config)
 
         batch = steps * n
         flat = (
@@ -206,7 +242,11 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             print(
                 f"iter {iteration} minutes {(time.perf_counter() - start) / 60:.1f} steps {iteration * batch:,} "
                 f"success {success:.3f} kl {kl_sum / updates:.4f} lr {optimizer.param_groups[0]['lr']:.2e} "
-                f"std {model.log_std.exp().mean().item():.3f}",
+                f"std {model.log_std.exp().mean().item():.3f} "
+                + " ".join(
+                    f"{name} {1 - failure[i].item():.2f}/{w:.2f}"
+                    for i, (name, w) in enumerate(env.task.scenarios.weights.items())
+                ),
                 flush=True,
             )
     env.close()

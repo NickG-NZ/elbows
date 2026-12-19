@@ -17,7 +17,8 @@ Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds
 
 ## Task version 2 (2026-12-19)
 Tipping objects no longer lean away from the arm; standing objects must stay within 70 deg of vertical; smaller
-wobbles. Runs are compared only within one task version. Waiting for the v2 baseline bar.
+wobbles. Runs are compared only within one task version. v2 baseline 64.13 +- 1.06 (4 seeds x 40 min; roll 63.5, tip 5.9, wobble 89.8, still 97.4). Bar: 65.6.
+Old-version cross-lane: size 512-512-256 +3.0 (only clear gain), asym critic noise, history worse, my separate optimisers worse.
 
 ## Current beliefs
 NOISE: main's unmodified baseline scored 50.9 and my unmodified rerun 38.6, so one-seed 20-min proxy runs differ by ~12
