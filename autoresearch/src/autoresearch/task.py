@@ -94,6 +94,12 @@ class Task:
             hashes[f"package:{package}"] = package_hash(REPO_ROOT / package)
         return hashes
 
+    def version(self) -> str:
+        """A short hash of the committed lock: runs under different frozen files (another task version) aren't
+        comparable."""
+        lock = self.dir / LOCK_NAME
+        return hashlib.sha256(lock.read_bytes()).hexdigest()[:12] if lock.exists() else ""
+
     def lock(self) -> None:
         (self.dir / LOCK_NAME).write_text(json.dumps(self._hashes(), indent=2) + "\n")
 
