@@ -121,6 +121,16 @@ not a capacity problem. Open question: does LayerNorm make 4 layers trainable (d
   (best yet), wobble 90.6, still 97.3; only ~310 iterations (vs ~400). A bigger critic helps per iteration but costs
   throughput. Next: the same with TF32.
 
+- fc45e07a discard 70.10 +- 1.02: + TF32 on the big critic. ~361 iterations (+15%), roll 80.8, tip 12.4. No gain
+  from the extra iterations: iteration count is not the limit at this size.
+
+### Beliefs after 19 v2 runs
+Depth matters, width doesn't: 3 layers beat 2; a 4th layer needs LayerNorm, and with it 4-6 layers of 256 are
+~68.0-68.4 on the plain PPO setup. On the critic lane's setup (asym critic, per-scenario heads, actor aux), 256x4 LN
+gives 69.7 (kept) and a 512x4 LN critic ~70.2 (twice, +0.5, under the bar). Rolls climb (78-81), tips stay at
+12-14% (fell ~86%). The bigger networks keep helping a little per iteration; the 40-min budget may hide it (on v1
+512-512-256 lost at 20 min and won at 40). Next: promote the lane best (80 min x 3 seeds) to see whether gains hold.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
