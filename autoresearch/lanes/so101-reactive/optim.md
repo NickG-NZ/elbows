@@ -40,6 +40,9 @@
 - a135e1bf discard 63.6+-2.8: entropy coef 0.0025 on clean 512-512-256. Std 0.13 at 32 min, tip 5.3, roll 67.
   A fixed entropy bonus on the clean base only slows convergence.
 
+- adc55b94 discard 67.49+-0.4: initial action std 0.2 (log -1.6) on 512-512-256. Within noise of 67.16; tip 9.4,
+  roll 73.9; std 0.03 by 33 min (converges ~5 min earlier).
+
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
 1 seed) are not comparable. Bar for my first new-setting run: 61.4, else revert train.py to main's baseline.
