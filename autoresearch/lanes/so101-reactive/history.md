@@ -36,17 +36,14 @@ separate optimisers worse.
   lane best (512-512-256 + per-scenario heads) + object vel/angvel change over 5/10/20 steps. roll 74.8 (critic lane
   76.5), tip 2.5 (4.9), wobble 87.7 (89.6), still 97.2 (98.0). 390 iters. Roll gain is the net; history again cost
   tip and wobble.
+- 744bf97 discard 64.9 +- 1.4 (v2; base 67.26): as 27d2ab0 + an input for the fraction of history that is real (not
+  reset padding). roll 70.5, tip 5.1 +- 4.3, wobble 87.0, still 96.8, fi 1.5. Tip back to baseline level (noisy),
+  roll and wobble lower. No gain.
 
 ## Current beliefs
-(2026-12-19, after 4 v2 runs) Feed-forward observation history does not help this task under PPO: compact stack
-63.4, stack on 512-512-256 62.6 (vs 67.1 without), explicit normalised changes 61.3, actor-only history 62.1, all
-below the baseline's 64.1 +- 1.1. Tip_fell: baseline 93.9 +- 4.8, leaders 94.5; history 95.7, 94.6, 99.4, 98.2.
-History doesn't help tips and may make them worse, and costs ~2-4 points of roll. The policy observation already
-carries the object's (delayed) velocity and angular velocity, so what history adds (acceleration, delay) seems not to
-be what limits the score; the extra inputs make learning harder within 40 min. Remaining untested form: a recurrent
-actor (GRU) with a feed-forward path, so it can't be worse than the MLP in principle. After that, history is a dead
-end here unless the observation loses its velocities (e.g. a real tracker giving positions only).
-GRU result (55.7) confirms it. Why, in principle: the observed state is nearly Markov. Tilt, angular velocity and
-the object's (observed, noisy) size determine whether it falls, and gravity-driven acceleration is a function of that
-state. What history could add is the per-episode delay (not identifiable without contact) and latent physics
-(rolling friction, mass, damping), which need longer windows than 0.1-0.2 s to show up in the motion.
+(2026-12-19, after 7 v2 history runs) Observation history is a dead end for this task as posed. Every form (stacks of
+5-10 frames, compact stacks of moving entries, explicit changes at short and long lags, actor-only, a GRU actor,
+history-fill awareness) scored below the same network without history, by 1-9 points; on the leading 512-512-256 base,
+by 1.7-4.5. The observation is nearly Markov (velocities given; tipping dynamics follow from tilt and angular velocity),
+and the extra inputs slow learning within 40 min. History would matter for deployment with a position-only tracker
+or under observation noise larger than the sim's; that is a task change, not a train.py change.
