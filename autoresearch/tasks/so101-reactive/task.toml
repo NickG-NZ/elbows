@@ -19,7 +19,13 @@ budget_s = 1200
 timeout_s = 2100
 seeds = 1
 
-# Promotion: 40 min, three seeds, run one after another.
+# Run-to-run noise of the unmodified code at the proxy budget (human use).
+[profiles.noise]
+budget_s = 1200
+timeout_s = 2100
+seeds = 4
+
+# Promotion: 40 min, three seeds, in parallel containers.
 [profiles.promote]
 budget_s = 2400
 timeout_s = 3300
