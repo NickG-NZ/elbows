@@ -5,7 +5,7 @@ settings: 4,096 MuJoCo Warp worlds, a GPU replay buffer of 1,024 steps per world
 step on batches of 8,192 with an actor update every second one, a tanh-Gaussian actor (512-256-128, LayerNorm, SiLU,
 std at most 1) on the "policy" observation, two distributional (C51) critics (768-384-192) on the "critic"
 observation, each trained against its own target network and averaged for the actor, an auto-tuned temperature
-starting at 0.001, AdamW (weight decay 0.001, betas 0.9/0.95), bfloat16 autocast, no gradient clipping.
+starting at 0.001, AdamW (weight decay 0.001, betas 0.9/0.95), no gradient clipping.
 
 What differs from the reference, and why:
 - Actions here are already normalised joint targets in [-1, 1], so the action scale is 1. The reference measures
@@ -15,7 +15,7 @@ What differs from the reference, and why:
 - The environment resets inside `step` and returns no final observation. Time-outs bootstrap from the observation
   before the step (20 ms earlier) in place of the one after it; terminations do not bootstrap.
 - Observation statistics are updated from the rollout rather than from replay batches.
-- No torch.compile; losses are computed in float32 outside the autocast region.
+- No torch.compile, and float32 throughout (`amp` turns on the reference's bfloat16 autocast).
 
 Contract with eval.py: write `$AR_OUT_DIR/policy.pt`, and define `load_policy(path, device)` returning an object with
 `act(observation)` (the "policy" observation, [n, 54] -> actions [n, 6]) and `reset(env_ids)`. Train within
@@ -62,6 +62,9 @@ class Config:
     target_entropy_per_dim: float = -2.0
     log_std_min: float = -5.0
     log_std_max: float = 0.0
+    autotune_alpha: bool = True
+    # bfloat16 autocast rounds observations and actions to ~3 digits, coarser than the policy's action noise.
+    amp: bool = False
     log_interval: int = 500  # environment steps
 
 
@@ -254,7 +257,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     buffer = ReplayBuffer(config.num_envs, config.buffer_steps, obs_dim, critic_dim, act_dim, device)
 
     def autocast() -> torch.autocast:
-        return torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_cuda)
+        return torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_cuda and config.amp)
 
     def update_critic(batch: dict[str, Tensor]) -> dict[str, Tensor]:
         observation = critic_norm(batch["critic_observation"])
@@ -274,10 +277,11 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
         critic_loss.backward()
         critic_optimiser.step()
 
-        alpha_loss = (-log_alpha.exp() * (next_log_prob + target_entropy)).mean()
-        alpha_optimiser.zero_grad(set_to_none=True)
-        alpha_loss.backward()
-        alpha_optimiser.step()
+        if config.autotune_alpha:
+            alpha_loss = (-log_alpha.exp() * (next_log_prob + target_entropy)).mean()
+            alpha_optimiser.zero_grad(set_to_none=True)
+            alpha_loss.backward()
+            alpha_optimiser.step()
 
         with torch.no_grad():
             for target_parameter, parameter in zip(critic_target.parameters(), critic.parameters(), strict=True):
@@ -308,6 +312,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     stats: dict[str, Tensor] = {}
     start = time.perf_counter()
     step, updates = 0, 0
+    sim_seconds = 0.0
     while time.perf_counter() - start < budget_s:
         step += 1
         with torch.no_grad():
@@ -316,7 +321,11 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             with autocast():
                 action, _ = actor.sample(actor.norm(observation))
             scenario = scenario_index(critic_observation)
+            step_start = time.perf_counter()
             result = env.step(action)
+            if use_cuda:
+                torch.cuda.synchronize()
+            sim_seconds += time.perf_counter() - step_start
             next_observation, next_critic_observation = result.obs["policy"], result.obs["critic"]
             # The observation after a time-out belongs to the next episode: bootstrap from the one before the step.
             truncated = result.truncated[:, None]
@@ -352,7 +361,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             losses = " ".join(f"{name} {value.item():.3f}" for name, value in stats.items())
             print(
                 f"step {step} minutes {(time.perf_counter() - start) / 60:.1f} transitions {step * config.num_envs:,} "
-                f"updates {updates} success: {rates} alpha {log_alpha.exp().item():.5f} {losses}",
+                f"updates {updates} sim {sim_seconds / (time.perf_counter() - start):.2f} success: {rates} alpha {log_alpha.exp().item():.5f} {losses}",
                 flush=True,
             )
             episodes.zero_()
