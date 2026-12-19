@@ -103,7 +103,7 @@ def cmd_run(a: argparse.Namespace) -> int:
     prev_v = prev["metrics"][task.metric] if prev else None
     if out.status != "ok" or value is None:
         status = out.status if out.status != "ok" else "crash"
-    elif a.profile != "proxy":
+    elif a.profile != "proxy" and not profile.inner:
         status = a.profile
     else:
         status = "keep" if task.better(value, prev_v) else "discard"

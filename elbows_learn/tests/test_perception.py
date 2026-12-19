@@ -95,3 +95,48 @@ def test_tracker_catches_up_after_an_impact_and_ignores_an_outlier():
     before = tracker.state().copy()
     tracker.update(np.array([1.0, 1.0]), hit + 0.42)  # one wild detection
     np.testing.assert_allclose(tracker.state()[:2], before[:2], atol=0.02)
+
+
+def test_batch_tracker_matches_roll_tracker():
+    """The training-time tracker gives the deploy tracker's state, measurement by measurement: rolling, an impact,
+    coming to rest, an outlier and missed frames."""
+    from elbows_learn.perception import BatchRollTracker, TrackerConfig
+
+    rng = np.random.default_rng(0)
+    num_envs = 6
+    config = TrackerConfig()
+    radius = rng.uniform(0.015, 0.05, num_envs)
+    batch = BatchRollTracker(num_envs, config)
+    trackers = [RollTracker(float(r), config) for r in radius]
+    position = rng.uniform(-0.2, 0.2, (num_envs, 2))
+    velocity = rng.uniform(-0.6, 0.6, (num_envs, 2))
+    for frame in range(90):
+        time = frame / 30 + rng.uniform(0, 0.005, num_envs)
+        if frame == 30:
+            velocity[:3] *= -0.5  # an impact
+        if frame == 55:
+            velocity[:] = 0.0  # at rest
+        position = position + velocity / 30
+        measured = position + rng.normal(0, 0.003, (num_envs, 2))
+        if frame == 40:
+            measured[4] += 0.2  # an outlier
+        angle = rng.uniform(0, np.pi, num_envs)
+        axis = np.stack([np.cos(angle), np.sin(angle)], 1)
+        seen = rng.random(num_envs) > 0.1
+        for i in np.flatnonzero(seen):
+            trackers[i].update(measured[i], float(time[i]), axis[i])
+        batch.update(
+            torch.as_tensor(seen),
+            torch.as_tensor(measured, dtype=torch.float32),
+            torch.as_tensor(time, dtype=torch.float32),
+            torch.as_tensor(axis, dtype=torch.float32),
+        )
+        states = batch.state(torch.as_tensor(radius, dtype=torch.float32)).numpy()
+        for i, tracker in enumerate(trackers):
+            if tracker.tracking:
+                expected = tracker.state()
+                assert np.allclose(states[i, :3], expected[:3], atol=1e-4), (frame, i, states[i], expected)
+                assert np.allclose(states[i, 7:], expected[7:], atol=1e-3), (frame, i, states[i], expected)
+                # The quaternion's sign is free; compare the axis it turns z onto.
+                z = body_z_axis(torch.as_tensor(np.stack([states[i, 3:7], expected[3:7]]), dtype=torch.float32))
+                assert torch.allclose(z[0], z[1], atol=1e-3), (frame, i)

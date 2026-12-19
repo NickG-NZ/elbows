@@ -12,10 +12,13 @@ import math
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import mujoco
 import numpy as np
 from jaxtyping import Float
+
+if TYPE_CHECKING:
+    import mujoco
 
 
 @dataclass(frozen=True)
@@ -44,6 +47,8 @@ class CameraModel:
         cls, model: mujoco.MjModel, data: mujoco.MjData, camera: str, width: int, height: int
     ) -> CameraModel:
         """A simulator camera as MuJoCo renders it: square pixels, centred principal point, no distortion."""
+        import mujoco  # here, not at import: Triton must load before MuJoCo on the Warp backend
+
         cam = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_CAMERA, camera)
         if cam < 0:
             raise KeyError(f"no camera named {camera!r}")

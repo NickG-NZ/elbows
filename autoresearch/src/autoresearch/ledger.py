@@ -93,7 +93,7 @@ class Ledger:
         another budget aren't comparable."""
         kept = [
             r
-            for r in self.runs(lane)
+            for r in self.runs(lane, profile=None)
             if r.get("status") == "keep"
             and metric in r.get("metrics", {})
             and all(r.get(key) == value for key, value in (setting or {}).items())
