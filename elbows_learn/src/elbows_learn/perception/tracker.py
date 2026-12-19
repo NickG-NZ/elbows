@@ -55,9 +55,16 @@ class RollTracker:
         G = np.array([[dt * dt / 2, 0], [0, dt * dt / 2], [dt, 0], [0, dt]])
         return F @ x, F @ P @ F.T + q * (G @ G.T)
 
-    def update(self, position: Float[np.ndarray, " 2"], time: float, axis: Float[np.ndarray, " 2"] | None = None):
-        """Add a measurement of the axis's midpoint on the table, taken at `time` (s)."""
-        r2 = self.config.measurement_std**2
+    def update(
+        self,
+        position: Float[np.ndarray, " 2"],
+        time: float,
+        axis: Float[np.ndarray, " 2"] | None = None,
+        std_scale: float = 1.0,
+    ):
+        """Add a measurement of the axis's midpoint on the table, taken at `time` (s). `std_scale` widens its
+        uncertainty, e.g. for a detection the arm partly hides."""
+        r2 = (self.config.measurement_std * std_scale) ** 2
         if self.x is None:
             self.x = np.array([position[0], position[1], 0.0, 0.0])
             self.P = np.diag([r2, r2, 0.5**2, 0.5**2])
@@ -88,7 +95,8 @@ class RollTracker:
             self.P = (np.eye(4) - K @ H) @ P
             self.time = time
             self.rejected = 0
-        self._detect_rest(np.asarray(position, float), time)
+        if std_scale <= 1.0:  # a doubtful measurement neither proves nor disproves rest
+            self._detect_rest(np.asarray(position, float), time)
         if np.hypot(self.x[2], self.x[3]) > self.config.rolling_speed:
             velocity = self.x[2:] / np.hypot(self.x[2], self.x[3])
             self.axis = np.array([-velocity[1], velocity[0]])
