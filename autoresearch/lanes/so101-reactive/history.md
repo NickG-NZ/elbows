@@ -76,6 +76,8 @@ separate optimisers worse.
   holds the arm; zero drives joints to mid-range). roll 60.6, tip 3.7, wobble 91.2, still 97.8. Much worse: the
   default's arm swing at the start is useful exploration (finds contacts/approach); a 'hold still' prior settles into
   doing nothing. Early exploration drives roll and tip.
+- 1061af3 discard 68.7 +- 0.4 (lane 68.9; 8192x32 on same base 69.0): 64-step rollouts x 8,192 worlds on the critic
+  lane's best. roll 79.3, tip 8.0, wobble 90.0, still 97.4. 329 iters (half of 8192x32: sim time dominates). Level.
 
 ## Current beliefs
 (2026-12-19, after 19 v2 runs) Observation history is a dead end for this task as posed: 7 forms (frame stacks,
