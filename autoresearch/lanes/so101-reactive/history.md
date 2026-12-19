@@ -15,6 +15,9 @@ first run at the new setting counts as kept only if it beats 61.4; else revert t
 Task v2 (2026-12-19): baseline 64.13 +- 1.06 (4 seeds x 40 min; roll 63.5, tip 5.9 +- 4.8, wobble 89.8, still 97.4).
 Bar 65.6. Only v2 runs below compare. Other lanes on v1: size 512-512-256 +3.0 (only clear gain), asym critic noise,
 separate optimisers worse.
+- a06bb39 revert 63.4 +- 1.3 (v2, bar 65.6, baseline 64.1): current obs + moving entries of previous 4 frames
+  (126 inputs), actor+critic. roll 62.3, tip 3.7 (fell 95.7), wobble 90.3, still 97.3. 533 iters (no slowdown).
+  Level with baseline: compact history neither helps nor hurts. Size lane leads at 67.1.
 
 ## Current beliefs
 Noise (2026-12-18): unmodified baseline proxy runs scored 50.9 (main), 51.7 (this lane) and 38.6 (another lane), so
