@@ -31,11 +31,12 @@ above are v1 and not comparable. Waiting for the new v2 baseline bar.
 - b98125c discard 64.4 +- 1.0 (-2.9): train on equal scenario weights (eval's) instead of 0.4/0.4/0.1/0.1. roll 66.6 (-10), tip 3.0, wobble 90.4 (+0.8), still 97.6 (~0). Wobble/still gaps aren't about sample share; roll needs its samples. (Reverted with git revert since it was pushed.)
 - discard 64.1 +- 0.9 (-3.2): aux scenario classification only (CE), coef 0.1. roll 63.9 +- 3.9, tip 7.0 +- 3.2, wobble 88.1. The scenario CE hurts roll; the state regression is the likelier tip helper.
 - discard 68.2 +- 2.0 (+0.9; seeds 66.8/69.6): aux exact object state regression only, coef 0.1. roll 77.2, tip 8.4 +- 5.2 (fell 90.9%), wobble 89.8, still 97.4. Best of my runs with asym (68.1); dropping the scenario CE removed the roll cost.
+- 12f34e2 KEEP 69.4 +- 0.6 (+2.1; seeds 69.8/68.9): asym critic on the critic obs + actor aux exact object state regression (coef 0.1), 512-512-256 + per-scenario heads. roll 79.9, tip 10.7 +- 3.2 (fell 88.7%), wobble 89.3, still 97.5, false int 0.8. New global best. Privileged info on both sides: the critic for roll, the actor's representation for tip.
 
 ## Current beliefs
-All lanes sit at 67-68 on v2 with 512-512-256 nets; every critic-side change I tried on top (heads, asym obs,
-PopArt, both, a bigger critic, lambda 0.98) lands within +-1, except the bigger critic (throughput loss). Value
-estimation is not the bottleneck. Tip is ~5-7% (scripted expert ceiling ~9-27%), so at most ~+5 there; roll 76
-(catch-roll alone 83-89) and wobble 89 / still 97 (held arm ~99) are the other headroom. Training draws 0.4/0.4/0.1/0.1
-while eval weighs scenarios equally: try equal training weights (the clean version of the failed per-scenario
-advantage normalisation).
+Best: 69.4 = asym critic (critic obs) + actor aux exact-object-state regression on 512-512-256 + heads. The
+privileged critic observation helps most as a training signal for the actor's features (tip 5 -> 10.7), with the
+asym critic keeping roll high (~80). Critic-only changes (PopArt, lambda, a bigger critic) are noise or worse.
+Scenario classification as an aux target hurts roll. Next: aux targets richer in what tip needs (the object's
+future state, e.g. exact state k steps ahead, or the true tilt rate; the size/mass the policy can't see), aux from an
+earlier layer or a separate head depth, then a promotion run if something clears 70.9.
