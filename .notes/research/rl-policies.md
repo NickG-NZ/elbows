@@ -459,6 +459,17 @@ Follow-ups (2026-12-18):
   2000 to 2700 steps/s, just above it) and Torque_Limit 600 to 800 (not 1000, to spare the gearboxes), in
   `hardware/setups/so101/setup.toml` and `actuators_robotd.toml` together. All catch-roll policies so far were
   trained under 600 / 3.0 rad/s. The fitted ~1 Hz servo response was measured at the old settings; re-fit it later.
+- **v9: any rolling cylinder (2026-12-18).** Radius 1.5-5 cm, half-length 2-15 cm, 20-800 g log-uniform, solid to
+  thin-walled, 30% of rolls aimed at the arm from the far side, bouncy contacts (damping ratio 0.3-1, restitution up
+  to ~0.3), size observed with 10% error, no mass; Warp, 16k worlds, no mirror, KL target 0.01, 40 min (~183k env
+  steps/s with updates; run `runs/grid/v9-16k-s0/`). Best in-training evaluation 94.5% (128 episodes). On 2,048
+  starts under v9's conditions (`failures.py --recipe so101_catch_roll_ppo_v9`): 87.6% success, 5.9% fell (2.3%
+  untouched, 3.6% after a touch), 5.4% object still moving at the end, 1.0% arm not still. Size, length, mass and
+  hollowness barely matter (failure 10-14% in every quartile): the policy generalises across the class. Bounce does:
+  22% failure in the bounciest quartile (damping ratio < 0.47) against 6-7% in the two least bouncy, mostly objects
+  still moving. Rolls aimed at the arm fail less (7% against 16%); a held arm alone stops 47% of v9's starts, and the
+  policy fails 3.2% of those. Fast rolls (< 1.05 s to the edge) still fail most (21%). Exploration noise fell to
+  std 0.01 by 30 min, with the learning rate still active (~4e-4).
 - **One failure mode is the policy's, not the arm's**: rolls passing within ~20 cm of the base, heading back past
   it. The policy pans to follow with the arm outstretched, gripper 11-15 cm outside the roll's line, and never folds
   in. The roll is reachable all along its path, and an expert that first hovers 10 cm above the intercept point and

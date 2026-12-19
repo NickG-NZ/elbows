@@ -57,7 +57,11 @@ def conditions_of(env: TaskEnv) -> dict[str, Tensor]:
         .abs()
         .rad2deg(),
         "radius (m)": task.object_shape[:, 0].cpu(),
+        "half-length (m)": task.object_shape[:, 1].cpu(),
         "mass (kg)": task.object_shape[:, 2].cpu(),
+        "hollowness": torch.as_tensor(sim._bodies[OBJECT].hollowness, dtype=torch.float32),
+        "contact damping ratio": torch.as_tensor(sim._contacts.solref[:, object_slot, 1], dtype=torch.float32),
+        "aimed at the arm": (torch.nn.functional.cosine_similarity(-position, velocity, dim=-1) > 0.9).float(),
         "sliding friction": torch.as_tensor(sim._contacts.friction[:, object_slot, 0], dtype=torch.float32),
         "command delay (ms)": torch.as_tensor(sim._delay_substeps * sim.scene.physics_dt * 1000, dtype=torch.float32),
         "object delay (ms)": task.object_delay.cpu().float() * sim.scene.control_dt * 1000,
