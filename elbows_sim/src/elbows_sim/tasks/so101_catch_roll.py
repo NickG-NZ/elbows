@@ -445,12 +445,19 @@ class So101CatchRoll(Task):
 
     # --- observation ---------------------------------------------------------------------------------------------
     def observe(self, sim: Sim) -> dict[str, Float[Tensor, "num_envs obs_dim"]]:
-        positions = (sim.joint_pos() + self.observed_joint_offset - self.joint_middle) / self.joint_half_range
-        gripper = sim.frame_pos(GRIPPER_FRAME)
         if len(self.object_history) > 1:
             state = self.object_history[self.object_delay, torch.arange(self.num_envs, device=self.device)]
         else:
             state = sim.body_state(OBJECT)
+        return self.observation(sim, state)
+
+    def observation(
+        self, sim: Sim, state: Float[Tensor, "num_envs 13"]
+    ) -> dict[str, Float[Tensor, "num_envs obs_dim"]]:
+        """The policy's observation with the object in `state` (position, quaternion, linear and angular velocity),
+        e.g. an object tracker's estimate on the real robot; the arm's state comes from `sim`."""
+        positions = (sim.joint_pos() + self.observed_joint_offset - self.joint_middle) / self.joint_half_range
+        gripper = sim.frame_pos(GRIPPER_FRAME)
         object_position, quaternion, velocity, angular_velocity = (
             state[:, :3],
             state[:, 3:7],
