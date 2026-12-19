@@ -56,6 +56,26 @@ def run(task: Task, profile: Profile, payload: bytes) -> Outcome:
         volume.commit()
         return dataclasses.asdict(out)
 
-    with app.run():
-        res = remote.remote(payload, task.train_cmd, task.eval_cmd, profile.budget_s, profile.timeout_s, profile.seeds)
+    # Detached, so the run keeps going if this machine sleeps or loses its connection (a laptop lane); the result is
+    # then collected once the connection comes back.
+    with app.run(detach=True):
+        call = remote.spawn(payload, task.train_cmd, task.eval_cmd, profile.budget_s, profile.timeout_s, profile.seeds)
+        res = wait_for(call)
     return Outcome(**res)
+
+
+def wait_for(call) -> dict:
+    """The function call's result, polling through dropped connections until it finishes."""
+    import time
+
+    import modal
+
+    while True:
+        try:
+            return call.get(timeout=60)
+        except modal.exception.FunctionTimeoutError:
+            raise  # the run itself exceeded its timeout
+        except (TimeoutError, modal.exception.TimeoutError):
+            continue  # still running
+        except (ConnectionError, OSError, modal.exception.ConnectionError):
+            time.sleep(30)
