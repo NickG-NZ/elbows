@@ -47,7 +47,7 @@ class Config:
     learning_starts: int = 10  # environment steps before the first update
     updates_per_step: int = 4
     policy_frequency: int = 2  # critic updates per actor update
-    gamma: float = 0.97
+    gamma: float = 0.99
     tau: float = 0.05
     lr: float = 3e-4
     weight_decay: float = 0.001
@@ -67,7 +67,7 @@ class Config:
     amp: bool = True
     # Behaviour policy only (the critic's targets use the actor's own samples): Gaussian noise added to each world's
     # actions, its std drawn log-uniformly per episode from this range (FastTD3's mixed noise). (0, 0): off.
-    exploration_std: tuple[float, float] = (0.0, 0.0)
+    exploration_std: tuple[float, float] = (0.001, 0.4)
     # The first worlds act on the actor's mean with no noise: their success is the deterministic policy's.
     deterministic_worlds: int = 256
     log_interval: int = 500  # environment steps
