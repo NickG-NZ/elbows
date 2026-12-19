@@ -78,6 +78,9 @@ undertrained. SiLU, LayerNorm (tips up, rolls down), TF32, lower KL target: all 
 ~90%) are the bottleneck and network size doesn't move them. Next: actor vs critic share of the gain (actor 512,
 critic 256x256), then depth at fixed width.
 
+- f506d8eb discard 63.24 +- 0.38: actor 512-512-256, critic 256x256. Back to baseline (roll 60.9, tip 3.7) despite
+  ~486 iterations. The 512 gain is the critic's, not the actor's.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).

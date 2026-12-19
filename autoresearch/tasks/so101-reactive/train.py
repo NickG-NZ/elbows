@@ -36,7 +36,8 @@ class Config:
     ent_coef: float = 0.001
     vf_coef: float = 0.5
     max_grad_norm: float = 1.0
-    hidden: tuple[int, ...] = (512, 512, 256)
+    actor_hidden: tuple[int, ...] = (256, 256)
+    critic_hidden: tuple[int, ...] = (512, 512, 256)
     init_log_std: float = -1.0
 
 
@@ -81,8 +82,8 @@ class ActorCritic(nn.Module):
     def __init__(self, obs_dim: int, act_dim: int, config: Config):
         super().__init__()
         self.norm = RunningNorm(obs_dim)
-        self.actor = mlp(obs_dim, config.hidden, act_dim, out_gain=0.01)
-        self.critic = mlp(obs_dim, config.hidden, 1, out_gain=1.0)
+        self.actor = mlp(obs_dim, config.actor_hidden, act_dim, out_gain=0.01)
+        self.critic = mlp(obs_dim, config.critic_hidden, 1, out_gain=1.0)
         self.log_std = nn.Parameter(torch.full((act_dim,), config.init_log_std))
 
     def dist(self, x: Tensor) -> torch.distributions.Normal:
