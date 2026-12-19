@@ -76,6 +76,10 @@
   shrinks (log-prob grads ~ 1/std^2), so late updates are clipped hard, but Adam is ~invariant to uniform gradient
   rescaling, so the clip matters little. Neutral, as observed.
 
+- bc0e7c69 discard 27.0: AR(1) correlated action noise (rho 0.8) on critic best. Collapse: LR crashed to ~1e-4,
+  std stuck ~0.2, never converged. Correlated noise breaks PPO's per-step independence (ratios and advantages are
+  biased), the KL estimate stays high and the adaptive LR shuts learning down. Don't use with on-policy PPO.
+
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
 1 seed) are not comparable. Bar for my first new-setting run: 61.4, else revert train.py to main's baseline.
@@ -86,12 +90,13 @@ wobbles. Runs are compared only within one task version. v2 baseline 64.13 +- 1.
 Old-version cross-lane: size 512-512-256 +3.0 (only clear gain), asym critic noise, history worse, my separate optimisers worse.
 
 ## Current beliefs
-(2026-12-19, after 13 v2-era runs) Plateau: every lane sits at 67-68 on 512-512-256, and none of my
-optimiser/exploration knobs (std floor, initial std, entropy, KL target, LR cap, separate optimisers, bounds loss,
-epochs) moved it past noise. Separate optimisers and larger entropy or KL are reliably harmful; the rest are neutral.
-Training success appears only after ~30 of 40 min (once std < ~0.07), so the budget binds, but the sim dominates
-iteration time. Tip is 5-10 everywhere and seems capped by the task (expert: 9-27%). Remaining lever in my focus:
-where the samples go (scenario shares): rolls have the headroom.
+(2026-12-19, after 21 v2-era runs) Since porting the critic lane's best (69.36), none of minibatches 8, a
+state-dependent std, an LR floor, grad clip 5 or correlated noise beat it. The lesson that runs through them all: the
+KL-adaptive LR is the real controller of training, and anything that makes the KL estimate misleading (tiny
+per-state std, correlated noise, separate optimisers, KL 0.02) cripples it; knobs it already compensates for (clip,
+epochs, minibatches, LR floor, std floor at 512) are neutral. Tips aren't exploration-limited (state-dependent
+std kept tip noise at 0.22 with no gain) and vary a lot between seeds (+-5). Rolls are the scenario that responds
+(63 -> 80).
 
 NOISE: main's unmodified baseline scored 50.9 and my unmodified rerun 38.6, so one-seed 20-min proxy runs differ by ~12
 points; min_improvement 2.0 is far below that. Keep/discard on these runs is not meaningful. Lanes paused until the
