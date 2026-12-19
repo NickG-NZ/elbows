@@ -645,3 +645,28 @@ The first-run recipe uses the existing 128 training trajectories, a batch size o
 uv run --extra lerobot modal run elbows_learn/scripts/so101_latent_head/act_modal.py --phase all
 uv run --extra lerobot modal run elbows_learn/scripts/so101_latent_head/act_modal.py --phase eval --latest
 ```
+
+##### First ACT baseline results, 2026-12-18
+
+Ran the action-only baseline with seed 42 on one H100. The 128 training trajectories span 64 layouts and 42,537 decision frames. Training drew 96,000 windows with replacement (3,000 updates × 32). The final update had the lowest validation chunk L1 (0.0963 across 536 windows). Optimization and validation took 109 s. On 809 held-out test windows, chunk L1 was 0.1107 and first-command MAE averaged 1.90° over the five arm joints and 0.79° for the gripper. The checkpoint was still improving at the end of this budget. [Training and evaluation run](https://modal.com/apps/nick-3/main/ap-8h37cym91YWw38cAO9FgPi)
+
+Each simulation started from reset, requested a fresh chunk each tick and used temporal ensembling (coefficient 0.01). Each layout was evaluated twice with the two different initial target masks. Selection is the brick nearest the jaws at first closure. Placement requires a supported lift, a controlled release over the tray and final settling after the jaws withdraw.
+
+| Held-out result | Earlier mask BC | ACT baseline |
+| --- | ---: | ---: |
+| Requested brick nearest at first closure | 19/24 | 24/24 |
+| Median horizontal miss at first closure | 24.7 mm | 7.0 mm |
+| Requested brick lifted | 5/24 | 19/24 |
+| Requested brick placed | 1/24 | 9/24 |
+| Placed when requested brick was nearer / farther from tray | 1/12 · 0/12 | 8/12 · 1/12 |
+
+ACT lifted the nearer brick on 12/12 requests and the farther brick on 7/12. Of the 10 lifts that failed placement, nine missed the controlled-release check. Four of those bricks nevertheless settled in the tray. One further lift met the release criterion and failed settling. These outcomes put transport and release, especially from the farther starting positions, alongside grasp precision as measurable failure modes. This comparison uses one training seed, the same 12 simulated layouts for both policies, and stationary targets. The checkpoint and per-request results are in `runs/so101-act-mask-v1/`.
+
+The first two recordings show both requests on layout 2050200102. The nearer brick was placed. The farther one settled in the tray after failing the controlled-release check. In the third clip the target finishes on the table. In the fourth it reaches the tray rim and fails the release and settling checks. Each clip has a one-second target marker, synchronized front and wrist cameras and elapsed simulation time. The recorded reruns reproduced all four lift, release and settling outcomes. Jaw contact on the second clip ended four ticks later than in the original evaluation. [Paired recordings](https://modal.com/apps/nick-3/main/ap-tlNX9YBbDF27pR7N0iEAz2) · [Fourth recording](https://modal.com/apps/nick-3/main/ap-DR0NDXpSqJMIDUCmDUC1fK)
+
+```sh
+open "/Users/nick/Documents/elbows/runs/so101-act-mask-v1/videos/01-near-placed.mp4"
+open "/Users/nick/Documents/elbows/runs/so101-act-mask-v1/videos/02-far-lift-only.mp4"
+open "/Users/nick/Documents/elbows/runs/so101-act-mask-v1/videos/03-far-lift-only.mp4"
+open "/Users/nick/Documents/elbows/runs/so101-act-mask-v1/videos/04-far-lift-only.mp4"
+```

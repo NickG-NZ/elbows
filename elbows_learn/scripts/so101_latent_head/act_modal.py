@@ -6,10 +6,10 @@ from pathlib import Path
 
 import modal
 
-HERE = Path(__file__).resolve().parent
-REPO = HERE.parents[2]
 PROJECT = Path("/opt/act")
 SCRIPTS = PROJECT / "elbows_learn/scripts/so101_latent_head"
+HERE = Path(__file__).resolve().parent if modal.is_local() else SCRIPTS
+REPO = HERE.parents[2]
 app = modal.App("elbows-so101-act")
 volume = modal.Volume.from_name("elbows-so101-varied-placements")
 DATASET = "so101-target-pairs-cloud-v1"

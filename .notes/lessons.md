@@ -444,3 +444,7 @@ Keep the complete issued command stream, the initial scene and the expert takeov
 ## 2026-12-18 — Test whether a grasp policy uses fresh vision
 
 In the paired SO-101 scene, the reset mask and current joints alone predicted horizontal grasp correction with 1.8 mm median error on held-out static layouts. To measure visual reactivity, keep the initial mask and joint readings identical and change the brick pose between images. Compare the change in predicted correction to the imposed displacement and rotation, then execute the policy and score lift. This isolates an ability that static pose accuracy can conceal.
+
+## 2026-12-18 — Modal entrypoint paths on workers
+
+Modal imported the ACT launcher as `/root/act_modal.py`. Walking three parents from that file raised `IndexError` during worker startup, before the first optimizer step. Resolve the checkout from `__file__` on the client and use the image’s mounted scripts directory on the worker.
