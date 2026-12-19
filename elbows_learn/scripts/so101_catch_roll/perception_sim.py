@@ -21,7 +21,14 @@ import dataclasses
 
 import numpy as np
 import torch
-from elbows_learn.perception import CameraModel, Detection, RollTracker, TrackerConfig, locate_cylinder
+from elbows_learn.perception import (
+    CameraModel,
+    Detection,
+    RollTracker,
+    TrackerConfig,
+    locate_cylinder,
+    occluded_fraction,
+)
 from elbows_learn.rl import MLPPolicy
 from elbows_learn.rl.recipes import RECIPES
 from elbows_sim.tasks.so101_catch_roll import OBJECT, So101CatchRoll
@@ -33,14 +40,16 @@ WIDTH = 640
 HEIGHT = 480
 
 
-def detect(sim, camera: str, env: int, object_geoms: list[int]) -> Detection | None:
-    """A perfect detector: the object's visible pixels in this env's frame."""
+def detect(sim, camera: str, env: int, object_geoms: list[int], robot_geoms: np.ndarray):
+    """A perfect detector: the object's visible pixels in this env's frame; and the robot's silhouette, which the
+    robot knows from its own pose."""
     ids = sim.render_geom_ids(camera, WIDTH, HEIGHT, env)
     mask = np.isin(ids, object_geoms)
+    robot = np.isin(ids, robot_geoms)
     if mask.sum() < 10:
-        return None
+        return None, robot
     rows, cols = np.nonzero(mask)
-    return Detection(np.array([cols.min(), rows.min(), cols.max() + 1, rows.max() + 1], float), 1.0, mask)
+    return Detection(np.array([cols.min(), rows.min(), cols.max() + 1, rows.max() + 1], float), 1.0, mask), robot
 
 
 def run_with_perception(policy, task_kwargs: dict, episodes: int, seed: int, args) -> dict:
@@ -50,11 +59,12 @@ def run_with_perception(policy, task_kwargs: dict, episodes: int, seed: int, arg
     env.reset(seed=seed)
     sim = env.sim
     object_geoms = sim._contacts.geoms_named(OBJECT)
+    robot_geoms = np.flatnonzero(sim._robot_body[sim.model.geom_bodyid])
     rng = np.random.default_rng(seed)
     control_dt = env.spec.control_dt
     config = TrackerConfig(acceleration_std=args.accel_std, measurement_std=args.meas_std, rest_spread=args.rest_spread)
     trackers = [RollTracker(float(task.object_shape[i, 0]), config) for i in range(episodes)]
-    pending: list[tuple[float, int, np.ndarray, np.ndarray | None]] = []  # (available at, env, position, axis)
+    pending: list[tuple] = []  # (available at, env, position, axis, std scale)
     next_frame = 0.0
     hold = sim.action_of(sim.joint_pos())
     done = torch.zeros(episodes, dtype=torch.bool)
@@ -68,20 +78,24 @@ def run_with_perception(policy, task_kwargs: dict, episodes: int, seed: int, arg
             for i in range(episodes):
                 if done[i] or rng.random() < args.dropout:
                     continue
-                detection = detect(sim, args.camera, i, object_geoms)
+                detection, robot = detect(sim, args.camera, i, object_geoms, robot_geoms)
                 if detection is None:
                     continue
+                occluded = occluded_fraction(detection, robot)
+                if occluded > args.skip_occluded:
+                    continue
+                std_scale = 1.0 + args.occlusion_scale * occluded
                 measurement = locate_cylinder(detection, camera, trackers[i].radius)
                 rows, cols = np.nonzero(detection.mask)
                 centroid = np.array([cols.mean() + 0.5, rows.mean() + 0.5]) + rng.normal(0, args.pixel_noise, 2)
                 position = camera.pixel_to_plane(centroid[None], trackers[i].radius)[0, :2]
                 if args.true_positions:  # diagnostic: skip the camera's measurement error
                     position = sim.body_state(OBJECT)[i, :2].numpy()
-                pending.append((now + args.latency, i, position, measurement.axis))
+                pending.append((now + args.latency, i, position, measurement.axis, std_scale))
             next_frame += 1 / args.fps
         for item in [p for p in pending if p[0] <= now + 1e-9]:
-            available, i, position, axis = item
-            trackers[i].update(position, available - args.latency, axis)
+            available, i, position, axis, std_scale = item
+            trackers[i].update(position, available - args.latency, axis, std_scale)
             pending.remove(item)
         truth = sim.body_state(OBJECT)
         states = truth.clone()
@@ -135,6 +149,8 @@ def main() -> None:
     parser.add_argument("--pixel-noise", type=float, default=1.0, help="std of the centroid, pixels")
     parser.add_argument("--dropout", type=float, default=0.05, help="fraction of frames with no detection")
     parser.add_argument("--extrapolate", action="store_true", help="predict the estimate forward to the control step")
+    parser.add_argument("--occlusion-scale", type=float, default=0.0, help="std scale per unit occluded fraction")
+    parser.add_argument("--skip-occluded", type=float, default=1.0, help="drop detections more occluded than this")
     parser.add_argument("--accel-std", type=float, default=TrackerConfig.acceleration_std)
     parser.add_argument("--meas-std", type=float, default=TrackerConfig.measurement_std)
     parser.add_argument("--rest-spread", type=float, default=TrackerConfig.rest_spread, help="0: no rest detection")

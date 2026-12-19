@@ -521,6 +521,31 @@ passes through the arm's ready pose). 512 starts per scenario, the same for ever
 touching the arm), to separate "out of reach" from "not learnable". Pole teacher, the same with entropy bonus 0.005,
 and the multi-task policy.
 
+## Perception for the real-robot test (2026-12-18)
+
+Pipeline (`elbows_learn/src/elbows_learn/perception/`): a calibrated `CameraModel` (calibration file format in
+`.notes/handoff-camera-calibration.md`, or a MuJoCo camera), `locate_cylinder` (a detection's centroid cast onto the
+plane z = radius; its footprint gives axis and size), and `RollTracker` (a Kalman filter on the table with impact
+handling and rest detection, returning the 13-value body state). `So101CatchRoll.observation(sim, state)` builds the
+policy's observation from it. Detector: permissively licensed (YOLOX or MIT YOLOv9; Nick), first trained on synthetic
+renders, real footage after calibration.
+
+`elbows_learn/scripts/so101_catch_roll/perception_sim.py` runs v9 with perception in the loop in simulation: frames
+at 30 FPS from the `front` camera (until the calibrated one is in the scene), a perfect detector from MuJoCo's
+segmentation, latency, pixel noise and dropped frames. Findings:
+- Tracker and observation conversion are right: fed true positions with 40 ms latency, v9 does as well as with exact
+  state (81% against 75% on 32 starts). Latency up to ~40 ms is within what v9 trained with.
+- v9 is very sensitive to velocity noise, because 0.03 m/s counts as at rest: 1 px of centroid noise took it from 75%
+  to 16% with a tracker expecting 2 m/s^2 accelerations. Expecting 0.2 m/s^2, catching impacts by their large
+  innovation, and snapping velocity to zero when recent measurements stay within 6 mm brought it to ~60% (32 starts).
+- Detection error: 3.6 mm median (18 mm p95) with the arm clear; 10 mm median (24 mm p95) with the gripper within
+  6 cm, from occlusion.
+- On 96 starts (1 px noise, 5% dropped frames, 40 ms): 79% with perception against 88.5% with exact state.
+  Discounting or skipping detections the arm partly hides made it worse (65%): the arm hides the object exactly when
+  it is stopping it, so coasting on the old velocity shows a stopped object as still rolling. Kept, off by default.
+- Next: train with an observation-noise model matched to these errors (a wrapper in `elbows_learn`; `elbows_sim` is
+  frozen for the reactive autoresearch lanes), and synthetic data for the detector.
+
 ## Open decisions
 
 - **Renderer.** Accept slow CPU rendering for the first `reach` runs, or build a batch renderer first? Recommendation: CPU first. Build the batch renderer before moving to the SO-101.
