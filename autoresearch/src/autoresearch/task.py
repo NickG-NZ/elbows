@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -106,8 +107,14 @@ class Task:
 
 
 def package_files(root: Path) -> list[Path]:
-    """A package directory's files, without caches."""
-    return sorted(p for p in root.rglob("*") if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc")
+    """A package directory's files that git tracks, so untracked files (.DS_Store, caches) don't change its hash."""
+    try:
+        listed = subprocess.run(
+            ["git", "ls-files", "-z", "--", "."], cwd=root, capture_output=True, text=True, check=True
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return sorted(p for p in root.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+    return sorted(root / name for name in listed.split("\0") if name)
 
 
 def package_hash(root: Path) -> str:
