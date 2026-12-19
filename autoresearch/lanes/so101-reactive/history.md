@@ -70,6 +70,8 @@ separate optimisers worse.
   the critic lane's best 12f34e2f at 16,384 worlds. roll 77.4 (base 79.9), tip 10.3 (10.7), wobble 90.4, still 97.5.
   0.5 below its base: on top of the aux state prediction the curriculum adds nothing to tips and costs a little roll.
   Lane now on the critic lane's base + curriculum.
+- e175e3e discard 69.0 +- 0.3 (lane 68.9; base 12f34e2f 69.36): 8,192 worlds on the critic lane's best, no curriculum.
+  roll 76.8 (79.9), tip 11.3 (10.7), wobble 90.6, still 97.5. Level with its base, like 8,192 on the 512 base.
 
 ## Current beliefs
 (2026-12-19, after 19 v2 runs) Observation history is a dead end for this task as posed: 7 forms (frame stacks,
