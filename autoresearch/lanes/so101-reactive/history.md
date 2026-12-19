@@ -56,6 +56,10 @@ separate optimisers worse.
 - a5abc2f discard 67.3 +- 1.8: 30% tip curriculum with an easier start (5-9 cm, <=0.8 deg, <=0.05 rad/s). roll 75.1,
   tip 6.3 +- 5.0 (one seed ~11, the other ~1), wobble 89.9, still 97.7. Tips are bimodal per seed: a seed either
   finds propping or doesn't. Easier start didn't make it more reliable.
+- b3ee230 discard 68.5 +- 0.5 (v2; lane 67.3, +1.16 < 1.5): 30% tip curriculum + tip-heavy shares while easy (roll .25
+  tip .6 wobble/still .075 -> .4/.4/.1/.1). roll 74.4, tip 12.6 +- 2.3 (both seeds; fell 86.7), wobble 89.5, still
+  97.5, fi 1.35. Best score in any lane; tips doubled vs every non-curriculum run (~5-6). More tip episodes while easy
+  makes the propping discovery reliable.
 
 ## Current beliefs
 (2026-12-19, after 7 v2 history runs) Observation history is a dead end for this task as posed. Every form (stacks of
