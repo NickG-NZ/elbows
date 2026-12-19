@@ -30,6 +30,11 @@ only if it beats 61.4, else revert train.py to main's baseline and commit.
   on v1. Task v2 then changed scenarios (tips no longer lean away, 70 deg standing limit, smaller wobbles), so this
   must be re-measured against the v2 baseline.
 
+## Task v2 (40 min x 2 seeds)
+Baseline v2: 64.13 +- 1.06 (4 seeds): roll 63.5, tip 5.9 +- 4.8, wobble 89.8, still 97.4, false int. 1.3%. Bar: keep
+only above 65.6. Other lanes on v1 vs 59.9: asym 512 critic 60.5 (noise), 10-step history 57.7, separate optimisers
+54.5. Size 512-512-256 (63.0) was the only clear v1 gain.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
