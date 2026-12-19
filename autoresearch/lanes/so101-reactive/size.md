@@ -35,6 +35,10 @@ Baseline v2: 64.13 +- 1.06 (4 seeds): roll 63.5, tip 5.9 +- 4.8, wobble 89.8, st
 only above 65.6. Other lanes on v1 vs 59.9: asym 512 critic 60.5 (noise), 10-step history 57.7, separate optimisers
 54.5. Size 512-512-256 (63.0) was the only clear v1 gain.
 
+- df099cda keep 67.15 +- 0.44 (+3.0 over 64.13; bar 65.6): hidden 512-512-256 ELU actor+critic. roll 75.6 (vs 63.5),
+  tip 5.1 (fell 94), wobble 90.3, still 97.6, false int. 0.9. ~390 iterations per seed. The gain is all rolls; tips
+  unchanged. New lane bar: 68.6.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
