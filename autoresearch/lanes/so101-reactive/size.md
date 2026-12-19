@@ -1,17 +1,31 @@
 # so101-reactive / size. Focus: network size between 256x256 (~0.1M params) and ~5M: width, depth, SiLU vs ELU, layer norm, lower actor LR for bigger nets
 
 ## Log
-- 11ef365f infra: baseline. Modal `AuthError('Jwt is expired')` mid-run (~20 min in).
-- 7fd19be4 infra: baseline retry. Modal `RemoteError('Function call was cancelled by user or a failure.')`.
-  Every lane's runs since 21:14 ended INFRA too (history, optim, critic, size): Modal auth/infra is down for all
-  lanes, not this lane's code. Paused until a human fixes Modal credentials.
+- 11ef365f, 7fd19be4 infra: baseline. Modal runs were cancelled whenever the launching laptop slept (fixed on main:
+  detached Modal runs; merged).
+- 3892587f keep* 45.5: hidden 512-512-256 ELU (actor and critic). *Kept only because the lane had no reference yet;
+  it is 5.4 below main's baseline (50.9). roll 37.2, tip 0.4 (fell 88), wobble 56.4, still 88.2, false int. 2.1.
+  198 iterations (104M steps) in 20 min; action std 0.33 -> 0.16, not collapsed. Rolls hurt most: bigger net learns
+  slower in this budget.
+- c07b3018 keep 50.6 (+5.1): baseline reference (main's 256x256 ELU). roll 41.0, tip 2.2 (fell 86), wobble 68.0,
+  still 91.2, false int. 2.4. 276 iterations in 20 min vs 198 for 512-512-256: the bigger net costs ~28% throughput
+  (update time, not sim), which alone explains much of its deficit at a fixed 20-min budget.
 
-## Planned experiments (in order)
-1. hidden 512-512-256 ELU (~0.45M actor+critic): does capacity help tips at all within 20 min?
-2. SiLU vs ELU at the best width.
-3. LayerNorm after each hidden linear (stabilises bigger nets under a high KL-adaptive LR).
-4. 1024-1024-512 (~2.5M) with an actor LR scaled down (separate param groups, actor x0.3).
-5. Bigger critic than actor (critic 1024x3, actor 512x3).
+## Noise (paused here)
+An unmodified baseline rerun elsewhere scored 38.6 against 50.9 the first time: single-seed 20-min proxy runs vary
+~12 points run to run, far above min_improvement (2.0). So neither verdict above is trustworthy: 512-512-256 at
+45.5 vs baseline 50.6 is inside the noise. Paused on the launcher's instruction until the task gets more seeds per
+run and a new noise floor.
+
+## Planned experiments (after the task update)
+1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
+   the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
+2. SiLU vs ELU at 256x256 (free: no throughput cost).
+3. LayerNorm after each hidden linear.
+4. 1024-1024-512 (~2.5M) with the actor LR scaled down (separate param groups, actor x0.3). Draft code with
+   configurable activation/LayerNorm/actor-critic sizes/actor LR scale is ready.
+5. Bigger critic than actor (critic 1024x3, actor 256x2): critic capacity without slowing the actor.
 
 ## Current beliefs
-Nothing measured yet. Main's baseline (256x256 ELU, shared Adam, KL-adaptive LR) scored 50.9.
+Too noisy to conclude anything. Tips are the hard part (2% score, ~86% fall) whatever the size; rolls ~40%,
+still ~90%. The 512-512-256 net trained 28% fewer iterations, so size experiments must account for throughput.
