@@ -66,7 +66,7 @@ def mlp(inputs: int, hidden: tuple[int, ...], outputs: int, out_gain: float) -> 
     layers: list[nn.Module] = []
     width = inputs
     for size in hidden:
-        layers += [nn.Linear(width, size), nn.SiLU()]
+        layers += [nn.Linear(width, size), nn.ELU()]
         width = size
     layers.append(nn.Linear(width, outputs))
     for layer in layers:
