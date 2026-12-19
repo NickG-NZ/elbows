@@ -23,6 +23,13 @@ min_improvement 1.5, and the ledger compares only runs at the same budget and se
 comparable. Bar: the baseline's 59.9. My lane's first run at the new setting says KEEP regardless: I treat it as kept
 only if it beats 61.4, else revert train.py to main's baseline and commit.
 
+## Log, 40 min x 2 seeds (task v1)
+- ea371935 keep 62.96 +- 2.25 (+3.1 over baseline 59.9; bar 61.4): hidden 512-512-256 ELU actor+critic. roll 74.4,
+  tip 2.5 (fell 86), wobble 78.8, still 96.2, false int. 2.0. ~400 iterations per seed in 40 min. With a 40-min
+  budget the bigger net's throughput cost is outweighed: gains in rolls and wobbles; tips still unsolved. Global best
+  on v1. Task v2 then changed scenarios (tips no longer lean away, 70 deg standing limit, smaller wobbles), so this
+  must be re-measured against the v2 baseline.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
