@@ -57,6 +57,11 @@
 - 5daa7c3e discard 67.3+-0.7: PPO epochs 3 (512-512-256). Only ~15% more iterations (455 vs ~390): simulation, not
   the update, dominates iteration time. Roll 72.7, tip 9.3.
 
+- 2c26ad6e discard 67.64+-0.6: scenario shares roll .5 tip .3 wobble .1 still .1. Roll 79.6 (+3), tip 3.6 (-5):
+  zero-sum trade.
+- Ported the critic lane's best (12f34e2f, 69.36: asym critic obs + per-scenario heads + actor aux state
+  regression) as my base; bar 70.9.
+
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
 1 seed) are not comparable. Bar for my first new-setting run: 61.4, else revert train.py to main's baseline.
