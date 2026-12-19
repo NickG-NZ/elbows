@@ -69,6 +69,15 @@ Next: TF32 + LayerNorm together; then a lower actor LR at 512; then 768-wide wit
 - Sideways (after ~7 v2 runs): all lanes plateau at 67-68 on top of 512-512-256 (critic per-scenario heads 67.26,
   optim std floor 67.16, entropy 0.005 68.36 discard). Tips (5-10%) are everyone's bottleneck.
 
+- 029f4ba5 discard 66.95 +- 0.08: hidden 768-768-384 + TF32 (~1M). Same iterations as 512 (~395) and the same
+  scores (roll 74.2, tip 5.4). Width past 512 doesn't help at matched iterations: size has saturated at ~0.45M.
+
+### Beliefs after 8 v2 runs
+The size gain is one step: 256x256 -> 512-512-256 (+3, rolls). 768-wide at matched iterations is equal, 1024-wide
+undertrained. SiLU, LayerNorm (tips up, rolls down), TF32, lower KL target: all within +-1.5. Tips (5-10%, fell
+~90%) are the bottleneck and network size doesn't move them. Next: actor vs critic share of the gain (actor 512,
+critic 256x256), then depth at fixed width.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
