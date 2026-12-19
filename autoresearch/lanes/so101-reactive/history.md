@@ -43,6 +43,8 @@ separate optimisers worse.
   (512-512-256 + per-scenario heads) with 8,192 worlds instead of 16,384. roll 75.5, tip 5.8, wobble 90.3, still
   97.8, fi 0.85. 668 iters vs ~390: ~5.5M vs ~6.4M env steps x 32. Same score for ~15% fewer samples and 70% more
   updates; half the worlds isn't half the sim time. Lane now on the leading base for further runs.
+- c8e5cef discard 66.2 +- 0.6 (v2; lane 67.3): 4,096 worlds. roll 69.3, tip 6.8, wobble 91.1, still 97.6. 1032 iters
+  (~4.2M x 32 steps). Iteration time ~1.05 s + 0.31 s per 1024 worlds. 8,192 is near the sweet spot.
 
 ## Current beliefs
 (2026-12-19, after 7 v2 history runs) Observation history is a dead end for this task as posed. Every form (stacks of
