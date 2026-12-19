@@ -2,7 +2,7 @@
 name = "elbows"
 version = "0.0.0"
 requires-python = ">=3.11"
-dependencies = ["autoresearch[modal]", "elbows-sim[mujoco,video]", "elbows-learn[modal]", "elbows-hardware"]
+dependencies = ["autoresearch[modal]", "elbows-sim[mujoco,video]", "elbows-learn[modal,perception]", "elbows-hardware"]
 
 [project.optional-dependencies]
 g05 = ["elbows-learn[g05,robot]"]  # G0.5 adapter and runtime bindings
