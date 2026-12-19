@@ -18,6 +18,7 @@ from dataclasses import asdict, dataclass
 
 import env as task_env
 import torch
+from elbows_sim.tasks.so101_reactive import SCENARIOS
 from torch import Tensor, nn
 
 
@@ -30,12 +31,13 @@ class Config:
     gamma: float = 0.99
     gae_lambda: float = 0.95
     clip: float = 0.2
-    lr: float = 1e-3
+    actor_lr: float = 1e-3
     desired_kl: float = 0.01
-    lr_bounds: tuple[float, float] = (1e-5, 1e-2)
+    actor_lr_bounds: tuple[float, float] = (1e-5, 1e-2)
+    actor_max_grad_norm: float = 1.0
+    critic_lr: float = 1e-3  # fixed: the critic's step size doesn't follow the policy's KL
+    critic_max_grad_norm: float = 1.0
     ent_coef: float = 0.001
-    vf_coef: float = 0.5
-    max_grad_norm: float = 1.0
     hidden: tuple[int, ...] = (256, 256)
     init_log_std: float = -1.0
 
@@ -115,11 +117,12 @@ def load_policy(path: str, device: torch.device) -> Policy:
 
 
 def adapt_learning_rate(optimizer: torch.optim.Optimizer, kl: float, config: Config) -> None:
+    low, high = config.actor_lr_bounds
     for group in optimizer.param_groups:
         if kl > 2 * config.desired_kl:
-            group["lr"] = max(group["lr"] / 1.5, config.lr_bounds[0])
+            group["lr"] = max(group["lr"] / 1.5, low)
         elif kl < config.desired_kl / 2:
-            group["lr"] = min(group["lr"] * 1.5, config.lr_bounds[1])
+            group["lr"] = min(group["lr"] * 1.5, high)
 
 
 def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
@@ -128,7 +131,9 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     env = task_env.make_env(config.num_envs, seed)
     obs_dim = env.spec.observations["policy"].shape[0]
     model = ActorCritic(obs_dim, task_env.ACTION_DIM, config).to(device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=config.lr)
+    actor_parameters = [*model.actor.parameters(), model.log_std]
+    actor_optimizer = torch.optim.Adam(actor_parameters, lr=config.actor_lr)
+    critic_optimizer = torch.optim.Adam(model.critic.parameters(), lr=config.critic_lr)
     steps, n = config.rollout_steps, config.num_envs
     observations = torch.zeros(steps, n, obs_dim, device=device)
     actions = torch.zeros(steps, n, task_env.ACTION_DIM, device=device)
@@ -140,6 +145,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     while time.perf_counter() - start < budget_s:
         iteration += 1
         episode_success: list[Tensor] = []
+        episode_scenario: list[Tensor] = []
         with torch.no_grad():
             for t in range(steps):
                 model.norm.update(observation)
@@ -155,6 +161,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 dones[t] = (result.terminated | result.truncated).float()
                 if "episode" in result.info:
                     episode_success.append(result.info["episode"]["success"])
+                    episode_scenario.append(result.info["episode"]["scenario"])
                 observation = result.obs["policy"]
             next_value = model.value(model.norm(observation))
             advantages = torch.zeros_like(rewards)
@@ -189,23 +196,31 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 policy_loss = -torch.min(ratio * adv_b, ratio.clamp(1 - config.clip, 1 + config.clip) * adv_b).mean()
                 value_loss = (model.value(obs_b) - ret_b).pow(2).mean()
                 entropy = dist.entropy().sum(-1).mean()
-                loss = policy_loss + config.vf_coef * value_loss - config.ent_coef * entropy
-                if not torch.isfinite(loss):
+                actor_loss = policy_loss - config.ent_coef * entropy
+                if not (torch.isfinite(actor_loss) and torch.isfinite(value_loss)):
                     raise FloatingPointError("non-finite loss")
-                optimizer.zero_grad()
-                loss.backward()
-                nn.utils.clip_grad_norm_(model.parameters(), config.max_grad_norm)
-                optimizer.step()
+                actor_optimizer.zero_grad()
+                actor_loss.backward()
+                nn.utils.clip_grad_norm_(actor_parameters, config.actor_max_grad_norm)
+                actor_optimizer.step()
+                critic_optimizer.zero_grad()
+                value_loss.backward()
+                nn.utils.clip_grad_norm_(model.critic.parameters(), config.critic_max_grad_norm)
+                critic_optimizer.step()
                 with torch.no_grad():
                     kl = ((ratio - 1) - log_ratio).mean().item()
-                adapt_learning_rate(optimizer, kl, config)
+                adapt_learning_rate(actor_optimizer, kl, config)
                 kl_sum += kl
                 updates += 1
         if iteration % 20 == 0:
-            success = torch.cat(episode_success).mean().item() if episode_success else float("nan")
+            success = torch.cat(episode_success) if episode_success else torch.zeros(0, device=device)
+            scenario = torch.cat(episode_scenario).long() if episode_scenario else torch.zeros(0, device=device)
+            per_scenario = " ".join(
+                f"{name} {success[scenario == index].mean().item():.2f}" for index, name in enumerate(SCENARIOS)
+            )
             print(
                 f"iter {iteration} minutes {(time.perf_counter() - start) / 60:.1f} steps {iteration * batch:,} "
-                f"success {success:.3f} kl {kl_sum / updates:.4f} lr {optimizer.param_groups[0]['lr']:.2e} "
+                f"success {success.mean().item():.3f} ({per_scenario}) kl {kl_sum / updates:.4f} actor_lr {actor_optimizer.param_groups[0]['lr']:.2e} "
                 f"std {model.log_std.exp().mean().item():.3f}",
                 flush=True,
             )
