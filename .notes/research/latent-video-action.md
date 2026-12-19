@@ -670,3 +670,11 @@ open "/Users/nick/Documents/elbows/runs/so101-act-mask-v1/videos/02-far-lift-onl
 open "/Users/nick/Documents/elbows/runs/so101-act-mask-v1/videos/03-far-lift-only.mp4"
 open "/Users/nick/Documents/elbows/runs/so101-act-mask-v1/videos/04-far-lift-only.mp4"
 ```
+
+##### What the ACT baseline learned, 2026-12-18
+
+**The requested brick becomes easier to distinguish farther into the reach.** On each of the 12 held-out layouts, we kept both reset images and the measured joints fixed and switched only the target cue. At the first tick the two expert commands differed by **0.01°**. At ticks 31 and 99 they differed by **3.75°** and **16.55°**. ACT’s corresponding differences were **0.91°, 5.23° and 10.86°** (mean absolute difference across five arm joints, then median across layouts). Predicting a longer chunk gives the policy a stronger training signal to use the target cue even when either reach starts with nearly the same command. The placement gain could also reflect the pretrained vision backbone, mask color, absolute joint targets or temporal ensembling.
+
+**The latent is standard ACT.** During training, a variational encoder reads measured joints and the demonstrated action chunk. It outputs 32 means and 32 log-variances. Sampling `z = μ + σ ⊙ ε` with independent standard-normal noise lets action error train the encoder and policy jointly. A KL penalty with weight 10 regularizes the latent. All rollouts used `z = 0` and ran the 34,325,830-parameter inference path. The training-only encoder accounts for the other 17,373,248 parameters. Our proposed DINO predictor would learn future visual features. Near episode ends, ACT masks missing actions out of both the variational encoder and the action loss. [Original ACT, Fig. 4](https://arxiv.org/pdf/2304.13705#page=4) · [SO-101 training windows](../../elbows_learn/scripts/so101_latent_head/act_train.py)
+
+**Ablations to separate the effects.** First score the existing checkpoint using only the newest chunk’s first command to isolate temporal ensembling. Then compare 1-, 8- and 100-step training horizons with that execution rule fixed. Separately, compare 100-step ACT with and without the variational encoder to test whether the training-time hint helps on our scripted demonstrations. Use the same paired layouts and score correct-target lift and controlled placement.
