@@ -51,6 +51,9 @@
   and never shrank: likely action means saturated past the env's +-1 clamp (noise no longer matters, bang-bang).
   Next: a bounds loss on action means, with a saturation log to see if the baseline saturates too.
 
+- 3165377d discard 67.94+-0.3: bounds loss 0.1 on action means (512-512-256). +0.8, noise. Roll 77, tip 8.6. Only
+  ~1% of action means saturate in a normal run: not a bottleneck.
+
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
 1 seed) are not comparable. Bar for my first new-setting run: 61.4, else revert train.py to main's baseline.
