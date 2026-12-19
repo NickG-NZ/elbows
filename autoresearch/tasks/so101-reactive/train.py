@@ -124,6 +124,9 @@ def adapt_learning_rate(optimizer: torch.optim.Optimizer, kl: float, config: Con
 
 def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     torch.manual_seed(seed)
+    # TF32 tensor-core matmuls: the PPO update dominates the iteration time for networks this size.
+    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cudnn.allow_tf32 = True
     device = task_env.device()
     env = task_env.make_env(config.num_envs, seed)
     obs_dim = env.spec.observations["policy"].shape[0]

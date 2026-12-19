@@ -51,6 +51,16 @@ only above 65.6. Other lanes on v1 vs 59.9: asym 512 critic 60.5 (noise), 10-ste
 - ac07387d discard 64.95 +- 3.66: SiLU instead of ELU at 512-512-256. roll 64.1 +- 11.3 (one seed collapsed on
   rolls), tip 9.4, wobble 89.4, still 96.8. Same throughput. ELU stays.
 
+- ed676a47 discard 67.91 +- 0.18 (+0.8): LayerNorm after each hidden linear (512-512-256 ELU). tip 9.9 +- 0.4 (vs
+  5.1), roll 73.3, wobble 90.8, still 97.6. ~348 iterations per seed (-12%); std reached 0.08 by iter 200 (faster
+  collapse). Tips consistently better on both seeds.
+
+### Beliefs after 5 v2 experiments
+512-512-256 ELU (~0.45M) is a clear gain over 256x256 (+3, all in rolls). Past that the 40-min budget binds: each
+iteration is ~4 s of rollout plus an update that grows with size, so 1024-wide (~3.3M) halves iterations and loses
+badly. TF32 (+18% iterations) and LayerNorm (tips 5 -> 10) are each +1 near-misses; SiLU hurt (roll instability).
+Next: TF32 + LayerNorm together; then a lower actor LR at 512; then 768-wide with TF32+LN.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
