@@ -45,6 +45,10 @@ separate optimisers worse.
   updates; half the worlds isn't half the sim time. Lane now on the leading base for further runs.
 - c8e5cef discard 66.2 +- 0.6 (v2; lane 67.3): 4,096 worlds. roll 69.3, tip 6.8, wobble 91.1, still 97.6. 1032 iters
   (~4.2M x 32 steps). Iteration time ~1.05 s + 0.31 s per 1024 worlds. 8,192 is near the sweet spot.
+- b2319b0 discard 66.5 +- 0.4 (v2; lane 67.3): tip curriculum (tips start 5-11 cm from the gripper, <=1.5 deg past
+  tipping, <=0.1 rad/s; linear anneal to eval settings over the first 60% of the budget), 8192 + critic lane best.
+  roll 70.5 (lane 75.5), tip 8.3 +- 1.4 (5.8; best tip in any lane), tip_fell 91.2 (93.7), wobble 89.9, still 97.2.
+  Tips helped (+2.5), roll lost ~5 (part noise: roll +- 2-3 per run). Worth a variant that keeps roll.
 
 ## Current beliefs
 (2026-12-19, after 7 v2 history runs) Observation history is a dead end for this task as posed. Every form (stacks of
