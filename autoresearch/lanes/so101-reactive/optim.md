@@ -25,6 +25,10 @@
 - a1b59e33 no gain 67.16+-0.4 (bar 68.6): std floor 0.05 on 512-512-256. Same as size lane's 67.15 without it
   (roll 76.6, tip 5.5, wobble 89, still 97.5). Dropped the floor for simplicity; lane base is now plain 512-512-256.
 
+- 433c209c discard 66.5+-1.0: KL-adaptive LR upper bound 2e-3 (512-512-256). Tip doubled (10.6+-2.1 vs 5.5), roll
+  down (68.6 vs 76.6): slower training, std still 0.047 at 33 min. Longer exploration may help tips; rolls need speed.
+  Reverted forward to plain 512-512-256 (force-push not allowed, so no reset of pushed commits).
+
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
 1 seed) are not comparable. Bar for my first new-setting run: 61.4, else revert train.py to main's baseline.

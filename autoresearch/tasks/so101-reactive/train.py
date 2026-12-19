@@ -32,8 +32,8 @@ class Config:
     clip: float = 0.2
     lr: float = 1e-3
     desired_kl: float = 0.01
-    lr_bounds: tuple[float, float] = (1e-5, 2e-3)
-    ent_coef: float = 0.001
+    lr_bounds: tuple[float, float] = (1e-5, 1e-2)
+    ent_coef: float = 0.005
     vf_coef: float = 0.5
     max_grad_norm: float = 1.0
     hidden: tuple[int, ...] = (512, 512, 256)
@@ -66,7 +66,7 @@ def mlp(inputs: int, hidden: tuple[int, ...], outputs: int, out_gain: float) -> 
     layers: list[nn.Module] = []
     width = inputs
     for size in hidden:
-        layers += [nn.Linear(width, size), nn.ELU()]
+        layers += [nn.Linear(width, size), nn.LayerNorm(size), nn.ELU()]
         width = size
     layers.append(nn.Linear(width, outputs))
     for layer in layers:
@@ -124,6 +124,9 @@ def adapt_learning_rate(optimizer: torch.optim.Optimizer, kl: float, config: Con
 
 def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     torch.manual_seed(seed)
+    # TF32 tensor-core matmuls: the PPO update dominates the iteration time for networks this size.
+    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cudnn.allow_tf32 = True
     device = task_env.device()
     env = task_env.make_env(config.num_envs, seed)
     obs_dim = env.spec.observations["policy"].shape[0]
