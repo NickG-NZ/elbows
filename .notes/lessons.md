@@ -448,3 +448,13 @@ In the paired SO-101 scene, the reset mask and current joints alone predicted ho
 ## 2026-12-18 — Modal entrypoint paths on workers
 
 Modal imported the ACT launcher as `/root/act_modal.py`. Walking three parents from that file raised `IndexError` during worker startup, before the first optimizer step. Resolve the checkout from `__file__` on the client and use the image’s mounted scripts directory on the worker.
+
+## 2026-12-18 — Camera calibration on the desk Mac
+
+The SO-101 URDFs put the pan axis at x = 38.8353 mm in the base frame. Treating the pivot as the
+base origin shifts every recovered table point by almost 4 cm while leaving the reprojection fit
+unchanged. Use one explicit measurement reference for the screen, table and independent checks.
+
+On the desk Mac, importing Tk succeeded but creating the first window failed because uv's Python
+searched the venv for init.tcl. Its Tcl and Tk scripts are under sys.base_prefix/lib. Exercise the
+actual preview window when testing the capture path.
