@@ -116,10 +116,12 @@ class Sim(ABC):
         env_ids: Int[Tensor, " num_ids"],
         size: Float[Tensor, "num_ids 3"],
         mass: Float[Tensor, " num_ids"],
+        hollowness: Float[Tensor, " num_ids"] | None = None,
     ) -> None:
         """Give a free body's geom a new size (MuJoCo's convention: a sphere uses the radius,
         a cylinder radius and half-length, a box its half-sizes; unused entries are ignored) and the body a new
-        mass, with the inertia of a uniform solid. Holds until set again; `reset` keeps it."""
+        mass, with the inertia of a uniform solid, or with `hollowness` (0-1) of the way to a thin wall (a tube, a
+        hollow sphere). Holds until set again; `reset` keeps it."""
         raise NotImplementedError(f"{type(self).__name__} can't vary body size and mass")
 
     def robot_contact_force(self, allowed_bodies: tuple[str, ...] = ()) -> Float[Tensor, " num_envs"]:
@@ -150,11 +152,12 @@ class Sim(ABC):
         env_ids: Int[Tensor, " num_ids"],
         friction: Float[Tensor, "num_ids 3"] | None = None,
         timeconst: Float[Tensor, " num_ids"] | None = None,
+        dampratio: Float[Tensor, " num_ids"] | None = None,
     ) -> None:
         """Set each env's contact properties for a geom, or all of a body's geoms, by name: friction (sliding,
-        torsional, rolling) and the contact time constant (s; larger is softer). None leaves one unchanged. Two
-        geoms in contact combine their values as the simulator does (MuJoCo: the larger friction, the mean time
-        constant)."""
+        torsional, rolling), the contact time constant (s; larger is softer) and damping ratio (1 is critically
+        damped; lower values bounce). None leaves one unchanged. Two geoms in contact combine their values as the
+        simulator does (MuJoCo: the larger friction, the mean time constant and damping ratio)."""
         raise NotImplementedError(f"{type(self).__name__} does not vary contact properties")
 
     def render(

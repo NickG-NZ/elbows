@@ -284,6 +284,80 @@ def test_a_simulator_failure_ends_the_episode_without_reward():
     env.close()
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_hollow_cylinders_roll_out_slower(backend: str):
+    """Pushed into a slide without spin, friction spins a cylinder up until it rolls at v0 / (1 + I / (m r^2)):
+    2/3 of v0 for a solid one, 1/2 for a thin-walled tube."""
+    env = make_env(backend)
+    env.reset(seed=0)
+    ids = torch.tensor([0, 1])
+    size = torch.tensor([[0.03, 0.05, 0.0]] * 2)
+    env.sim.set_body_size_and_mass(OBJECT, ids, size, torch.tensor([0.1, 0.1]), torch.tensor([0.0, 1.0]))
+    axis = torch.tensor([[0.0, 1.0, 0.0]] * 2)  # across the push along x
+    state = torch.cat(
+        [torch.tensor([[0.25, 0.15, 0.03]] * 2), horizontal_axis_quaternion(axis), torch.tensor([[0.4, 0, 0]] * 2)], -1
+    )
+    env.sim.set_body_state(OBJECT, ids, torch.cat([state, torch.zeros(2, 3)], -1))
+    for _ in range(25):  # 0.5 s: long enough to stop slipping
+        env.sim.step()
+    speed = env.sim.body_state(OBJECT)[:2, 7].cpu()
+    torch.testing.assert_close(speed, torch.tensor([0.4 * 2 / 3, 0.4 / 2]), atol=0.03, rtol=0)
+    env.close()
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_low_contact_damping_bounces(backend: str):
+    env = make_env(backend)
+    env.reset(seed=0)
+    ids = torch.tensor([0, 1])
+    for name in (OBJECT, "table"):
+        env.sim.set_contact_properties(name, ids, dampratio=torch.tensor([1.0, 0.3]))
+    axis = torch.tensor([[0.0, 1.0, 0.0]] * 2)
+    drop = torch.cat([torch.tensor([[0.3, 0.2, 0.10]] * 2), horizontal_axis_quaternion(axis), torch.zeros(2, 6)], -1)
+    env.sim.set_body_state(OBJECT, ids, drop)
+    landed = torch.zeros(2, dtype=torch.bool)
+    rebound = torch.zeros(2)
+    radius = env.task.object_shape[:2, 0].cpu()
+    for _ in range(40):
+        env.sim.step()
+        height = env.sim.body_state(OBJECT)[:2, 2].cpu() - radius
+        landed |= height < 0.002
+        rebound = torch.where(landed, torch.maximum(rebound, height), rebound)
+    drop = 0.10 - radius
+    assert rebound[0] < 0.01 * drop[0], "critically damped contact barely bounces"
+    assert rebound[1] > 0.05 * drop[1], "a damping ratio of 0.3 rebounds"
+    env.close()
+
+
+def test_spawn_options_aim_at_the_arm_and_keep_clear_of_its_base():
+    spawn = SpawnConfig(
+        radius_range=(0.015, 0.05), half_length_range=(0.02, 0.15), toward_arm_fraction=0.5, base_clearance=0.08
+    )
+    task = So101CatchRoll(spawn=spawn)
+    env = TaskEnv(task, make_sim("mujoco", task.scene, 256, "cpu"), seed=0)
+    env.reset(seed=0)
+    state = env.sim.body_state(OBJECT)
+    position, velocity = state[:, :2], state[:, 7:9]
+    heading = torch.atan2(velocity[:, 1], velocity[:, 0])
+    gap = So101CatchRoll._base_gap(position, heading, task.object_shape[:, 0], task.object_shape[:, 1])
+    assert (gap >= 0.08 - 1e-4).all()
+    to_base = torch.nn.functional.cosine_similarity(-position, velocity, dim=-1)
+    far = position.norm(dim=-1) > 0.31  # beyond the usual spawn distance: only aimed starts
+    assert far.sum() > 30 and (to_base[far] > math.cos(math.radians(16))).all()
+    assert (env.sim.robot_contact_force(()) == 0).all(), "no start overlaps the robot"
+    env.close()
+
+
+def test_observed_size_is_noisy_and_mass_can_be_hidden():
+    env = make_env(randomisation=RandomisationConfig(size_noise=0.1, observe_mass=False))
+    env.reset(seed=0)
+    true, observed = env.task.object_shape, env.task.observed_shape
+    ratio = observed[:, :2] / true[:, :2]
+    assert ((ratio - 1).abs() <= 0.1 + 1e-6).all() and ((ratio - 1).abs() > 1e-4).any()
+    assert (observed[:, 2] == 0).all() and (true[:, 2] > 0).all()
+    env.close()
+
+
 def test_action_delay_holds_back_the_command():
     """One control step of delay: for that step the arm moves exactly as if it had been told to hold (env 2), then
     it follows the command."""

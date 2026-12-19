@@ -103,6 +103,15 @@ def distance_to_table_edge(position: Float[Tensor, "n 2"], direction: Float[Tens
     return ((bound - position) / safe_direction).clamp(min=0).min(dim=-1).values
 
 
+def uniform_sampler(rng: torch.Generator, n: int):
+    """Draws n values uniform within (low, high) bounds, or a shape's worth, from `rng`."""
+
+    def uniform(bounds: tuple[float, float], *shape: int) -> Tensor:
+        return bounds[0] + (bounds[1] - bounds[0]) * torch.rand(*shape if shape else (n,), generator=rng)
+
+    return uniform
+
+
 @dataclass(frozen=True, kw_only=True)
 class SpawnConfig:
     """Cylinder dimensions, initial roll and arm pose."""
@@ -115,6 +124,17 @@ class SpawnConfig:
     time_to_edge: tuple[float, float] = (0.7, 2.0)  # seconds an untouched roll takes to reach the edge
     max_speed: float = 0.5
     start_noise: float = 0.15  # rad, uniform, on each joint of the ready pose
+    # Draw the mass log-uniformly (even odds per doubling), for ranges spanning more than a few times.
+    log_mass: bool = False
+    # How far the mass sits from a uniform solid toward a thin wall (0-1; a tape roll, an empty bottle).
+    hollowness: tuple[float, float] = (0.0, 0.0)
+    # This fraction of episodes start on the far side and roll at the arm, aimed at its base within the spread.
+    toward_arm_fraction: float = 0.0
+    toward_arm_distance: tuple[float, float] = (0.26, 0.36)  # m from the base
+    toward_arm_bearing_deg: float = 35.0  # either side of straight ahead
+    toward_arm_spread_deg: float = 15.0  # aim off the base, either side
+    # Redraw starts whose cylinder (its axis segment, less its radius) comes closer than this to the base (m); 0: off.
+    base_clearance: float = 0.0
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -155,6 +175,15 @@ class RandomisationConfig:
     object_rolling_friction: tuple[float, float] | None = None  # m
     robot_friction: tuple[float, float] | None = None  # sliding
     gripper_timeconst: tuple[float, float] | None = None  # s; MuJoCo's default is 0.02
+    # How bouncy the episode's contacts are: one contact damping ratio, drawn per episode, for the object, the table
+    # and the robot (MuJoCo averages two touching geoms' values). 1 is critically damped; ~0.3 rebounds at about a
+    # third of the impact speed; much lower is unstable in MuJoCo (0.1 can launch the object).
+    contact_dampratio: tuple[float, float] | None = None
+    # Observed radius and half-length are off by a factor U(1 - it, 1 + it) each, fixed per episode, as a detector's
+    # size estimate would be.
+    size_noise: float = 0.0
+    # Whether the policy sees the object's mass (a real robot doesn't know it).
+    observe_mass: bool = True
 
 
 _Config = TypeVar("_Config", SpawnConfig, RewardConfig, RandomisationConfig)
@@ -235,6 +264,8 @@ class So101CatchRoll(Task):
         self.approach_potential = torch.full((num_envs,), math.nan, device=device)
         # Each env's object: radius, half-length (m) and mass (kg).
         self.object_shape = torch.zeros(num_envs, 3, device=device)
+        # What the policy is told about it: the same, unless randomisation adds size error or hides the mass.
+        self.observed_shape = torch.zeros(num_envs, 3, device=device)
         # The object's state over the last control steps, newest first, and how many steps old each env observes it.
         self.object_history = torch.zeros(self.object_delay_steps[1] + 1, num_envs, 13, device=device)
         self.object_delay = torch.zeros(num_envs, dtype=torch.long, device=device)
@@ -252,19 +283,25 @@ class So101CatchRoll(Task):
             return bounds[0] + (bounds[1] - bounds[0]) * torch.rand(*shape if shape else (n,), generator=rng)
 
         sim.reset(env_ids)
-        radius, half_length, mass = (
-            uniform(spawn.radius_range),
-            uniform(spawn.half_length_range),
-            uniform(spawn.mass_range),
-        )
+        radius = uniform(spawn.radius_range)
+        half_length = uniform(spawn.half_length_range)
+        if spawn.log_mass:
+            mass = uniform((math.log(spawn.mass_range[0]), math.log(spawn.mass_range[1]))).exp()
+        else:
+            mass = uniform(spawn.mass_range)
         size = torch.stack([radius, half_length, torch.zeros(n)], dim=-1)
-        sim.set_body_size_and_mass(OBJECT, env_ids, size.to(sim.device), mass.to(sim.device))
+        hollowness = uniform(spawn.hollowness).to(sim.device) if spawn.hollowness != (0.0, 0.0) else None
+        sim.set_body_size_and_mass(OBJECT, env_ids, size.to(sim.device), mass.to(sim.device), hollowness)
         self.object_shape[env_ids] = torch.stack([radius, half_length, mass], dim=-1).to(self.device)
 
-        distance = uniform(spawn.spawn_distance)
-        bearing = uniform((-self.spawn_bearing, self.spawn_bearing))
-        position = torch.stack([distance * bearing.cos(), distance * bearing.sin()], dim=-1)
-        heading = uniform((-math.pi, math.pi))
+        position, heading = self._spawn_roll(uniform, n)
+        if spawn.base_clearance > 0:
+            for _ in range(20):
+                close = self._base_gap(position, heading, radius, half_length) < spawn.base_clearance
+                if not close.any():
+                    break
+                count = int(close.sum())
+                position[close], heading[close] = self._spawn_roll(uniform_sampler(rng, count), count)
         direction = torch.stack([heading.cos(), heading.sin()], dim=-1)
         speed = (distance_to_table_edge(position, direction) / uniform(spawn.time_to_edge)).clamp(max=spawn.max_speed)
         velocity = torch.cat([direction * speed[:, None], torch.zeros(n, 1)], dim=-1)
@@ -284,6 +321,36 @@ class So101CatchRoll(Task):
         self.approach_potential[env_ids] = math.nan
         self._randomise(sim, env_ids, rng)
         self.object_history[:, env_ids] = sim.body_state(OBJECT)[env_ids].to(self.device)
+
+    def _spawn_roll(self, uniform, n: int) -> tuple[Float[Tensor, "n 2"], Float[Tensor, " n"]]:
+        """Start positions and headings: anywhere in front of the arm in any direction, or with
+        `toward_arm_fraction`, from the far side aimed at the base. Draws the extra numbers only when that's on."""
+        spawn = self.spawn
+        distance = uniform(spawn.spawn_distance)
+        bearing = uniform((-self.spawn_bearing, self.spawn_bearing))
+        heading = uniform((-math.pi, math.pi))
+        if spawn.toward_arm_fraction > 0:
+            toward = uniform((0.0, 1.0)) < spawn.toward_arm_fraction
+            far_bearing = math.radians(spawn.toward_arm_bearing_deg)
+            far_distance = uniform(spawn.toward_arm_distance)
+            far = uniform((-far_bearing, far_bearing))
+            spread = math.radians(spawn.toward_arm_spread_deg)
+            aim = far + math.pi + uniform((-spread, spread))
+            distance = torch.where(toward, far_distance, distance)
+            bearing = torch.where(toward, far, bearing)
+            heading = torch.where(toward, aim, heading)
+        position = torch.stack([distance * bearing.cos(), distance * bearing.sin()], dim=-1)
+        return position, heading
+
+    @staticmethod
+    def _base_gap(
+        position: Float[Tensor, "n 2"], heading: Float[Tensor, " n"], radius: Float[Tensor, " n"], half_length: Tensor
+    ) -> Float[Tensor, " n"]:
+        """Horizontal gap between the arm's base (the origin) and a cylinder lying across its direction of travel."""
+        axis = torch.stack([-heading.sin(), heading.cos()], dim=-1)
+        along = (-(position * axis).sum(-1)).clamp(-half_length, half_length)
+        nearest = position + axis * along[:, None]
+        return nearest.norm(dim=-1) - radius
 
     def _randomise(self, sim: Sim, env_ids: Int[Tensor, " num_ids"], rng: torch.Generator) -> None:
         """Draw this episode's domain randomisation. Draws nothing for what is off, so seeds keep their episodes."""
@@ -326,6 +393,17 @@ class So101CatchRoll(Task):
             timeconst = uniform(randomisation.gripper_timeconst).to(sim.device)
             for body in GRIPPER_BODIES:
                 sim.set_contact_properties(body, env_ids, timeconst=timeconst)
+        if randomisation.contact_dampratio:
+            dampratio = uniform(randomisation.contact_dampratio).to(sim.device)
+            for name in (OBJECT, TABLE, *self.robot_links):
+                sim.set_contact_properties(name, env_ids, dampratio=dampratio)
+        observed = self.object_shape[env_ids].clone()
+        if randomisation.size_noise:
+            noise = randomisation.size_noise
+            observed[:, :2] *= uniform((1 - noise, 1 + noise), n, 2).to(self.device)
+        if not randomisation.observe_mass:
+            observed[:, 2] = 0.0
+        self.observed_shape[env_ids] = observed
 
     def advance(self, sim: Sim) -> None:
         if len(self.object_history) > 1:
@@ -345,7 +423,7 @@ class So101CatchRoll(Task):
             state[:, 7:10],
             state[:, 10:],
         )
-        shape = torch.cat([10.0 * self.object_shape[:, :2], self.object_shape[:, 2:]], dim=-1)
+        shape = torch.cat([10.0 * self.observed_shape[:, :2], self.observed_shape[:, 2:]], dim=-1)
         parts = [
             positions,
             0.1 * sim.joint_vel(),

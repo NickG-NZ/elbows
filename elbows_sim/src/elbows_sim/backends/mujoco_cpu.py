@@ -245,6 +245,7 @@ class MujocoSim(Sim):
         env_ids: Int[Tensor, " num_ids"],
         friction: Float[Tensor, "num_ids 3"] | None = None,
         timeconst: Float[Tensor, " num_ids"] | None = None,
+        dampratio: Float[Tensor, " num_ids"] | None = None,
     ) -> None:
         envs = env_ids.tolist()
         self._contacts.set(
@@ -252,6 +253,7 @@ class MujocoSim(Sim):
             envs,
             None if friction is None else self._np(friction),
             None if timeconst is None else self._np(timeconst),
+            None if dampratio is None else self._np(dampratio),
         )
         self._dirty.update(envs)
 
@@ -361,10 +363,12 @@ class MujocoSim(Sim):
         env_ids: Int[Tensor, " num_ids"],
         size: Float[Tensor, "num_ids 3"],
         mass: Float[Tensor, " num_ids"],
+        hollowness: Float[Tensor, " num_ids"] | None = None,
     ) -> None:
         body, size, mass = self._bodies[name], self._np(size), self._np(mass)
+        hollow = np.zeros(len(mass)) if hollowness is None else self._np(hollowness)
         for k, i in enumerate(env_ids.tolist()):
-            body.set_size_and_mass(i, size[k], float(mass[k]))
+            body.set_size_and_mass(i, size[k], float(mass[k]), float(hollow[k]))
             self._dirty.add(i)
 
     def _renderer(self, width: int, height: int):

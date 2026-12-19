@@ -8,7 +8,7 @@ students; the arm moves as robotd drives it (the task's default actuators). Plan
 
 import dataclasses
 
-from elbows_sim.tasks.so101_catch_roll import RandomisationConfig, RewardConfig
+from elbows_sim.tasks.so101_catch_roll import RandomisationConfig, RewardConfig, SpawnConfig
 
 from ..ppo import PPOConfig
 from .base import Recipe
@@ -153,6 +153,49 @@ SO101_CATCH_ROLL_PPO_V8 = Recipe(
     eval_episodes=128,
     task_kwargs={**SO101_CATCH_ROLL_PPO_V7.task_kwargs, "reward": dataclasses.replace(_V4_REWARD, still_arm_speed=0.2)},
     ppo=dataclasses.replace(SO101_CATCH_ROLL_PPO_V7.ppo, total_steps=20_000_000, patience=None),
+)
+
+# v8 stops 87-89% of rolls on Warp, but of one size range (radius 2-4 cm, half-length 3-7 cm, 30-300 g), while the
+# real test objects (a water bottle, a tape roll) fall outside it. Goal (Nick): stop any rolling cylinder. v9 widens
+# the shapes (radius 1.5-5 cm, half-length 2-15 cm, 20-800 g log-uniform, solid to thin-walled), sends 30% of rolls
+# at the arm from the far side, makes contacts bouncy (restitution up to ~0.3), and gives the policy only what a
+# real robot would know: size with 10% error, no mass. Trained on Warp: 16k worlds, no mirror augmentation,
+# learning rate adapted to a KL target of 0.01, 40 minutes (`.notes/research/rl-policies.md`, Warp grid).
+SO101_CATCH_ROLL_PPO_V9 = Recipe(
+    name="so101_catch_roll_ppo_v9",
+    task="so101_catch_roll",
+    description="so101_catch_roll_ppo_v8 over any rolling cylinder, rolls at the arm, bounces; on Warp.",
+    num_envs=16384,
+    backend="mjwarp",
+    eval_episodes=128,
+    task_kwargs={
+        **SO101_CATCH_ROLL_PPO_V8.task_kwargs,
+        "spawn": SpawnConfig(
+            radius_range=(0.015, 0.05),
+            half_length_range=(0.02, 0.15),
+            mass_range=(0.02, 0.8),
+            log_mass=True,
+            hollowness=(0.0, 1.0),
+            toward_arm_fraction=0.3,
+            base_clearance=0.08,
+        ),
+        "randomisation": dataclasses.replace(
+            SO101_CATCH_ROLL_PPO_V8.task_kwargs["randomisation"],
+            contact_dampratio=(0.3, 1.0),
+            size_noise=0.1,
+            observe_mass=False,
+        ),
+    },
+    ppo=dataclasses.replace(
+        SO101_CATCH_ROLL_PPO_V8.ppo,
+        total_steps=20_000_000_000,
+        lr=1e-3,
+        desired_kl=0.01,
+        target_kl=None,
+        mirror=False,
+        max_minutes=40,
+        eval_every=20,
+    ),
 )
 
 SO101_CATCH_ROLL_PPO_SMOKE = Recipe(

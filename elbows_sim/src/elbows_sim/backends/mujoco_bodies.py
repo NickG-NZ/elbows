@@ -19,14 +19,15 @@ PRIMITIVES = {
 }
 
 
-def solid_inertia(kind: str, size: np.ndarray, mass: float) -> np.ndarray:
-    """Principal moments of inertia of a uniform solid, about the geom's own axes (a cylinder's axis is z)."""
+def solid_inertia(kind: str, size: np.ndarray, mass: float, hollowness: float = 0.0) -> np.ndarray:
+    """Principal moments of inertia about the geom's own axes (a cylinder's axis is z). `hollowness` moves the mass
+    from a uniform solid (0) to a thin wall (1: a hollow sphere, or a tube open at both ends); boxes ignore it."""
     if kind == "sphere":
-        return np.full(3, 0.4 * mass * size[0] ** 2)
+        return np.full(3, (0.4 + (2 / 3 - 0.4) * hollowness) * mass * size[0] ** 2)
     if kind == "cylinder":
         radius, half_length = size[0], size[1]
-        across = mass * (3 * radius**2 + (2 * half_length) ** 2) / 12
-        return np.array([across, across, 0.5 * mass * radius**2])
+        across = mass * (3 * (1 + hollowness) * radius**2 + (2 * half_length) ** 2) / 12
+        return np.array([across, across, 0.5 * (1 + hollowness) * mass * radius**2])
     full = 2 * size[:3]
     return mass / 12 * np.array([full[1] ** 2 + full[2] ** 2, full[0] ** 2 + full[2] ** 2, full[0] ** 2 + full[1] ** 2])
 
@@ -86,6 +87,7 @@ class FreeBody:
         # Each env's values, all starting as the model's own; `custom[i]`: whether env i changed them.
         self.size = np.tile(model.geom_size[self.geom], (num_envs, 1))
         self.mass = np.full(num_envs, float(model.body_mass[self.body]))
+        self.hollowness = np.zeros(num_envs)  # 0: uniform solid; 1: thin wall (see `solid_inertia`)
         self.custom = np.zeros(num_envs, bool)
         # Whose values each model holds now, by `id(model)`: an env index, or -1 for the model's own (the default).
         self.applied: dict[int, int] = {}
@@ -112,11 +114,14 @@ class FreeBody:
         data.qvel[self.qvel + 3 : self.qvel + 6] = rotation.reshape(3, 3).T @ state[10:13]
 
     # --- per-env size and mass -----------------------------------------------------------------------------------
-    def set_size_and_mass(self, env: int, size: np.ndarray, mass: float) -> None:
+    def set_size_and_mass(self, env: int, size: np.ndarray, mass: float, hollowness: float = 0.0) -> None:
         if mass <= 0 or np.any(size[: self.size_dims] <= 0):
             raise ValueError(f"body {self.name!r}: size and mass must be positive")
+        if not 0.0 <= hollowness <= 1.0:
+            raise ValueError(f"body {self.name!r}: hollowness must be within [0, 1]")
         self.size[env, : self.size_dims] = size[: self.size_dims]
         self.mass[env] = mass
+        self.hollowness[env] = hollowness
         self.custom[env] = True
         for model_id, applied in self.applied.items():
             if applied == env:
@@ -129,7 +134,8 @@ class FreeBody:
     def values(self, env: int) -> BodyValues:
         """The model values for env `env`'s size and mass (the model's own if the env never changed them)."""
         size, mass = (self.size[env], float(self.mass[env])) if self.custom[env] else self.default
-        inertia = solid_inertia(self.kind, size, mass)
+        hollowness = float(self.hollowness[env]) if self.custom[env] else 0.0
+        inertia = solid_inertia(self.kind, size, mass, hollowness)
         return BodyValues(
             size=size,
             mass=mass,

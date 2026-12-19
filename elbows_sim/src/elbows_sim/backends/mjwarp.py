@@ -241,22 +241,31 @@ class MjWarpSim(Sim):
         self._qvel[ids, v + 3 : v + 6] = angular
         self._state_changed()
 
-    def set_body_size_and_mass(self, name: str, env_ids: Tensor, size: Tensor, mass: Tensor) -> None:
+    def set_body_size_and_mass(
+        self, name: str, env_ids: Tensor, size: Tensor, mass: Tensor, hollowness: Tensor | None = None
+    ) -> None:
         body, envs = self._fields.bodies[name], env_ids.tolist()
         size, mass = size.detach().cpu().double().numpy(), mass.detach().cpu().double().numpy()
+        hollow = np.zeros(len(mass)) if hollowness is None else hollowness.detach().cpu().double().numpy()
         for k, env in enumerate(envs):
-            body.set_size_and_mass(env, size[k], float(mass[k]))
+            body.set_size_and_mass(env, size[k], float(mass[k]), float(hollow[k]))
         self._fields.queue_body(name, envs)
         self._state_changed()
 
     def set_contact_properties(
-        self, name: str, env_ids: Tensor, friction: Tensor | None = None, timeconst: Tensor | None = None
+        self,
+        name: str,
+        env_ids: Tensor,
+        friction: Tensor | None = None,
+        timeconst: Tensor | None = None,
+        dampratio: Tensor | None = None,
     ) -> None:
         envs = env_ids.tolist()
         friction = None if friction is None else friction.detach().cpu().double().numpy()
         timeconst = None if timeconst is None else timeconst.detach().cpu().double().numpy()
-        self._fields.contacts.set(name, envs, friction, timeconst)
-        self._fields.queue_contacts(envs, friction is not None, timeconst is not None)
+        dampratio = None if dampratio is None else dampratio.detach().cpu().double().numpy()
+        self._fields.contacts.set(name, envs, friction, timeconst, dampratio)
+        self._fields.queue_contacts(envs, friction is not None, timeconst is not None or dampratio is not None)
         self._state_changed()
 
     def _apply_model_changes(self) -> None:
