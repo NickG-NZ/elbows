@@ -53,6 +53,9 @@ separate optimisers worse.
   roll 75.6, tip 8.7 +- 2.0 (fell 90.7), wobble 89.8, still 97.7, fi 0.9. Highest score in any lane, but within noise.
   Roll recovered; the tip gain held (8.3, 8.7 over 4 seeds vs 4.9-5.9 in every non-curriculum run). Each tip point is
   worth 0.25 overall, so +1.5 needs tips at ~12%: push the curriculum further.
+- a5abc2f discard 67.3 +- 1.8: 30% tip curriculum with an easier start (5-9 cm, <=0.8 deg, <=0.05 rad/s). roll 75.1,
+  tip 6.3 +- 5.0 (one seed ~11, the other ~1), wobble 89.9, still 97.7. Tips are bimodal per seed: a seed either
+  finds propping or doesn't. Easier start didn't make it more reliable.
 
 ## Current beliefs
 (2026-12-19, after 7 v2 history runs) Observation history is a dead end for this task as posed. Every form (stacks of
