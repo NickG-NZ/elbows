@@ -78,6 +78,9 @@ separate optimisers worse.
   doing nothing. Early exploration drives roll and tip.
 - 1061af3 discard 68.7 +- 0.4 (lane 68.9; 8192x32 on same base 69.0): 64-step rollouts x 8,192 worlds on the critic
   lane's best. roll 79.3, tip 8.0, wobble 90.0, still 97.4. 329 iters (half of 8192x32: sim time dominates). Level.
+- 7ff332e discard 66.8 +- 1.2 (base 12f34e2f 69.36): gamma 0.995. roll 79.9 (79.9), tip 0.3 (10.7!), wobble 89.4, still
+  97.6. A longer horizon kills tips: a fall ends the episode with one -5, and with net-negative per-step terms while
+  catching or propping, ending early looks relatively good. Try a shorter horizon for tips.
 
 ## Current beliefs
 (2026-12-19, after 19 v2 runs) Observation history is a dead end for this task as posed: 7 forms (frame stacks,
