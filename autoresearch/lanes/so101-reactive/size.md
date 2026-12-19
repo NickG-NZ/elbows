@@ -112,6 +112,11 @@ not a capacity problem. Open question: does LayerNorm make 4 layers trainable (d
   heads + actor auxiliary regression of the exact object state). Porting 256x4 + LayerNorm onto it next; the
   comparison that matters is against 69.36.
 
+- 7853265e keep 69.69 +- 0.57 (+2.5 over lane best 67.15; global best): 256x4 + LayerNorm ported onto the critic
+  lane's 12f34e2f (asym critic, per-scenario heads, actor aux). roll 78.1, tip 12.7 +- 2.1 (fell 87), wobble 90.4,
+  still 97.5, false int. 0.9; ~400 iterations. Only +0.33 over the critic lane's 69.36 alone: within noise, so most
+  of the gain is theirs; the LN-deep net at least doesn't hurt there. New lane bar: 71.2.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
