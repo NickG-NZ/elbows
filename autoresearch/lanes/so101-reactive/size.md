@@ -136,6 +136,9 @@ bigger architectures at long budgets. This lane stays on the 40-min proxy.
   yet, fell 83), roll 78.9, wobble 90.7, still 97.6. With LN, SiLU no longer destabilises rolls. Next: combine with
   the 512x4 LN critic (+0.6 twice).
 
+- b03c4778 discard 70.10 +- 0.64: SiLU + LN with critic 512x4, actor 256x4. tip 16.1 +- 3.8, roll 76.3 +- 2.5;
+  ~318 iterations. The two near-misses don't add. On the asym-critic setup every network variant lands 69.7-70.8.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
