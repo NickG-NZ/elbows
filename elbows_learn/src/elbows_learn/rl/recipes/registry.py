@@ -16,7 +16,14 @@ from .so101_catch_roll_ppo import (
 )
 from .so101_dance_ppo import SO101_DANCE_PPO, SO101_DANCE_PPO_SMOKE
 from .so101_pose_ppo import SO101_POSE_PPO, SO101_POSE_PPO_SMOKE
-from .so101_reactive_ppo import SO101_REACTIVE_POLE_PPO_V1, SO101_REACTIVE_PPO_V1, SO101_REACTIVE_ROLL_PPO_V1
+from .so101_reactive_ppo import (
+    SO101_REACTIVE_POLE_PPO_V1,
+    SO101_REACTIVE_POLE_PPO_V2,
+    SO101_REACTIVE_POLE_PPO_V2_ENTROPY,
+    SO101_REACTIVE_PPO_V1,
+    SO101_REACTIVE_PPO_V2,
+    SO101_REACTIVE_ROLL_PPO_V1,
+)
 
 RECIPES: dict[str, Recipe] = {
     r.name: r
@@ -40,5 +47,8 @@ RECIPES: dict[str, Recipe] = {
         SO101_REACTIVE_PPO_V1,
         SO101_REACTIVE_POLE_PPO_V1,
         SO101_REACTIVE_ROLL_PPO_V1,
+        SO101_REACTIVE_PPO_V2,
+        SO101_REACTIVE_POLE_PPO_V2,
+        SO101_REACTIVE_POLE_PPO_V2_ENTROPY,
     )
 }

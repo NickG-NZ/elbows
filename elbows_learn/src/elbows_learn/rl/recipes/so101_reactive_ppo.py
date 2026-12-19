@@ -49,3 +49,39 @@ SO101_REACTIVE_PPO_V1 = _recipe(
     "SO-101 stops rolls and catches falling poles, leaving wobbles and objects at rest alone; one policy, on Warp.",
     {"roll": 0.4, "pole": 0.4, "wobble": 0.1, "still": 0.1},
 )
+
+# v1: no policy caught a falling pole (all at the held arm's ~5%). Poles 15-28 cm from the base, off to the side, pass
+# 30 deg in ~0.5 s, and the gripper got within 4 cm of the pole before it passed 60 deg in only 12% of episodes, at
+# the joints' 4 rad/s limit: out of reach in time. v2 starts poles (falling and wobbling) 7-12 cm from where the
+# gripper hangs in the ready pose, as if the arm were working near a pole that starts to tip.
+_NEAR_POLES = {"pole_near_gripper": (0.07, 0.12)}
+
+
+def _recipe_v2(base: Recipe, name: str, description: str, ppo_changes: dict | None = None) -> Recipe:
+    scenarios = dataclasses.replace(base.task_kwargs["scenarios"], **_NEAR_POLES)
+    return dataclasses.replace(
+        base,
+        name=name,
+        description=description,
+        task_kwargs={**base.task_kwargs, "scenarios": scenarios},
+        ppo=dataclasses.replace(base.ppo, **(ppo_changes or {})),
+    )
+
+
+SO101_REACTIVE_POLE_PPO_V2 = _recipe_v2(
+    SO101_REACTIVE_POLE_PPO_V1,
+    "so101_reactive_pole_ppo_v2",
+    "so101_reactive_pole_ppo_v1 with poles starting 7-12 cm from the gripper.",
+)
+# v1's action noise collapsed to ~0.01 within 20 minutes; this variant keeps a larger entropy bonus.
+SO101_REACTIVE_POLE_PPO_V2_ENTROPY = _recipe_v2(
+    SO101_REACTIVE_POLE_PPO_V1,
+    "so101_reactive_pole_ppo_v2_entropy",
+    "so101_reactive_pole_ppo_v2 with an entropy bonus of 0.005 (v1: 0.001).",
+    {"ent_coef": 0.005},
+)
+SO101_REACTIVE_PPO_V2 = _recipe_v2(
+    SO101_REACTIVE_PPO_V1,
+    "so101_reactive_ppo_v2",
+    "so101_reactive_ppo_v1 with poles starting 7-12 cm from the gripper.",
+)

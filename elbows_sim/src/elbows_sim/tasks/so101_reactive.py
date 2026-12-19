@@ -25,6 +25,7 @@ The observation is catch-roll's (privileged object state, delays and noise as ra
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -57,6 +58,11 @@ TOUCH_FORCE = 0.01
 FALLEN_TOP = 0.25
 # Its top must stay above this fraction of its length for success.
 UPRIGHT_TOP = 0.5
+# The gripper's horizontal position in the ready pose (m), and the directions near poles may start in from it.
+READY_GRIPPER_XY = (0.226, 0.0)
+NEAR_GRIPPER_SPREAD_DEG = 135.0
+# Solver rows per world: standing poles pressed by the arm overflowed catch-roll's 128 on Warp.
+MAX_CONSTRAINT_ROWS = 192
 # Along a standing pole, from its foot, the fraction of its length that approach shaping guides the gripper to.
 POLE_GRIP = 0.7
 
@@ -73,6 +79,10 @@ class ScenarioConfig:
     # Bearing from straight ahead, either side. Poles start off to the side, clear of the arm in its ready pose
     # (gripper ~23 cm ahead, 12 cm up), which a standing pole straight ahead would pass through.
     pole_bearing_deg: tuple[float, float] = (22.0, 55.0)
+    # When set, poles start this far (m) from where the gripper hangs in the ready pose instead, in any direction
+    # within `NEAR_GRIPPER_SPREAD_DEG` of straight ahead (not back toward the forearm): a pole that tips next to an arm
+    # already working near it. From `pole_distance`, most poles fall before the arm can arrive.
+    pole_near_gripper: tuple[float, float] | None = None
     # Sliding friction of a pole's foot on the table, high enough to pivot rather than slide (replaces the object's
     # randomised friction for poles).
     pole_friction: tuple[float, float] = (0.6, 1.0)
@@ -95,6 +105,7 @@ class So101Reactive(So101CatchRoll):
         if unknown:
             raise ValueError(f"unknown scenarios {sorted(unknown)}; known: {SCENARIOS}")
         super().__init__(*args, **overrides)
+        self.scene = dataclasses.replace(self.scene, max_constraint_rows=MAX_CONSTRAINT_ROWS)
 
     def bind(self, num_envs: int, device: torch.device) -> None:
         super().bind(num_envs, device)
@@ -160,8 +171,13 @@ class So101Reactive(So101CatchRoll):
         return torch.stack([radius, half_length, torch.zeros(n)], dim=-1), mass
 
     def _place_pole(self, uniform, n: int) -> Float[Tensor, "n 2"]:
-        """Foot positions on the table, off to either side of the arm."""
+        """Foot positions on the table, off to either side of the arm, or near the gripper."""
         config = self.scenarios
+        if config.pole_near_gripper is not None:
+            spread = math.radians(NEAR_GRIPPER_SPREAD_DEG)
+            distance, direction = uniform(config.pole_near_gripper), uniform((-spread, spread))
+            offset = torch.stack([distance * direction.cos(), distance * direction.sin()], dim=-1)
+            return torch.tensor(READY_GRIPPER_XY) + offset
         low, high = (math.radians(b) for b in config.pole_bearing_deg)
         distance, bearing = uniform(config.pole_distance), uniform((low, high))
         bearing = torch.where(uniform((0.0, 1.0)) < 0.5, bearing, -bearing)
