@@ -29,6 +29,10 @@
   down (68.6 vs 76.6): slower training, std still 0.047 at 33 min. Longer exploration may help tips; rolls need speed.
   Reverted forward to plain 512-512-256 (force-push not allowed, so no reset of pushed commits).
 
+- 988c4a2b discard 68.36+-0.6: entropy coef 0.005, CONFOUNDED (base accidentally included size lane's discarded
+  LayerNorm + TF32, which alone scored 67.14). Tip 10.7+-0.5 (vs ~5.5), roll 74.7, std 0.09 at 32 min. Second sign
+  that longer exploration doubles tips; this time roll held. Re-running on the clean base (df099cda).
+
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
 1 seed) are not comparable. Bar for my first new-setting run: 61.4, else revert train.py to main's baseline.

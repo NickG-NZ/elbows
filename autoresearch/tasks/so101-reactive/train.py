@@ -66,7 +66,7 @@ def mlp(inputs: int, hidden: tuple[int, ...], outputs: int, out_gain: float) -> 
     layers: list[nn.Module] = []
     width = inputs
     for size in hidden:
-        layers += [nn.Linear(width, size), nn.LayerNorm(size), nn.ELU()]
+        layers += [nn.Linear(width, size), nn.ELU()]
         width = size
     layers.append(nn.Linear(width, outputs))
     for layer in layers:
@@ -124,9 +124,6 @@ def adapt_learning_rate(optimizer: torch.optim.Optimizer, kl: float, config: Con
 
 def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     torch.manual_seed(seed)
-    # TF32 tensor-core matmuls: the PPO update dominates the iteration time for networks this size.
-    torch.backends.cuda.matmul.allow_tf32 = True
-    torch.backends.cudnn.allow_tf32 = True
     device = task_env.device()
     env = task_env.make_env(config.num_envs, seed)
     obs_dim = env.spec.observations["policy"].shape[0]
