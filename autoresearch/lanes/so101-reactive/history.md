@@ -12,6 +12,10 @@ first run at the new setting counts as kept only if it beats 61.4; else revert t
   roll 49.9, tip 3.3, wobble 81.6, still 96.0, fi 1.3. ~500 iters/40 min. Ledger KEEP (lane's first at this setting),
   reverted per the protocol. Naive 540-dim stack is ~2 points worse than the baseline: no gain from history as-is.
 
+Task v2 (2026-12-19): baseline 64.13 +- 1.06 (4 seeds x 40 min; roll 63.5, tip 5.9 +- 4.8, wobble 89.8, still 97.4).
+Bar 65.6. Only v2 runs below compare. Other lanes on v1: size 512-512-256 +3.0 (only clear gain), asym critic noise,
+separate optimisers worse.
+
 ## Current beliefs
 Noise (2026-12-18): unmodified baseline proxy runs scored 50.9 (main), 51.7 (this lane) and 38.6 (another lane), so
 single-seed 20-min runs vary by ~12 points, far above min_improvement 2.0. The history run's 42.0 sits inside that
