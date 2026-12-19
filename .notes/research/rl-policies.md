@@ -648,9 +648,11 @@ segmentation, latency, pixel noise and dropped frames. Findings:
   model reproduces the real pipeline's damage. End to end on the 30 rendered starts: v10 57% (fell 20%) with
   segmenter v1 (v9 53%), but 33% with a perfect segmenter (v9 73%), mostly "not at rest". v10 fits the trained noise
   rather than the object: it fails on clean observations. Run: `runs/catch_roll/warp_v10/`.
-- v11: observation mixing in the spirit of classifier-free guidance's condition dropout (Nick): a quarter of episodes
-  observe the exact delayed state, the rest the tracker with every detection error scaled by 0-1.5 per episode; the
-  policy isn't told which.
+- v11: observation mixing in the spirit of classifier-free guidance's condition dropout (Nick): every detection error
+  (jitter, bias, misses, outliers, occlusion, axis) scaled by 0.25-1.5 per episode; the policy isn't told which. v10
+  held outliers, occlusion and axis error fixed and never saw jitter under 2 mm. No exact-state episodes: the arm
+  always observes through the tracker, so its lag and gating stay in every episode (a first draft gave a quarter of
+  episodes exact state; stopped before training).
 - Robot node (`deploy/so101_catch_roll/robotd.py`, `elbows-so101-catch-roll`): robotd's scene-camera frames and
   states in, plans out. Each episode the arm must start near the trained ready pose (`--go-ready` moves it there
   slowly); the policy starts once the tracked object rolls faster than 0.1 m/s, runs 4 s (training's episode) or
