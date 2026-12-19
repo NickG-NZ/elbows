@@ -17,7 +17,13 @@ An unmodified baseline rerun elsewhere scored 38.6 against 50.9 the first time: 
 45.5 vs baseline 50.6 is inside the noise. Paused on the launcher's instruction until the task gets more seeds per
 run and a new noise floor.
 
-## Planned experiments (after the task update)
+## New protocol (resumed)
+Measured noise: 20 min x 4 seeds 50.4 +- 2.5; 40 min x 3 seeds 59.9 +- 0.2. Proxy is now 40 min x 2 seeds (parallel),
+min_improvement 1.5, and the ledger compares only runs at the same budget and seeds. The 20-min results above are not
+comparable. Bar: the baseline's 59.9. My lane's first run at the new setting says KEEP regardless: I treat it as kept
+only if it beats 61.4, else revert train.py to main's baseline and commit.
+
+## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
 2. SiLU vs ELU at 256x256 (free: no throughput cost).
