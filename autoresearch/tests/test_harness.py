@@ -57,3 +57,11 @@ def test_better_respects_noise_floor():
 def test_cartpole_lock_is_current():
     assert Task.load("cartpole-swingup").tampered() == []
     assert json.loads((Task.load("cartpole-swingup").dir / ".frozen.json").read_text())
+
+
+def test_combine_averages_seeds_and_keeps_the_first_failure():
+    from autoresearch.runner import Outcome, combine
+
+    ok = combine([Outcome("ok", {"score": 1.0}, {"held": 2.0}), Outcome("ok", {"score": 3.0}, {"held": 4.0})])
+    assert ok.status == "ok" and ok.metrics["score"] == 2.0 and "score_std" in ok.metrics and ok.hidden["held"] == 3.0
+    assert combine([Outcome("ok", {"score": 1.0}), Outcome("crash")]).status == "crash"
