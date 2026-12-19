@@ -39,6 +39,11 @@ only above 65.6. Other lanes on v1 vs 59.9: asym 512 critic 60.5 (noise), 10-ste
   tip 5.1 (fell 94), wobble 90.3, still 97.6, false int. 0.9. ~390 iterations per seed. The gain is all rolls; tips
   unchanged. New lane bar: 68.6.
 
+- 8a3e637c discard 53.23 +- 1.05: hidden 1024-1024-512 ELU (~3.3M). Only ~215 iterations per seed (vs ~390): the
+  PPO update dominates at this size and the policy is undertrained (roll 48, still 87, std still 0.12). Size is
+  compute-bound here: need cheaper updates (TF32/bf16 matmuls, fewer epochs) before going past ~0.5M. (Reverted by
+  a new commit instead of reset --hard: notebook commits after the kept one were already pushed.)
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
