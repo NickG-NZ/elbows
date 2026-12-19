@@ -27,6 +27,14 @@ budget_s = 2400
 timeout_s = 3300
 seeds = 4
 
+# Inner loop for bigger networks (the arch lane): 80 min, two seeds. Verdicts compare only runs with this budget and
+# seed count, so a network that needs more updates than 40 min allows isn't discarded for it.
+[profiles.long]
+budget_s = 4800
+timeout_s = 5700
+seeds = 2
+inner = true
+
 # Promotion: 80 min, three seeds, in parallel containers.
 [profiles.promote]
 budget_s = 4800
