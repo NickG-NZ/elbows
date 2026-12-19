@@ -61,6 +61,9 @@ iteration is ~4 s of rollout plus an update that grows with size, so 1024-wide (
 badly. TF32 (+18% iterations) and LayerNorm (tips 5 -> 10) are each +1 near-misses; SiLU hurt (roll instability).
 Next: TF32 + LayerNorm together; then a lower actor LR at 512; then 768-wide with TF32+LN.
 
+- b947631c discard 67.14 +- 0.37 (+0.0): TF32 + LayerNorm at 512-512-256. tip 10.1 (LN's tip gain holds), roll 71.5
+  (lower), ~397 iterations per seed. TF32's extra iterations don't add on top of LN; LN trades rolls for tips.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).

@@ -31,7 +31,7 @@ class Config:
     gae_lambda: float = 0.95
     clip: float = 0.2
     lr: float = 1e-3
-    desired_kl: float = 0.01
+    desired_kl: float = 0.005
     lr_bounds: tuple[float, float] = (1e-5, 1e-2)
     ent_coef: float = 0.001
     vf_coef: float = 0.5
