@@ -23,7 +23,8 @@ Code:
 - Simulators: MuJoCo CPU (`backends/mujoco_cpu.py`, threaded) and MuJoCo Warp (`backends/mjwarp.py`,
   `mjwarp_fields.py`, `mjwarp_servos.py`). Modal launchers: `elbows_learn/scripts/rl_modal_train.py` (CPU containers,
   one per seed) and `elbows_learn/scripts/mjwarp_modal.py` (an L4 per run, benchmark or train).
-- Runs (local): `runs/so101_catch_roll_ppo<version>-s<seed>/`. Evaluation and example videos:
+- Runs (local): `runs/catch_roll/` (`cpu_v1-v7/`: the CPU runs and their evaluations; `warp_v8_grid/`: the v8 Warp
+  grid and no-mirror run; `warp_v9/`). Evaluation and example videos:
   `elbows_learn/scripts/so101_catch_roll/`.
 - Vision students and generalist object-conditioned policies will go in `elbows_learn/src/elbows_learn/reactive/`
   alongside the other reactive models. RL recipes live in `rl/recipes/`; where non-RL recipes go is open.
@@ -146,7 +147,7 @@ Run 1 (2026-12-09) plateaued at 11.5M steps. Best checkpoint (8.4M), 256 episode
   and on the arm's left (26% vs 15% on the right, though the task is symmetric). Action std had collapsed from 0.37
   to 0.17 with no entropy bonus, and the proximity term (`0.1·exp(-gap/0.1)`) gives almost no signal beyond ~15 cm.
   The motion is also violent: big sweeps that sometimes knock slow, easy rolls off the table.
-- Example videos (local, `runs/` is not committed): [grid of 9 episodes](../../runs/so101_catch_roll_ppo-s0/examples/grid.mp4), [stills](../../runs/so101_catch_roll_ppo-s0/examples/contact_sheet.png), one clip per episode in `runs/so101_catch_roll_ppo-s0/examples/`.
+- Example videos (local, `runs/` is not committed): [grid of 9 episodes](../../runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo-s0/examples/grid.mp4), [stills](../../runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo-s0/examples/contact_sheet.png), one clip per episode in `runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo-s0/examples/`.
 
 v3 (`so101_catch_roll_ppo_v3`) is v2 plus an entropy bonus (0.005) and potential-based approach shaping: each step
 pays the change in `-w·max(d - 5 cm, 0)`, where `d` is the gripper's distance from a lead point 0.25 s ahead of the
@@ -180,7 +181,7 @@ In 4 s episodes the ranking is the same (v3 58% at rest, 23% fell).
   after ~11M steps. Next: 0.001-0.002, or a std floor instead of a bonus.
 - Remaining failures in the examples: fast rolls reached too late and pushed off the edge, an arm that rears up and
   never goes for a fast roll, and a slow roll knocked off by the arm.
-- Example videos (local, `runs/` is not committed): [grid of 9 episodes](../../runs/so101_catch_roll_ppo_v3-s0/examples/grid.mp4), [stills](../../runs/so101_catch_roll_ppo_v3-s0/examples/contact_sheet.png), one clip per episode in `runs/so101_catch_roll_ppo_v3-s0/examples/`.
+- Example videos (local, `runs/` is not committed): [grid of 9 episodes](../../runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo_v3-s0/examples/grid.mp4), [stills](../../runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo_v3-s0/examples/contact_sheet.png), one clip per episode in `runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo_v3-s0/examples/`.
 
 ### v4 (2026-12-10)
 
@@ -207,7 +208,7 @@ Same 256 starts as above:
   the shoulder; check servo torque before trying it on hardware.
 - Remaining "still moving" episodes end just over the 0.03 m/s threshold (0.031-0.044); remaining falls are fast
   rolls (0.7-0.9 s to the edge at up to 0.5 m/s) that reach the edge as or before the arm arrives.
-- Example videos (local, `runs/` is not committed): [grid of 9 episodes](../../runs/so101_catch_roll_ppo_v4-s0/examples/grid.mp4), [stills](../../runs/so101_catch_roll_ppo_v4-s0/examples/contact_sheet.png), one clip per episode in `runs/so101_catch_roll_ppo_v4-s0/examples/`.
+- Example videos (local, `runs/` is not committed): [grid of 9 episodes](../../runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo_v4-s0/examples/grid.mp4), [stills](../../runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo_v4-s0/examples/contact_sheet.png), one clip per episode in `runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo_v4-s0/examples/`.
 
 ### v5 (2026-12-10): settle penalty
 
@@ -234,7 +235,7 @@ Plateau-stopped at 8M steps; best checkpoint 4.9M. Same 256 starts:
 - It plateaued early (best at 4.9M, against v4 at 13.3M). One seed each, so part of the gap may be seed noise.
 - v4 remains the best policy. Likely next: a much smaller settle penalty (~0.02), or penalize action changes rather
   than joint speed, and/or a larger contact penalty so leaning on the table stops paying.
-- Example videos (local): [grid of 9 episodes](../../runs/so101_catch_roll_ppo_v5-s0/examples/grid.mp4), [stills](../../runs/so101_catch_roll_ppo_v5-s0/examples/contact_sheet.png), one clip per episode in `runs/so101_catch_roll_ppo_v5-s0/examples/`.
+- Example videos (local): [grid of 9 episodes](../../runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo_v5-s0/examples/grid.mp4), [stills](../../runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo_v5-s0/examples/contact_sheet.png), one clip per episode in `runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo_v5-s0/examples/`.
 
 ### v6 (2026-12-15): rig randomisation, three seeds
 
@@ -295,7 +296,7 @@ Results (2026-12-15). Each seed plateau-stopped at 7-11M steps. 256 starts, 3 s 
   (v4 against v5) need more seeds before they count.
 - Confounded: v6 changed three things from v4 (settle penalty, contact penalty 0.5, randomisation). v5 already
   showed the settle penalty costing ~9 points nominally.
-- Example videos (seed 1, under the randomisation): [grid](../../runs/so101_catch_roll_ppo_v6-s1/examples/grid.mp4), [stills](../../runs/so101_catch_roll_ppo_v6-s1/examples/contact_sheet.png).
+- Example videos (seed 1, under the randomisation): [grid](../../runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo_v6-s1/examples/grid.mp4), [stills](../../runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo_v6-s1/examples/contact_sheet.png).
 
 ### v7 (2026-12-17): v4's reward under the randomisation, three seeds
 
@@ -408,7 +409,7 @@ L4 for the same wall-clock time, compared by v8 success against time.
 
 ### Grid results and the plateau (2026-12-18)
 
-All nine runs used catch-roll v8 on Warp, seed 0, one L4 each (runs in `runs/grid/`, on the `elbows-rl-runs`
+All nine runs used catch-roll v8 on Warp, seed 0, one L4 each (runs in `runs/catch_roll/warp_v8_grid/`, on the `elbows-rl-runs`
 volume). Training throughput including PPO updates: 101k, 136k and 160k env steps/s at 4k, 8k and 16k worlds.
 
 - **KL target 0.1 collapsed** at every world count: the learning rate rose to its 1e-2 cap, the policy jumped (KL
@@ -447,7 +448,7 @@ Follow-ups (2026-12-18):
   the learning rate stayed around 1e-3 to 4e-3 instead of pinning at its floor. On the same 1,024 starts: 87.3%
   success against 89.3% with mirroring, but fewer falls (7.4% against 8.3%; untouched falls 3.8% against 6.0%, and
   slow rolls caught more often), with more episodes ending with the arm still moving or the object creeping (5.2%
-  against 2.5%). One seed each. Runs: `runs/grid/grid-v8-16k-kl0.01/` (mirror), `runs/grid/v8-16k-kl0.01-nomirror/`.
+  against 2.5%). One seed each. Runs: `runs/catch_roll/warp_v8_grid/grid-v8-16k-kl0.01/` (mirror), `runs/catch_roll/warp_v8_grid/v8-16k-kl0.01-nomirror/`.
 - **Hardcoded blocking expert** (`elbows_learn/scripts/so101_catch_roll/expert.py`): a feasibility probe, not a
   controller. It reads the object's initial state, solves IK for a gripper pointing down just ahead of the roll's
   path, and holds that pose; a start counts as stoppable if any of 8 variants (intercept time, wrist roll) stops it.
@@ -462,7 +463,7 @@ Follow-ups (2026-12-18):
 - **v9: any rolling cylinder (2026-12-18).** Radius 1.5-5 cm, half-length 2-15 cm, 20-800 g log-uniform, solid to
   thin-walled, 30% of rolls aimed at the arm from the far side, bouncy contacts (damping ratio 0.3-1, restitution up
   to ~0.3), size observed with 10% error, no mass; Warp, 16k worlds, no mirror, KL target 0.01, 40 min (~183k env
-  steps/s with updates; run `runs/grid/v9-16k-s0/`). Best in-training evaluation 94.5% (128 episodes). On 2,048
+  steps/s with updates; run `runs/catch_roll/warp_v9/v9-16k-s0/`). Best in-training evaluation 94.5% (128 episodes). On 2,048
   starts under v9's conditions (`failures.py --recipe so101_catch_roll_ppo_v9`): 87.6% success, 5.9% fell (2.3%
   untouched, 3.6% after a touch), 5.4% object still moving at the end, 1.0% arm not still. Size, length, mass and
   hollowness barely matter (failure 10-14% in every quartile): the policy generalises across the class. Bounce does:
