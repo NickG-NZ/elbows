@@ -48,6 +48,9 @@ only above 65.6. Other lanes on v1 vs 59.9: asym 512 critic 60.5 (noise), 10-ste
   10.2 +- 7.0 (noisy), others unchanged. A near-miss: worth combining with a bigger net later. Implied cost per
   iteration: ~4 s rollout/sim (fixed) + ~2.1 s update at 512 (fp32), ~1.2 s with TF32.
 
+- ac07387d discard 64.95 +- 3.66: SiLU instead of ELU at 512-512-256. roll 64.1 +- 11.3 (one seed collapsed on
+  rolls), tip 9.4, wobble 89.4, still 96.8. Same throughput. ELU stays.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
