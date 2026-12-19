@@ -79,7 +79,11 @@ undertrained. SiLU, LayerNorm (tips up, rolls down), TF32, lower KL target: all 
 critic 256x256), then depth at fixed width.
 
 - f506d8eb discard 63.24 +- 0.38: actor 512-512-256, critic 256x256. Back to baseline (roll 60.9, tip 3.7) despite
-  ~486 iterations. The 512 gain is the critic's, not the actor's.
+  ~486 iterations.
+
+- 3bbc6d31 discard 65.14 +- 0.63: actor 256x256, critic 512-512-256. roll 70.4, tip 3.4, ~456 iterations. Between
+  the two: actor-only 512 63.2, critic-only 512 65.1, both 67.1. Both contribute; the critic more. The faster
+  iterations of a small half don't make up for it.
 
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
