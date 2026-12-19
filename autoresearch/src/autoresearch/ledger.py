@@ -88,8 +88,16 @@ class Ledger:
             and (profile is None or r.get("profile") == profile)
         ]
 
-    def best(self, metric: str, goal: str, lane: str | None = None) -> dict | None:
-        kept = [r for r in self.runs(lane) if r.get("status") == "keep" and metric in r.get("metrics", {})]
+    def best(self, metric: str, goal: str, lane: str | None = None, setting: dict | None = None) -> dict | None:
+        """The best kept run, among those with `setting` (e.g. the proxy's budget and seeds) when given: results under
+        another budget aren't comparable."""
+        kept = [
+            r
+            for r in self.runs(lane)
+            if r.get("status") == "keep"
+            and metric in r.get("metrics", {})
+            and all(r.get(key) == value for key, value in (setting or {}).items())
+        ]
         if not kept:
             return None
         pick = max if goal == "max" else min

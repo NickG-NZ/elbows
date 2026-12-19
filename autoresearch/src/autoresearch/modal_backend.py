@@ -7,7 +7,7 @@ lives only inside the container: the agent's own environment never sees it.
 
 from __future__ import annotations
 
-from .runner import Outcome
+from .runner import Outcome, combine
 from .task import REPO_ROOT, Profile, Task
 
 CACHE_VOLUME = "autoresearch-cache"
@@ -35,12 +35,12 @@ def run(task: Task, profile: Profile, payload: bytes) -> Outcome:
     @app.function(
         image=image,
         gpu=task.compute.gpu,
-        timeout=profile.seeds * (profile.timeout_s + 600) + 300,
+        timeout=profile.timeout_s + 600 + 300,
         volumes={"/cache": volume},
         secrets=secrets,
         serialized=True,
     )
-    def remote(payload: bytes, train_cmd: str, eval_cmd: str, budget_s: int, timeout_s: int, seeds: int) -> dict:
+    def remote(payload: bytes, train_cmd: str, eval_cmd: str, budget_s: int, timeout_s: int, seed: int) -> dict:
         import dataclasses
         import io
         import os
@@ -52,16 +52,21 @@ def run(task: Task, profile: Profile, payload: bytes) -> Outcome:
         with tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz") as tar:
             tar.extractall("/root/task", filter="data")
         salt = os.environ.pop("AR_HOLDOUT_SALT", "")
-        out = execute("/root/task", train_cmd, eval_cmd, budget_s, timeout_s, seeds, "/cache", salt, wrap=[])
+        out = execute(
+            "/root/task", train_cmd, eval_cmd, budget_s, timeout_s, 1, "/cache", salt, wrap=[], first_seed=seed
+        )
         volume.commit()
         return dataclasses.asdict(out)
 
-    # Detached, so the run keeps going if this machine sleeps or loses its connection (a laptop lane); the result is
-    # then collected once the connection comes back.
+    # One container per seed, in parallel. Detached, so the runs keep going if this machine sleeps or loses its
+    # connection (a laptop lane); the results are collected once the connection comes back.
     with app.run(detach=True):
-        call = remote.spawn(payload, task.train_cmd, task.eval_cmd, profile.budget_s, profile.timeout_s, profile.seeds)
-        res = wait_for(call)
-    return Outcome(**res)
+        calls = [
+            remote.spawn(payload, task.train_cmd, task.eval_cmd, profile.budget_s, profile.timeout_s, seed)
+            for seed in range(profile.seeds)
+        ]
+        outcomes = [Outcome(**wait_for(call)) for call in calls]
+    return combine(outcomes)
 
 
 def wait_for(call) -> dict:
