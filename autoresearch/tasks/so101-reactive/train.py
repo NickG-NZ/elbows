@@ -37,10 +37,10 @@ class Config:
     clip: float = 0.2
     lr: float = 1e-3
     desired_kl: float = 0.01
-    lr_bounds: tuple[float, float] = (5e-4, 1e-2)
+    lr_bounds: tuple[float, float] = (1e-5, 1e-2)
     ent_coef: float = 0.001
     vf_coef: float = 0.5
-    max_grad_norm: float = 1.0
+    max_grad_norm: float = 5.0
     hidden: tuple[int, ...] = (512, 512, 256)
     init_log_std: float = -1.0
     aux_coef: float = 0.1  # weight of the actor's auxiliary prediction of the exact object state
@@ -218,7 +218,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             returns.reshape(batch),
         )
         minibatch = batch // config.minibatches
-        kl_sum, updates = 0.0, 0
+        kl_sum, updates, grad_norm_sum = 0.0, 0, 0.0
         for _ in range(config.epochs):
             permutation = torch.randperm(batch, device=device)
             for i in range(config.minibatches):
@@ -239,7 +239,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                     raise FloatingPointError("non-finite loss")
                 optimizer.zero_grad()
                 loss.backward()
-                nn.utils.clip_grad_norm_(model.parameters(), config.max_grad_norm)
+                grad_norm_sum += nn.utils.clip_grad_norm_(model.parameters(), config.max_grad_norm).item()
                 optimizer.step()
                 with torch.no_grad():
                     kl = ((ratio - 1) - log_ratio).mean().item()
@@ -251,7 +251,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             print(
                 f"iter {iteration} minutes {(time.perf_counter() - start) / 60:.1f} steps {iteration * batch:,} "
                 f"success {success:.3f} kl {kl_sum / updates:.4f} lr {optimizer.param_groups[0]['lr']:.2e} "
-                f"std {model.log_std.exp().mean().item():.3f}",
+                f"std {model.log_std.exp().mean().item():.3f} grad_norm {grad_norm_sum / updates:.2f}",
                 flush=True,
             )
     env.close()
