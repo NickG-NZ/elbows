@@ -37,6 +37,9 @@
   ~0, never converged. The 68.4 above relied on LayerNorm, which let std shrink to 0.09 despite the bonus: the
   entropy coefficient's effect depends strongly on architecture. Trying 0.0025.
 
+- a135e1bf discard 63.6+-2.8: entropy coef 0.0025 on clean 512-512-256. Std 0.13 at 32 min, tip 5.3, roll 67.
+  A fixed entropy bonus on the clean base only slows convergence.
+
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
 1 seed) are not comparable. Bar for my first new-setting run: 61.4, else revert train.py to main's baseline.
@@ -47,10 +50,12 @@ wobbles. Runs are compared only within one task version. v2 baseline 64.13 +- 1.
 Old-version cross-lane: size 512-512-256 +3.0 (only clear gain), asym critic noise, history worse, my separate optimisers worse.
 
 ## Current beliefs
-(2026-12-19, v2) Size lane's 512-512-256 (67.1) is the only result above the bar. My ideas so far: separate
-optimisers hurt (actor LR runs too high without the critic's KL coupling), failure weighting wastes samples on
-barely-learnable tips, std floor 0.05 is a small (+1) maybe-gain helping rolls. Next: stack the floor on 512-512-256
-(bar 68.6). Tip stays ~3-6 everywhere: optimiser/exploration knobs are not what limits it.
+(2026-12-19, after 8 v2-era runs) Nothing in my lane has beaten 512-512-256's ~67.2 by the 1.5 bar. Training
+success is ~0 until action std falls below ~0.07 (a noisy arm is never "still"), so the first ~20 of 40 min are
+spent converging. Tip doubles (5 -> 10.6) when learning is slower (LR cap 2e-3) or with LN + entropy 0.005, but rolls
+usually pay. Std floor 0.05: neutral at 512. Entropy on the clean base: harmful (0.005 never converges). Separate
+optimisers: harmful unless the actor LR is held low. Failure weighting: wastes samples on tips. Next: lower initial
+std (faster convergence, more refinement time); then separate optimisers with a low actor LR cap.
 
 NOISE: main's unmodified baseline scored 50.9 and my unmodified rerun 38.6, so one-seed 20-min proxy runs differ by ~12
 points; min_improvement 2.0 is far below that. Keep/discard on these runs is not meaningful. Lanes paused until the
