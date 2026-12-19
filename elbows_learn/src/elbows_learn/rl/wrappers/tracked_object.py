@@ -40,6 +40,11 @@ class TrackingNoise:
     occlusion_shift: float = 0.015  # m: at most this far away from the gripper, at the closest
     occlusion_dropout: float = 0.3  # extra fraction of frames missed, at the closest
     axis_std: float = 0.15  # rad of the footprint's axis
+    # Against fitting one tracker's quirks: a fraction of episodes observe the exact (delayed) state instead, and
+    # each tracked episode scales every error above by a factor drawn uniformly from `scale` (0: clean detections).
+    # The policy isn't told which it gets.
+    exact_fraction: float = 0.0
+    scale: tuple[float, float] = (1.0, 1.0)
 
 
 class TrackedObject(TaskWrapper):
@@ -66,6 +71,8 @@ class TrackedObject(TaskWrapper):
         self.position_std = torch.zeros(num_envs, 2, device=device)
         self.bias = torch.zeros(num_envs, 2, device=device)
         self.dropout = torch.zeros(num_envs, device=device)
+        self.scale = torch.ones(num_envs, device=device)  # of this episode's errors
+        self.exact = torch.zeros(num_envs, dtype=torch.bool, device=device)  # observes the exact state
 
     def reset(self, sim: Sim, env_ids: Int[Tensor, " num_ids"], rng: torch.Generator) -> None:
         self.task.reset(sim, env_ids, rng)
@@ -76,6 +83,11 @@ class TrackedObject(TaskWrapper):
         self.position_std[env_ids] = (low + (high - low) * torch.rand(n, 2, device=device)).exp()
         self.bias[env_ids] = noise.bias_std * torch.randn(n, 2, device=device)
         self.dropout[env_ids] = noise.dropout[0] + (noise.dropout[1] - noise.dropout[0]) * torch.rand(n, device=device)
+        self.scale[env_ids] = noise.scale[0] + (noise.scale[1] - noise.scale[0]) * torch.rand(n, device=device)
+        self.exact[env_ids] = torch.rand(n, device=device) < noise.exact_fraction
+        self.position_std[env_ids] *= self.scale[env_ids, None]
+        self.bias[env_ids] *= self.scale[env_ids, None]
+        self.dropout[env_ids] *= self.scale[env_ids]
         self.time[env_ids] = 0.0
         self.next_frame[env_ids] = torch.rand(n, device=device) / noise.fps
         self.tracker.reset(env_ids)
@@ -100,22 +112,29 @@ class TrackedObject(TaskWrapper):
         state = task.object_history[task.object_delay, envs]
         position = state[:, :2] + self.bias + self.position_std * torch.randn_like(self.bias)
         outlier = torch.rand_like(self.time) < noise.outlier_fraction
-        position = position + outlier[:, None] * noise.outlier_std * torch.randn_like(self.bias)
+        outlier_std = noise.outlier_std * self.scale[:, None]
+        position = position + outlier[:, None] * outlier_std * torch.randn_like(self.bias)
         # The gripper hides part of the object: the visible part's centroid moves away from it, or nothing is seen.
         away = state[:, :2] - sim.frame_pos(GRIPPER_FRAME)[:, :2].to(state.device)
         distance = away.norm(dim=-1).clamp(min=1e-6)
         surface = distance - task.object_shape[:, 0]
-        closeness = (1 - surface / noise.occlusion_range).clamp(0.0, 1.0)
+        closeness = (1 - surface / noise.occlusion_range).clamp(0.0, 1.0) * self.scale
         shift = noise.occlusion_shift * closeness * torch.rand_like(self.time)
         position = position + shift[:, None] * away / distance[:, None]
         hidden = (torch.rand_like(self.time) < noise.occlusion_dropout * closeness) & occludable
         # The footprint's axis: the object's axis on the table, give or take.
         on_table = body_z_axis(state[:, 3:7])[:, :2]
-        axis_angle = torch.atan2(on_table[:, 1], on_table[:, 0]) + noise.axis_std * torch.randn_like(self.time)
+        axis_angle = torch.atan2(on_table[:, 1], on_table[:, 0]) + noise.axis_std * self.scale * torch.randn_like(
+            self.time
+        )
         axis = torch.stack([axis_angle.cos(), axis_angle.sin()], -1)
         measured_at = self.time - task.object_delay.to(self.time.dtype) * self.control_dt
         self.tracker.update(frame & ~hidden, position, measured_at, axis)
 
     def observe(self, sim: Sim) -> dict[str, Float[Tensor, "num_envs obs_dim"]]:
         state = self.tracker.state(self.task.observed_shape[:, 0])
+        if self.noise.exact_fraction > 0:
+            task = self.task
+            exact = task.object_history[task.object_delay, torch.arange(task.num_envs, device=state.device)]
+            state = torch.where(self.exact[:, None], exact, state)
         return self.task.observation(sim, state)

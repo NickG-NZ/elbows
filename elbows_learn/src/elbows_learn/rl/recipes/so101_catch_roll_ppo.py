@@ -228,3 +228,18 @@ SO101_CATCH_ROLL_PPO_V10 = dataclasses.replace(
     wrapper="tracked_object",
     wrapper_kwargs={"noise": TrackingNoise(), "tracker": TrackerConfig()},
 )
+
+# v10 stops 79% of rolls through the simulated tracker (v9: 48%), but only 30% on exact state, and end to end with
+# rendered frames 57% with segmenter v1 (v9: 53%) and just 33% with a perfect segmenter (v9: 73%): it fits the
+# trained noise, not the object. v11 varies the observation as classifier-free guidance drops its conditioning
+# (Nick): a quarter of episodes see the exact delayed state, the rest the tracker with every detection error scaled by
+# 0-1.5 per episode, so one policy must work from clean to worse-than-trained detections, not told which it has.
+SO101_CATCH_ROLL_PPO_V11 = dataclasses.replace(
+    SO101_CATCH_ROLL_PPO_V10,
+    name="so101_catch_roll_ppo_v11",
+    description="so101_catch_roll_ppo_v10 with exact-state episodes and detection noise scaled 0-1.5 per episode.",
+    wrapper_kwargs={
+        "noise": TrackingNoise(exact_fraction=0.25, scale=(0.0, 1.5)),
+        "tracker": TrackerConfig(),
+    },
+)

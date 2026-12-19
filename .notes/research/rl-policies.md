@@ -633,6 +633,32 @@ segmentation, latency, pixel noise and dropped frames. Findings:
   mostly settling: 8 of the perfect segmenter's 22 successes ended "not at rest" with v1 (2 fell), while 4 of its 6
   unsettled episodes succeeded. Segmentation jitter reads as object velocity, the same weakness as before.
 
+- v10 (2026-12-19): v9 trained on what the robot's tracker reports, through `rl/wrappers/tracked_object.py`: a
+  batched torch twin of `RollTracker` (checked against it measurement by measurement) fed simulated detections at 30
+  FPS, with per-frame error (2-8 mm per axis, log-uniform per episode), a per-episode bias (3 mm), 3% outliers, 0-15%
+  missed frames, and detections shifted up to 15 mm away from a near gripper and missed more often; object delay
+  20-60 ms plus each frame's age. 16k worlds on Warp, 40 min. Same 512 starts, CPU:
+
+  | Policy | exact delayed state | simulated tracker |
+  |---|---|---|
+  | v9 | 86% (fell 7%) | 48% (fell 12%) |
+  | v10 | 30% (fell 33%) | 79% (fell 10%) |
+
+  v9's drop under the simulated tracker (48%) matches its rendered-frame result with segmenter v1 (53%), so the noise
+  model reproduces the real pipeline's damage. End to end on the 30 rendered starts: v10 57% (fell 20%) with
+  segmenter v1 (v9 53%), but 33% with a perfect segmenter (v9 73%), mostly "not at rest". v10 fits the trained noise
+  rather than the object: it fails on clean observations. Run: `runs/catch_roll/warp_v10/`.
+- v11: observation mixing in the spirit of classifier-free guidance's condition dropout (Nick): a quarter of episodes
+  observe the exact delayed state, the rest the tracker with every detection error scaled by 0-1.5 per episode; the
+  policy isn't told which.
+- Robot node (`deploy/so101_catch_roll/robotd.py`, `elbows-so101-catch-roll`): robotd's scene-camera frames and
+  states in, plans out. Each episode the arm must start near the trained ready pose (`--go-ready` moves it there
+  slowly); the policy starts once the tracked object rolls faster than 0.1 m/s, runs 4 s (training's episode) or
+  until the object is unseen for 0.5 s, then robotd holds; Enter before each episode. 4 rad/s step limit (0.08 rad
+  per 20 ms). `--dry-run` runs camera, tracker and policy without commanding; `--record DIR` saves frames,
+  detections, tracker states and targets per episode, and `scripts/so101_catch_roll/overlay.py` renders them.
+  Untested on hardware: no simulated robotd exists, so its episode logic is covered by unit tests only.
+
 ## Open decisions
 
 - **Renderer.** Accept slow CPU rendering for the first `reach` runs, or build a batch renderer first? Recommendation: CPU first. Build the batch renderer before moving to the SO-101.
