@@ -85,6 +85,10 @@ critic 256x256), then depth at fixed width.
   the two: actor-only 512 63.2, critic-only 512 65.1, both 67.1. Both contribute; the critic more. The faster
   iterations of a small half don't make up for it.
 
+- c8765657 discard 51.26 +- 1.46: depth 512-512-512-256 (4 layers). roll 31.4 (!), wobble 75.8, still 91.4, tip
+  6.4; ~320 iterations. Depth hurts far more than its throughput cost (768-wide at ~395 iterations was fine): deeper
+  ELU MLPs optimise worse here. Next: 2 layers (512x512).
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
