@@ -27,14 +27,24 @@ per step, actor every 2nd, ...). Deliberate differences:
   sits at its floor (entropy -28: some action dims also saturate at the tanh bounds). Rollout roll success still
   plateaus at ~0.3 from 10 min on.
 - Runs may overlap: `ar run` snapshots the commit and bundle at launch, so the next commit can be made ~2 min later.
+- 13ed421 discard 43.0: gamma 0.97 (holosoma's default) on fixed alpha. One seed sat at zero success for 20 min.
+  Adds 256 deterministic worlds (the actor's mean): their success matches the exploring worlds', so at the std
+  floor it is the mean policy itself that fails to hold still, not the noise.
+- A held arm (zero change of targets, 64 worlds locally): roll 0.35, tip 0.15, wobble 0.95, still 1.0, about 61.
+  Every run above is worse than doing nothing. The ready pose is not action 0 (it is ~[.05,-.28,.11,.78,-.07,-.19]).
+- 7712042 discard 8.8: FastTD3's mixed noise (std 0.001-0.4 per episode) added to absolute targets in the behaviour
+  policy. Deterministic worlds learn to hold still by ~13 min (still 0.7-0.8), then lose it (0.1-0.2).
+- fbc9e35 keep 54.7 (+-0.5): delta actions, env action = previous action + 0.2 * actor output. roll 37, tip 1.5,
+  wobble 88, still 92. Holds still within 5 min and stays there, seeds agree. Still no interception (roll 0.33 ->
+  0.40 over the run), and still below the held arm.
 
 ## Current beliefs
-After 4 runs (all 39-46 vs the 69.7 bar): every run plateaus at roll ~0.3 and tip ~0, with roll_fell 43-48%. 30% of
-rolls head toward the arm (`toward_arm_fraction`), so this is a hold-still policy, held imperfectly: FastSAC has
-not learned to intercept at all. It is not the entropy target (-2, -3 per dim, or a fixed small alpha) and not
-bf16. Working hypothesis: this task punishes action noise (the rest reward needs a still arm), so SAC's own noise
-shrinks to its floor (std 0.007) at once and the replay data has almost no action coverage for the critic to learn
-that moving toward the object pays; PPO starts at std 0.37 and learns interception before its noise collapses.
-In flight: mixed exploration noise in the behaviour policy only (FastTD3's, std 0.001-0.4 per episode), and gamma
-0.97. Next if neither moves roll: check the critic itself (per-scenario Q against returns), n-step returns, more
-worlds per update.
+After 7 runs (best 54.7 vs the 69.7 bar; a held arm is ~61). In absolute joint targets the critic has to resolve a
+ridge ~0.003 wide around "same targets as last step" (the rest reward needs arm speed < 0.2 rad/s), and it can't:
+the mean policy never holds still reliably, whatever the entropy setting, precision or discount, and broad
+behaviour noise makes it worse. With the actor and critic working in target changes, holding still is output 0 and
+is learned at once and stably. What is missing now is interception: with a fixed tiny alpha the std falls to its
+floor everywhere within minutes, so nothing explores in the roll and tip scenarios. Next: auto-tuned alpha again
+(in delta space the entropy target can be met by noise where it costs nothing, i.e. before an interception), and
+mixed behaviour noise on the deltas (a random walk in targets). Then n-step returns, more worlds, the critic
+lane's auxiliary loss.
