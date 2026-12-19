@@ -49,6 +49,10 @@ separate optimisers worse.
   tipping, <=0.1 rad/s; linear anneal to eval settings over the first 60% of the budget), 8192 + critic lane best.
   roll 70.5 (lane 75.5), tip 8.3 +- 1.4 (5.8; best tip in any lane), tip_fell 91.2 (93.7), wobble 89.9, still 97.2.
   Tips helped (+2.5), roll lost ~5 (part noise: roll +- 2-3 per run). Worth a variant that keeps roll.
+- dc4e4ea discard 68.0 +- 0.5 (v2; lane 67.3, +0.6 < 1.5): tip curriculum over the first 30% of the budget.
+  roll 75.6, tip 8.7 +- 2.0 (fell 90.7), wobble 89.8, still 97.7, fi 0.9. Highest score in any lane, but within noise.
+  Roll recovered; the tip gain held (8.3, 8.7 over 4 seeds vs 4.9-5.9 in every non-curriculum run). Each tip point is
+  worth 0.25 overall, so +1.5 needs tips at ~12%: push the curriculum further.
 
 ## Current beliefs
 (2026-12-19, after 7 v2 history runs) Observation history is a dead end for this task as posed. Every form (stacks of
