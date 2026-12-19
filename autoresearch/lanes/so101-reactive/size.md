@@ -89,6 +89,10 @@ critic 256x256), then depth at fixed width.
   6.4; ~320 iterations. Depth hurts far more than its throughput cost (768-wide at ~395 iterations was fine): deeper
   ELU MLPs optimise worse here. Next: 2 layers (512x512).
 
+- 9eaec46a discard 63.16 +- 0.86: hidden 512x512 (2 layers). ~470 iterations; roll 61.7 +- 4.2, tip 2.5: baseline
+  level. Width alone (2 layers) gives nothing; 4 layers is much worse; 3 layers is the sweet spot. Next: is the gain
+  the third layer? 256-256-256.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
