@@ -4,8 +4,10 @@ still moving, arm not still). Runs the policy and a held arm on the same starts 
 episode of each case, replays them with rendering (same seed, so the same episodes) and writes one labelled video per
 case, a grid video and a sheet of stills.
 
-usage: uv run python elbows_learn/scripts/so101_catch_roll/case_examples.py [--recipe NAME] [--episodes 512]
-           CHECKPOINT OUT_DIR
+With --object D,L,M,H (as in failures.py) every episode uses that one real object.
+
+usage: uv run python elbows_learn/scripts/so101_catch_roll/case_examples.py [--recipe NAME] [--object D,L,M,H]
+           [--episodes 512] CHECKPOINT OUT_DIR
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ import torch
 from elbows_learn.rl import MLPPolicy
 from elbows_learn.rl.recipes import RECIPES
 from elbows_sim.tasks.so101_catch_roll import So101CatchRoll
-from failures import categories, run
+from failures import categories, run, with_object
 from PIL import Image, ImageDraw
 
 from elbows_sim import TaskEnv, make_sim
@@ -31,9 +33,9 @@ def cases(conditions: dict[str, torch.Tensor], groups: dict[str, torch.Tensor]) 
     radius = conditions["radius (m)"]
     half_length = conditions["half-length (m)"]
     return {
-        "tape-roll-like": (radius > 0.03) & (half_length < 0.035),
-        "bottle-like": (radius > 0.03) & (half_length > 0.10),
-        "thin rod": radius < 0.02,
+        "short (len < 6 cm)": half_length < 0.03,
+        "long (len > 20 cm)": half_length > 0.10,
+        "thin (D < 4 cm)": radius < 0.02,
         "heavy (> 0.5 kg)": conditions["mass (kg)"] > 0.5,
         "hollow": conditions["hollowness"] > 0.85,
         "bouncy": conditions["contact damping ratio"] < 0.4,
@@ -66,8 +68,9 @@ def main() -> None:
     parser.add_argument("--recipe", default="so101_catch_roll_ppo_v9")
     parser.add_argument("--episodes", type=int, default=512)
     parser.add_argument("--seed", type=int, default=7)
+    parser.add_argument("--object", default=None, metavar="D,L,M,H", help="one real object: mm, mm, g, hollowness")
     args = parser.parse_args()
-    task_kwargs = dict(RECIPES[args.recipe].task_kwargs)
+    task_kwargs = with_object(dict(RECIPES[args.recipe].task_kwargs), args.object)
     policy = MLPPolicy.load(args.checkpoint)[0]
     held = run(None, task_kwargs, args.episodes, args.seed)
     rollout = run(policy, task_kwargs, args.episodes, args.seed)

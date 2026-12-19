@@ -9,20 +9,25 @@ settings, then reports:
   speed, distance and bearing from the arm's base, heading (0: straight away from the base), size, mass, sliding
   friction, command delay and object observation delay.
 
+With --object D,L,M,H the object is one real object instead of the recipe's random ones: diameter D and length L
+(mm), mass M (g) and hollowness H (0 solid, 1 thin-walled; a ring with inner radius r_i and outer r_o has
+H = (r_i / r_o)^2). Everything else (roll, delays, friction, bounce) is drawn as in the recipe.
+
 usage: uv run python elbows_learn/scripts/so101_catch_roll/failures.py [--recipe so101_catch_roll_ppo_v8]
-           [--episodes 1024] [--seed 21] NAME=CHECKPOINT ...
+           [--object D,L,M,H] [--episodes 1024] [--seed 21] NAME=CHECKPOINT ...
 """
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import math
 from dataclasses import dataclass
 
 import torch
 from elbows_learn.rl import MLPPolicy
 from elbows_learn.rl.recipes import RECIPES
-from elbows_sim.tasks.so101_catch_roll import OBJECT, So101CatchRoll, distance_to_table_edge
+from elbows_sim.tasks.so101_catch_roll import OBJECT, So101CatchRoll, SpawnConfig, distance_to_table_edge
 from torch import Tensor
 
 from elbows_sim import TaskEnv, make_sim
@@ -144,14 +149,32 @@ def report(name: str, policy: Episodes, held: Episodes) -> None:
         print(f"  {label:28s} {cells[0]:32s} {cells[1]:28s} {cells[2]:28s} {groups_text}")
 
 
+def with_object(task_kwargs: dict, spec: str | None) -> dict:
+    """The recipe's task settings, with the object fixed to `spec` ("D,L,M,H": mm, mm, g, hollowness) if given."""
+    if spec is None:
+        return task_kwargs
+    diameter, length, mass, hollowness = (float(x) for x in spec.split(","))
+    spawn = task_kwargs.get("spawn") or SpawnConfig()
+    spawn = dataclasses.replace(
+        SpawnConfig(**spawn) if isinstance(spawn, dict) else spawn,
+        radius_range=(diameter / 2000, diameter / 2000),
+        half_length_range=(length / 2000, length / 2000),
+        mass_range=(mass / 1000, mass / 1000),
+        log_mass=False,
+        hollowness=(hollowness, hollowness),
+    )
+    return {**task_kwargs, "spawn": spawn}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("checkpoints", nargs="+", metavar="NAME=CHECKPOINT")
     parser.add_argument("--recipe", default="so101_catch_roll_ppo_v8", help="whose task settings to run under")
     parser.add_argument("--episodes", type=int, default=1024)
     parser.add_argument("--seed", type=int, default=21)
+    parser.add_argument("--object", default=None, metavar="D,L,M,H", help="one real object: mm, mm, g, hollowness")
     args = parser.parse_args()
-    task_kwargs = dict(RECIPES[args.recipe].task_kwargs)
+    task_kwargs = with_object(dict(RECIPES[args.recipe].task_kwargs), args.object)
     held = run(None, task_kwargs, args.episodes, args.seed)
     for item in args.checkpoints:
         name, _, path = item.partition("=")
