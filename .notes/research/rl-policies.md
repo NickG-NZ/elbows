@@ -620,6 +620,18 @@ segmentation, latency, pixel noise and dropped frames. Findings:
     converted to CoreML 3.4 ms on the Neural Engine (0.9 ms at 320x240; 13 ms on CPU and GPU only). Chosen: one
     "rolling object" mask per frame, split into connected blobs. coremltools is tested with PyTorch up to 2.7, so the
     conversion runs in its own pinned environment.
+- Segmenter v1 (2026-12-19): LR-ASPP MobileNetV3 from ImageNet, 3,000 steps (batch 16, 320 px crops) on the Mac's
+  GPU in 41 min, on 8,000 synthetic renders (`perception/synthetic.py`: random cylinder sizes and materials, some
+  translucent; random table, floor, distractors, arm pose, lights; camera anywhere opposite the arm). Held-out renders:
+  centroid error 2.3 px median, IoU 0.74, finds the object in 92% of frames with one, 5% false positives on empty
+  frames (validation swung widely mid-training and settled in the last third). CoreML export agrees with PyTorch on
+  99.997% of mask pixels; 3.4 ms per 640x480 frame on the Neural Engine, ~4.8 ms with blob extraction in the project.
+  Run: `runs/perception/segmenter_v1/`.
+- The real-robot controller end to end (`deploy/so101_catch_roll/controller.py`, `controller_sim.py`: rendered frames
+  from the `front` camera at 30 FPS, 40 ms latency, true object size), v9, the same 30 starts: 73% success (7% fell)
+  with a perfect segmenter (MuJoCo's segmentation), 53% (13% fell) with segmenter v1. Paired by episode, the loss is
+  mostly settling: 8 of the perfect segmenter's 22 successes ended "not at rest" with v1 (2 fell), while 4 of its 6
+  unsettled episodes succeeded. Segmentation jitter reads as object velocity, the same weakness as before.
 
 ## Open decisions
 
