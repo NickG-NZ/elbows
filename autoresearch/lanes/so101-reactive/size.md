@@ -106,6 +106,12 @@ not a capacity problem. Open question: does LayerNorm make 4 layers trainable (d
   LayerNorm. roll 76.2, tip 10.0 (fell 89), wobble 89.8, still 97.5; ~411 iterations. LayerNorm makes depth
   trainable (4 layers: 51.3 without, 68.4 with) and keeps its tip gain without losing rolls. Next: deeper with LN.
 
+- f435294c discard 68.05 +- 0.38: hidden 256x6 + LayerNorm. tip 12.0 (best yet), roll 74.6, ~345 iterations.
+  4 -> 6 layers adds nothing net. LN + depth is consistently ~68.0-68.4 (three runs), just under the bar.
+- Sideways: critic lane leads at 69.36 (12f34e2f: asymmetric critic on the critic observation + per-scenario value
+  heads + actor auxiliary regression of the exact object state). Porting 256x4 + LayerNorm onto it next; the
+  comparison that matters is against 69.36.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
