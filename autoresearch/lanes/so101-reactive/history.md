@@ -8,6 +8,9 @@
 New protocol (2026-12-18): proxy is 40 min x 2 seeds (parallel), min_improvement 1.5. Baseline 40 min x 3 seeds =
 59.9 +- 0.2 (20 min x 4 = 50.4 +- 2.5). Entries above were 20-min single seeds and are not comparable. The lane's
 first run at the new setting counts as kept only if it beats 61.4; else revert train.py to main's.
+- c3cfe28 revert 57.7 +- 0.9 (task v1, 40 min x 2; baseline 59.9 +- 0.2, bar 61.4): stack 10 obs, actor+critic.
+  roll 49.9, tip 3.3, wobble 81.6, still 96.0, fi 1.3. ~500 iters/40 min. Ledger KEEP (lane's first at this setting),
+  reverted per the protocol. Naive 540-dim stack is ~2 points worse than the baseline: no gain from history as-is.
 
 ## Current beliefs
 Noise (2026-12-18): unmodified baseline proxy runs scored 50.9 (main), 51.7 (this lane) and 38.6 (another lane), so

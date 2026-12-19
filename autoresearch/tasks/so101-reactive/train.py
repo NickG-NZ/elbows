@@ -3,8 +3,6 @@
 Baseline: elbows_learn's PPO as `so101_reactive_ppo_v3` runs it. 16,384 MuJoCo Warp worlds, 32-step rollouts,
 5 epochs of 4 minibatches, a 256x256 ELU actor and critic on the "policy" observation (running mean/std
 normalisation), a learning rate adapted to hold the approximate KL near 0.01, entropy bonus 0.001.
-Actor and critic see the last `history` policy observations (normalised per frame, oldest first); a new episode's
-history starts filled with its first observation.
 
 Contract with eval.py: write `$AR_OUT_DIR/policy.pt`, and define `load_policy(path, device)` returning an object with
 `act(observation)` (the "policy" observation, [n, 54] -> actions [n, 6]) and `reset(env_ids)`. Train within
@@ -40,7 +38,6 @@ class Config:
     max_grad_norm: float = 1.0
     hidden: tuple[int, ...] = (256, 256)
     init_log_std: float = -1.0
-    history: int = 10  # policy observations stacked (0.2 s at 50 Hz)
 
 
 class RunningNorm(nn.Module):
@@ -80,37 +77,12 @@ def mlp(inputs: int, hidden: tuple[int, ...], outputs: int, out_gain: float) -> 
     return nn.Sequential(*layers)
 
 
-class ObservationHistory:
-    """The last `length` observations of each world; a world marked fresh restarts from its next observation."""
-
-    def __init__(self, length: int):
-        self.length = length
-        self.frames: Tensor | None = None
-        self.fresh: Tensor | None = None
-
-    def reset(self, env_ids: Tensor) -> None:
-        if self.fresh is not None:
-            self.fresh[env_ids] = True
-
-    def push(self, observation: Tensor) -> Tensor:
-        """Add the newest observation; returns the history [n, length, dim], oldest first."""
-        if self.frames is None or self.frames.shape[0] != observation.shape[0]:
-            self.frames = observation[:, None].repeat(1, self.length, 1)
-            self.fresh = torch.zeros(observation.shape[0], dtype=torch.bool, device=observation.device)
-            return self.frames
-        self.frames = torch.cat([self.frames[:, 1:], observation[:, None]], dim=1)
-        if self.fresh.any():
-            self.frames[self.fresh] = observation[self.fresh, None].expand(-1, self.length, -1)
-            self.fresh[:] = False
-        return self.frames
-
-
 class ActorCritic(nn.Module):
     def __init__(self, obs_dim: int, act_dim: int, config: Config):
         super().__init__()
         self.norm = RunningNorm(obs_dim)
-        self.actor = mlp(obs_dim * config.history, config.hidden, act_dim, out_gain=0.01)
-        self.critic = mlp(obs_dim * config.history, config.hidden, 1, out_gain=1.0)
+        self.actor = mlp(obs_dim, config.hidden, act_dim, out_gain=0.01)
+        self.critic = mlp(obs_dim, config.hidden, 1, out_gain=1.0)
         self.log_std = nn.Parameter(torch.full((act_dim,), config.init_log_std))
 
     def dist(self, x: Tensor) -> torch.distributions.Normal:
@@ -119,24 +91,19 @@ class ActorCritic(nn.Module):
     def value(self, x: Tensor) -> Tensor:
         return self.critic(x).squeeze(-1)
 
-    def stack(self, frames: Tensor) -> Tensor:
-        """Normalise a history [n, length, dim] per frame and flatten it to the networks' input."""
-        return self.norm(frames).flatten(1)
-
 
 class Policy:
     """The deterministic actor, for eval.py."""
 
-    def __init__(self, model: ActorCritic, history: int):
+    def __init__(self, model: ActorCritic):
         self.model = model.eval()
-        self.history = ObservationHistory(history)
 
     @torch.no_grad()
     def act(self, observation: Tensor) -> Tensor:
-        return self.model.actor(self.model.stack(self.history.push(observation))).clamp(-1, 1)
+        return self.model.actor(self.model.norm(observation)).clamp(-1, 1)
 
     def reset(self, env_ids: Tensor) -> None:
-        self.history.reset(env_ids)
+        pass
 
 
 def load_policy(path: str, device: torch.device) -> Policy:
@@ -144,7 +111,7 @@ def load_policy(path: str, device: torch.device) -> Policy:
     config = Config(**checkpoint["config"])
     model = ActorCritic(checkpoint["obs_dim"], checkpoint["act_dim"], config)
     model.load_state_dict(checkpoint["state_dict"])
-    return Policy(model.to(device), config.history)
+    return Policy(model.to(device))
 
 
 def adapt_learning_rate(optimizer: torch.optim.Optimizer, kl: float, config: Config) -> None:
@@ -163,13 +130,11 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     model = ActorCritic(obs_dim, task_env.ACTION_DIM, config).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=config.lr)
     steps, n = config.rollout_steps, config.num_envs
-    observations = torch.zeros(steps, n, obs_dim * config.history, device=device)
+    observations = torch.zeros(steps, n, obs_dim, device=device)
     actions = torch.zeros(steps, n, task_env.ACTION_DIM, device=device)
     log_probs, rewards, dones, values = (torch.zeros(steps, n, device=device) for _ in range(4))
 
     observation = env.reset(seed=seed)["policy"]
-    history = ObservationHistory(config.history)
-    frames = history.push(observation)
     start = time.perf_counter()
     iteration = 0
     while time.perf_counter() - start < budget_s:
@@ -178,7 +143,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
         with torch.no_grad():
             for t in range(steps):
                 model.norm.update(observation)
-                normalised = model.stack(frames)
+                normalised = model.norm(observation)
                 dist = model.dist(normalised)
                 action = dist.sample()
                 value = model.value(normalised)
@@ -191,9 +156,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 if "episode" in result.info:
                     episode_success.append(result.info["episode"]["success"])
                 observation = result.obs["policy"]
-                history.reset(dones[t].bool().nonzero().squeeze(-1))
-                frames = history.push(observation)
-            next_value = model.value(model.stack(frames))
+            next_value = model.value(model.norm(observation))
             advantages = torch.zeros_like(rewards)
             running = torch.zeros_like(next_value)
             for t in reversed(range(steps)):
