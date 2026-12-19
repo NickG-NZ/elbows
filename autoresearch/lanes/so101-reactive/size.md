@@ -93,6 +93,15 @@ critic 256x256), then depth at fixed width.
   level. Width alone (2 layers) gives nothing; 4 layers is much worse; 3 layers is the sweet spot. Next: is the gain
   the third layer? 256-256-256.
 
+- 17bae961 discard 66.69 +- 0.80 (-0.5): hidden 256-256-256 (~0.15M). ~500 iterations; roll 74.0, tip 5.7, wobble
+  89.5, still 97.6: the same as 512-512-256. The size gain is the third layer, not width or parameter count.
+
+### Beliefs after 13 v2 runs
+Depth, not width: 2 layers (256 or 512 wide) ~63-64, 3 layers (256, 512 or 768 wide) ~67, 4 layers 51 (rolls
+collapse). Width past 256 adds nothing at 3 layers. Both actor and critic benefit from the third layer. Activation
+(SiLU), LayerNorm, TF32 and a lower KL target are all within the noise bar. Tips stay at 3-10% whatever the network:
+not a capacity problem. Open question: does LayerNorm make 4 layers trainable (deep RL nets usually need it)?
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
