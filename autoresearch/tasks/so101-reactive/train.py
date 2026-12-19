@@ -34,16 +34,13 @@ class Config:
     minibatches: int = 4
     gamma: float = 0.99
     gae_lambda: float = 0.95
-    clip: float = 0.2
+    clip: float = 0.1
     lr: float = 1e-3
     desired_kl: float = 0.01
     lr_bounds: tuple[float, float] = (1e-5, 1e-2)
     ent_coef: float = 0.001
     vf_coef: float = 0.5
     max_grad_norm: float = 1.0
-    # Adam's second-moment decay: the gradient norm grows ~30x over training as the action std shrinks, and 0.999
-    # (a ~1000-update average) lags behind it.
-    adam_beta2: float = 0.99
     hidden: tuple[int, ...] = (512, 512, 256)
     init_log_std: float = -1.0
     aux_coef: float = 0.1  # weight of the actor's auxiliary prediction of the exact object state
@@ -159,7 +156,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     obs_dim = env.spec.observations["policy"].shape[0]
     critic_dim = env.spec.observations["critic"].shape[0]
     model = ActorCritic(obs_dim, critic_dim, task_env.ACTION_DIM, config).to(device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=config.lr, betas=(0.9, config.adam_beta2))
+    optimizer = torch.optim.Adam(model.parameters(), lr=config.lr)
     steps, n = config.rollout_steps, config.num_envs
     observations = torch.zeros(steps, n, obs_dim, device=device)
     critic_observations = torch.zeros(steps, n, critic_dim, device=device)

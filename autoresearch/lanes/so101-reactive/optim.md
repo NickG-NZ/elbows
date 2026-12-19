@@ -80,6 +80,9 @@
   std stuck ~0.2, never converged. Correlated noise breaks PPO's per-step independence (ratios and advantages are
   biased), the KL estimate stays high and the adaptive LR shuts learning down. Don't use with on-policy PPO.
 
+- 3a4754b9 discard 67.97+-0.03: Adam beta2 0.99 on critic best. Neutral: Adam's lagging second moment isn't the limit.
+  (Mirror augmentation ruled out: so101_reactive doesn't support it; the gripper is asymmetric.)
+
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
 1 seed) are not comparable. Bar for my first new-setting run: 61.4, else revert train.py to main's baseline.
