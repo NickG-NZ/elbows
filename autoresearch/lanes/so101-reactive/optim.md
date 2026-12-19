@@ -64,6 +64,11 @@
 
 - 5d343a5e discard 68.6+-0.04: minibatches 4 -> 8 on critic lane best (vs 69.36). Roll 77, tip 10.3.
 
+- 16cac31c discard 63.9+-0.4: state-dependent action std (head on detached actor features) on critic best. It
+  worked as intended: at 33 min std was roll 0.08 / tip 0.22 / wobble 0.02 / still 0.015, and training success
+  appeared earlier (0.28 at 22 min). But tip didn't improve (4.2): tips are not exploration-limited. Roll fell to
+  63.5 because the KL-adaptive LR crashed to ~9e-5 (tiny std on some states inflates the KL of any mean change).
+
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
 1 seed) are not comparable. Bar for my first new-setting run: 61.4, else revert train.py to main's baseline.

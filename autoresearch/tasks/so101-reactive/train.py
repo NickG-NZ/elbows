@@ -37,13 +37,12 @@ class Config:
     clip: float = 0.2
     lr: float = 1e-3
     desired_kl: float = 0.01
-    lr_bounds: tuple[float, float] = (1e-5, 1e-2)
+    lr_bounds: tuple[float, float] = (5e-4, 1e-2)
     ent_coef: float = 0.001
     vf_coef: float = 0.5
     max_grad_norm: float = 1.0
     hidden: tuple[int, ...] = (512, 512, 256)
     init_log_std: float = -1.0
-    log_std_bounds: tuple[float, float] = (-5.0, 0.0)
     aux_coef: float = 0.1  # weight of the actor's auxiliary prediction of the exact object state
 
 
@@ -93,28 +92,19 @@ class ActorCritic(nn.Module):
         # One value head per scenario; the training loop selects it with the scenario label (critic only).
         # The critic sees the "critic" observation (exact object state, size, mass and scenario).
         self.critic = mlp(critic_dim, config.hidden, NUM_SCENARIOS, out_gain=1.0)
-        # State-dependent action noise, from the actor's last hidden layer (detached, so the noise doesn't reshape
-        # the features): success needs a still arm, so a global std must collapse everywhere, while this one can
-        # stay wide only where exploring pays.
-        self.std_head = nn.Linear(config.hidden[-1], act_dim)
-        nn.init.zeros_(self.std_head.weight)
-        nn.init.constant_(self.std_head.bias, config.init_log_std)
-        self.log_std_bounds = config.log_std_bounds
+        self.log_std = nn.Parameter(torch.full((act_dim,), config.init_log_std))
         # For training only: from the actor's last hidden layer, predict the exact current object state (the policy
         # observes it delayed and noisy), so the actor learns to estimate where the object is and how it moves.
         self.aux_head = nn.Linear(config.hidden[-1], PRIVILEGED_STATE)
         self.state_norm = RunningNorm(PRIVILEGED_STATE)
 
-    def _dist(self, features: Tensor) -> torch.distributions.Normal:
-        log_std = self.std_head(features.detach()).clamp(*self.log_std_bounds)
-        return torch.distributions.Normal(self.actor[-1](features), log_std.exp())
-
     def dist(self, x: Tensor) -> torch.distributions.Normal:
-        return self._dist(self.actor[:-1](x))
+        return torch.distributions.Normal(self.actor(x), self.log_std.exp().expand(x.shape[0], -1))
 
     def dist_and_aux(self, x: Tensor) -> tuple[torch.distributions.Normal, Tensor]:
         features = self.actor[:-1](x)
-        return self._dist(features), self.aux_head(features)
+        mean = self.actor[-1](features)
+        return torch.distributions.Normal(mean, self.log_std.exp().expand(x.shape[0], -1)), self.aux_head(features)
 
     def value(self, x: Tensor, scenario: Tensor) -> Tensor:
         return self.critic(x).gather(-1, scenario[:, None]).squeeze(-1)
@@ -194,7 +184,6 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 dist = model.dist(normalised)
                 action = dist.sample()
                 scenario = scenario_index(critic_observation)
-                rollout_dist, rollout_scenario = dist, scenario
                 value = model.value(critic_normalised, scenario)
                 critic_observations[t] = critic_normalised
                 result = env.step(action)
@@ -259,15 +248,10 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 updates += 1
         if iteration % 20 == 0:
             success = torch.cat(episode_success).mean().item() if episode_success else float("nan")
-            # The last rollout step's action noise, per scenario (roll, tip, wobble, still).
-            step_std = rollout_dist.stddev.mean(-1)
-            rollout_std = "/".join(
-                f"{step_std[rollout_scenario == index].mean().item():.3f}" for index in range(NUM_SCENARIOS)
-            )
             print(
                 f"iter {iteration} minutes {(time.perf_counter() - start) / 60:.1f} steps {iteration * batch:,} "
                 f"success {success:.3f} kl {kl_sum / updates:.4f} lr {optimizer.param_groups[0]['lr']:.2e} "
-                f"std {rollout_std}",
+                f"std {model.log_std.exp().mean().item():.3f}",
                 flush=True,
             )
     env.close()
