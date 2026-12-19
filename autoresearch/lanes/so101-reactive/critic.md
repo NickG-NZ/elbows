@@ -29,6 +29,8 @@ above are v1 and not comparable. Waiting for the new v2 baseline bar.
 - 1011414 discard 65.6 +- 0.4 (-1.6): asym critic 1024-1024-512 (bigger than the 512-512-256 actor) + heads. 276 iters vs 383 (-28%); roll 71.2 +- 5.1. A bigger critic costs more throughput than it gives.
 - f47185f discard 67.1 +- 0.5 (-0.2): GAE lambda 0.98. tip 7.4 (+2.5, best tip so far, fell 91.8%), roll 75.2 (-1.3), wobble 88.3, still 97.5. Same tip-up/roll-down trade as PopArt.
 - b98125c discard 64.4 +- 1.0 (-2.9): train on equal scenario weights (eval's) instead of 0.4/0.4/0.1/0.1. roll 66.6 (-10), tip 3.0, wobble 90.4 (+0.8), still 97.6 (~0). Wobble/still gaps aren't about sample share; roll needs its samples. (Reverted with git revert since it was pushed.)
+- discard 64.1 +- 0.9 (-3.2): aux scenario classification only (CE), coef 0.1. roll 63.9 +- 3.9, tip 7.0 +- 3.2, wobble 88.1. The scenario CE hurts roll; the state regression is the likelier tip helper.
+- discard 68.2 +- 2.0 (+0.9; seeds 66.8/69.6): aux exact object state regression only, coef 0.1. roll 77.2, tip 8.4 +- 5.2 (fell 90.9%), wobble 89.8, still 97.4. Best of my runs with asym (68.1); dropping the scenario CE removed the roll cost.
 
 ## Current beliefs
 All lanes sit at 67-68 on v2 with 512-512-256 nets; every critic-side change I tried on top (heads, asym obs,
