@@ -36,7 +36,7 @@ class Config:
     ent_coef: float = 0.001
     vf_coef: float = 0.5
     max_grad_norm: float = 1.0
-    hidden: tuple[int, ...] = (512, 512, 512, 256)
+    hidden: tuple[int, ...] = (512, 512, 256)
     init_log_std: float = -1.0
 
 
