@@ -22,11 +22,15 @@ above are v1 and not comparable. Waiting for the new v2 baseline bar.
 ### Task v2 bar: baseline 64.13 +- 1.06 (4 seeds x 40 min; roll 63.5, tip 5.9, wobble 89.8, still 97.4). Keep only > 65.6.
 - 2694ea3 not-kept 62.3 +- 0.1 (v2): per-scenario advantage normalisation (mean 0/std 1 per scenario per minibatch), baseline nets. roll 60.4, tip 3.4 (fell 96%!), wobble 88.3, still 97.3. Reverted. Upscaling tip's mostly-noise advantages to unit variance hurts roll and knocks tipping objects over.
 - e9467c2 not-kept 64.5 +- 0.5 (v2): per-scenario value heads (4 outputs, true scenario selects), 256x256 symmetric critic. roll 68.0 (+4.5 vs baseline), tip 2.4 (fell 97%), wobble 90.4, still 97.3, false int 0.9. ar said KEEP vs my 62.3, below my 65.6 bar: reverted. Heads help roll; tip remains noise-level.
+- 5fa47e4 keep 67.3 +- 0.5 (v2): per-scenario value heads + 512-512-256 actor/critic (size lane's net). roll 76.5, tip 4.9 (fell 94.6%), wobble 89.6, still 98.0. Clears 65.6, but equals size lane's 67.1 (roll 75.6, tip 5.1, wobble 90.3, still 97.6): heads add ~nothing once nets are big. 383 iters (vs ~545 at 256x256).
+- c47ae5d discard 68.1 +- 0.4 (+0.9): asym critic (critic obs, own running norm) + heads, 512-512-256, shared optimiser. roll 79.6 (+3.1), tip 6.2, wobble 89.2, still 97.4. Consistent small roll gain; below the 1.5 floor.
 
 ## Current beliefs
-On v1 the asym critic (with its own optimiser) is about neutral (+0.6); tip stays ~1.5%, so value estimation isn't
-the bottleneck there: the actor never finds the catch. The critic's privileged info can only help where advantages
-are noisy because of hidden state, which is exactly tip (object delay, mass). Next on v2, in order: per-scenario
-advantage normalisation (tip/roll advantages currently dominated by the 0.4/0.4 training shares and reward scales,
-cheap, no throughput cost); per-scenario value heads on the asym critic; combine with the size lane's bigger nets
-if it holds up.
+v2 numbers (40 min x 2): the size lane's 512-512-256 nets are the only big gain (64.1 -> 67.1). On top of them, my critic
+changes are small and positive on roll (heads +0.9 roll, asym obs +3 roll) but within noise in total; wobble/still
+are saturated (~90/97, the held arm gets ~99 on both: the remaining wobble loss is touching) and tip is ~5% with
+94% falling, no better than holding still. Tip carries 25% of the score and is where any real gain must come from.
+Critic-side levers for tip: privileged info reduces advantage noise but the actor still has to find a catch
+(scripted expert: open-gripper propping on falls toward the arm, ~9-27%). Next: (a) asym critic + heads + more
+tip in training (scenario weights) so the better critic gets more tip samples; (b) gamma/lambda for short tip
+episodes; (c) wobble touching penalty is already there; check whether value heads for tip are learning at all.
