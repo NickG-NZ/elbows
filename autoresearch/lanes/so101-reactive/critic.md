@@ -34,6 +34,7 @@ above are v1 and not comparable. Waiting for the new v2 baseline bar.
 - 12f34e2 KEEP 69.4 +- 0.6 (+2.1; seeds 69.8/68.9): asym critic on the critic obs + actor aux exact object state regression (coef 0.1), 512-512-256 + per-scenario heads. roll 79.9, tip 10.7 +- 3.2 (fell 88.7%), wobble 89.3, still 97.5, false int 0.8. New global best. Privileged info on both sides: the critic for roll, the actor's representation for tip.
 - b860a43 discard 68.9 +- 0.5 (-0.4): aux targets + true half-extents and mass (19). roll 76.9, tip 10.5, wobble 90.4, still 97.9. Size/mass add nothing.
 - 726a3f3 discard 68.9 +- 0.9 (-0.4): aux + exact object state 10 steps ahead (masked at episode ends). tip 12.9 +- 2.0 (best yet, fell 86.1%), roll 75.0 (-4.9), wobble 91.0, still 96.9. (First attempt REJECTED: main changed the task hash; merged main and reran.) Same tip-up/roll-down trade as the stronger aux.
+- 5a577e7 discard 70.0 +- 0.6 (+0.6; seeds 69.6/70.4): aux current + future (+10) state through an MLP aux head (256 ELU) instead of linear. roll 80.3 (recovered), tip 12.0 (fell 87.2%), wobble 89.8, still 97.9, false int 0.7. Highest score in the ledger but under the floor. The MLP head removes the roll cost of the stronger aux.
 
 ## Current beliefs
 Best: 69.4 = asym critic (critic obs) + actor aux exact-object-state regression on 512-512-256 + heads. The

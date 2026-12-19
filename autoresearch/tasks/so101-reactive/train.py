@@ -44,7 +44,6 @@ class Config:
     hidden: tuple[int, ...] = (512, 512, 256)
     init_log_std: float = -1.0
     aux_coef: float = 0.1  # weight of the actor's auxiliary prediction of the exact object state
-    aux_horizon: int = 10  # steps ahead (0.2 s) of the auxiliary future object state
 
 
 class RunningNorm(nn.Module):
@@ -96,8 +95,7 @@ class ActorCritic(nn.Module):
         self.log_std = nn.Parameter(torch.full((act_dim,), config.init_log_std))
         # For training only: from the actor's last hidden layer, predict the exact current object state (the policy
         # observes it delayed and noisy), so the actor learns to estimate where the object is and how it moves.
-        # A hidden layer of its own, so the actor's features needn't encode the state linearly.
-        self.aux_head = nn.Sequential(nn.Linear(config.hidden[-1], 256), nn.ELU(), nn.Linear(256, 2 * PRIVILEGED_STATE))
+        self.aux_head = nn.Linear(config.hidden[-1], PRIVILEGED_STATE)
         self.state_norm = RunningNorm(PRIVILEGED_STATE)
 
     def dist(self, x: Tensor) -> torch.distributions.Normal:
@@ -207,20 +205,11 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 advantages[t] = running
                 next_value = values[t]
             returns = advantages + values
-            # The exact object state `aux_horizon` steps ahead, where the episode is still running then.
-            horizon = config.aux_horizon
-            future_states = torch.zeros_like(states)
-            future_valid = torch.zeros(steps, n, device=device)
-            future_states[: steps - horizon] = states[horizon:]
-            for t in range(steps - horizon):
-                future_valid[t] = (1.0 - dones[t : t + horizon]).prod(0)
 
         batch = steps * n
         flat = (
             scenarios.reshape(batch),
             states.reshape(batch, -1),
-            future_states.reshape(batch, -1),
-            future_valid.reshape(batch),
             observations.reshape(batch, -1),
             critic_observations.reshape(batch, -1),
             actions.reshape(batch, -1),
@@ -234,23 +223,9 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             permutation = torch.randperm(batch, device=device)
             for i in range(config.minibatches):
                 index = permutation[i * minibatch : (i + 1) * minibatch]
-                (
-                    scenario_b,
-                    state_b,
-                    future_b,
-                    future_valid_b,
-                    obs_b,
-                    critic_obs_b,
-                    act_b,
-                    old_log_prob,
-                    adv_b,
-                    ret_b,
-                ) = (x[index] for x in flat)
+                scenario_b, state_b, obs_b, critic_obs_b, act_b, old_log_prob, adv_b, ret_b = (x[index] for x in flat)
                 dist, aux = model.dist_and_aux(obs_b)
-                current_error = (aux[:, :PRIVILEGED_STATE] - state_b).pow(2).mean(-1)
-                future_error = (aux[:, PRIVILEGED_STATE:] - future_b).pow(2).mean(-1)
-                future_loss = (future_error * future_valid_b).sum() / future_valid_b.sum().clamp(min=1)
-                aux_loss = current_error.mean() + future_loss
+                aux_loss = (aux - state_b).pow(2).mean()
                 log_ratio = dist.log_prob(act_b).sum(-1) - old_log_prob
                 ratio = log_ratio.exp()
                 adv_b = (adv_b - adv_b.mean()) / (adv_b.std() + 1e-8)
