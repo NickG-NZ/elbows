@@ -16,6 +16,7 @@ import random
 from dataclasses import dataclass
 from pathlib import Path
 
+import cv2
 import imageio.v2 as imageio
 import numpy as np
 import torch
@@ -24,6 +25,8 @@ from jaxtyping import Float, UInt8
 from torch import Tensor, nn
 from torchvision.models import MobileNet_V3_Large_Weights
 from torchvision.models.segmentation import lraspp_mobilenet_v3_large
+
+from .measurement import Detection
 
 MEAN = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
 STD = torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1)
@@ -159,3 +162,35 @@ class Segmenter:
     @torch.no_grad()
     def probability(self, image: UInt8[np.ndarray, "height width 3"]) -> Float[np.ndarray, "height width"]:
         return self.model(to_input(image)[None].to(self.device))[0, 0].sigmoid().cpu().numpy()
+
+
+class CoreMLSegmenter:
+    """The exported segmenter (`segmenter.mlpackage`, from scripts/perception/export_coreml.py) on CoreML, which
+    runs it on the Neural Engine. Takes RGB frames at the size it was exported for (640x480 by default)."""
+
+    def __init__(self, path: str | Path):
+        import coremltools as ct  # macOS only
+
+        self.model = ct.models.MLModel(str(path), compute_units=ct.ComputeUnit.ALL)
+
+    def probability(self, image: UInt8[np.ndarray, "height width 3"]) -> Float[np.ndarray, "height width"]:
+        rgb = np.ascontiguousarray(image.transpose(2, 0, 1)[None], dtype=np.float32)
+        return self.model.predict({"rgb": rgb})["probability"][0, 0]
+
+
+def detect(
+    probability: Float[np.ndarray, "height width"], threshold: float = 0.5, min_pixels: int = 30
+) -> Detection | None:
+    """The object as the largest connected blob above `threshold`, or None if it's smaller than `min_pixels`."""
+    mask = (probability > threshold).astype(np.uint8)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    if count <= 1:
+        return None
+    largest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    if stats[largest, cv2.CC_STAT_AREA] < min_pixels:
+        return None
+    blob = labels == largest
+    x = stats[largest, cv2.CC_STAT_LEFT]
+    y = stats[largest, cv2.CC_STAT_TOP]
+    box = np.array([x, y, x + stats[largest, cv2.CC_STAT_WIDTH], y + stats[largest, cv2.CC_STAT_HEIGHT]], float)
+    return Detection(box, float(probability[blob].mean()), blob)
