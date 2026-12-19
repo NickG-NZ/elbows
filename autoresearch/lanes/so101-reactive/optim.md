@@ -5,9 +5,19 @@
 - 30fb697f keep 38.6: baseline on current lock (main's 50.9 was an older sim lock). roll 19, tip 0.6, wobble 59, still 76, false int 21%. ~250 iters in 20 min, std 0.19 at end (not collapsed)
 - 5e85b0e8 keep 47.6 (+9.0): separate actor/critic Adam (KL-adaptive actor LR, fixed critic LR 1e-3, own clip). roll 34, tip 0.6, wobble 66, still 89, false int 2.2% (vs 21%). Actor LR sat at 4.4e-3, std 0.23->0.11. Within run-to-run noise (see below). Per-scenario training-success log printed 0.00 throughout: logging bug to fix
 
+- c6976733 below bar 54.5+-0.2 (task v1, 40min x2; bar 59.9): separate actor/critic Adam. roll 40, tip 2.9, wobble 80,
+  still 95, false int 2.6%. Clearly worse than baseline. Likely cause: the actor LR sat at ~4.4e-3 (KL-adaptive alone),
+  while the baseline's shared LR settled near 2.6e-4 because the critic's gradients also drove the KL. Reverted
+  train.py to main's baseline. Lesson: the shared KL-adaptive LR implicitly keeps the actor LR low; a separate actor
+  needs a much lower upper bound.
+
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
 1 seed) are not comparable. Bar for my first new-setting run: 61.4, else revert train.py to main's baseline.
+
+## Task version 2 (2026-12-19)
+Tipping objects no longer lean away from the arm; standing objects must stay within 70 deg of vertical; smaller
+wobbles. Runs are compared only within one task version. Waiting for the v2 baseline bar.
 
 ## Current beliefs
 NOISE: main's unmodified baseline scored 50.9 and my unmodified rerun 38.6, so one-seed 20-min proxy runs differ by ~12
