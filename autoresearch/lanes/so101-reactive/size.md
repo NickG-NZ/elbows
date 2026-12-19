@@ -44,6 +44,10 @@ only above 65.6. Other lanes on v1 vs 59.9: asym 512 critic 60.5 (noise), 10-ste
   compute-bound here: need cheaper updates (TF32/bf16 matmuls, fewer epochs) before going past ~0.5M. (Reverted by
   a new commit instead of reset --hard: notebook commits after the kept one were already pushed.)
 
+- dfd6d1d4 discard 68.45 +- 1.56 (+1.3): TF32 matmuls in training. ~459 iterations per seed vs ~390 (+18%); tip
+  10.2 +- 7.0 (noisy), others unchanged. A near-miss: worth combining with a bigger net later. Implied cost per
+  iteration: ~4 s rollout/sim (fixed) + ~2.1 s update at 512 (fp32), ~1.2 s with TF32.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
