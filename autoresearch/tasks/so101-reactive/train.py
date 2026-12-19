@@ -33,7 +33,7 @@ class Config:
     lr: float = 1e-3
     desired_kl: float = 0.01
     lr_bounds: tuple[float, float] = (1e-5, 1e-2)
-    ent_coef: float = 0.005
+    ent_coef: float = 0.0025
     vf_coef: float = 0.5
     max_grad_norm: float = 1.0
     hidden: tuple[int, ...] = (512, 512, 256)

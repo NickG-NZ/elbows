@@ -33,6 +33,10 @@
   LayerNorm + TF32, which alone scored 67.14). Tip 10.7+-0.5 (vs ~5.5), roll 74.7, std 0.09 at 32 min. Second sign
   that longer exploration doubles tips; this time roll held. Re-running on the clean base (df099cda).
 
+- 91508e31 discard 40.9+-8.1: entropy coef 0.005 on clean 512-512-256. Std held at ~0.21 all run, training success
+  ~0, never converged. The 68.4 above relied on LayerNorm, which let std shrink to 0.09 despite the bonus: the
+  entropy coefficient's effect depends strongly on architecture. Trying 0.0025.
+
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
 1 seed) are not comparable. Bar for my first new-setting run: 61.4, else revert train.py to main's baseline.
