@@ -38,7 +38,7 @@ class Config:
     max_grad_norm: float = 1.0
     hidden: tuple[int, ...] = (256, 256)
     init_log_std: float = -1.0
-    min_std: float = 0.05  # floor on the action noise, which otherwise collapses under the KL-adaptive learning rate
+    min_std: float = 0.1  # floor on the action noise, which otherwise collapses under the KL-adaptive learning rate
 
 
 class RunningNorm(nn.Module):

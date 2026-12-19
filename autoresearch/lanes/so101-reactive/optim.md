@@ -16,6 +16,10 @@
   (noise keeps the arm from being still), so shares stayed uniform for 20 min; then tip took 0.42, roll 0.29. Tip
   barely learns, so its extra share is wasted and roll pays. Std 0.20 -> 0.012 by 35 min. Reverted.
 
+- a7622420 below bar 65.2 (seeds 66.0/64.4; bar 65.6): action-std floor 0.05. Roll up (71/67 vs base 63.5), tip ~5,
+  wobble 91, still 97. Std hits the floor by ~30 min; training success stays low (0.13 vs 0.42) but the deterministic
+  eval is fine. +1.1 over baseline: suggestive, under the bar. Reverted; trying a stronger floor next.
+
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
 1 seed) are not comparable. Bar for my first new-setting run: 61.4, else revert train.py to main's baseline.
