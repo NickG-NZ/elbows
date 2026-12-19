@@ -72,6 +72,10 @@
 - f2e69498 ar-keep, no gain 69.26+-1.6 (critic base 69.36, bar 70.9): KL-adaptive LR floor 5e-4. Roll 79.7 (best
   yet), tip 10.3+-5.3 (seed-dependent). Reverted forward to the plain critic base.
 
+- b2bb395e discard 68.05+-0.6: grad clip 1 -> 5 on critic best. Pre-clip grad norm grows 0.5 -> 10-15 as std
+  shrinks (log-prob grads ~ 1/std^2), so late updates are clipped hard, but Adam is ~invariant to uniform gradient
+  rescaling, so the clip matters little. Neutral, as observed.
+
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
 1 seed) are not comparable. Bar for my first new-setting run: 61.4, else revert train.py to main's baseline.
