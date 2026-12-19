@@ -117,6 +117,10 @@ not a capacity problem. Open question: does LayerNorm make 4 layers trainable (d
   still 97.5, false int. 0.9; ~400 iterations. Only +0.33 over the critic lane's 69.36 alone: within noise, so most
   of the gain is theirs; the LN-deep net at least doesn't hurt there. New lane bar: 71.2.
 
+- de70ebc1 discard 70.31 +- 0.07 (+0.62): critic 512x4 + LN, actor 256x4 + LN (on 69.69). roll 79.4, tip 14.0
+  (best yet), wobble 90.6, still 97.3; only ~310 iterations (vs ~400). A bigger critic helps per iteration but costs
+  throughput. Next: the same with TF32.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
