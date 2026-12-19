@@ -62,9 +62,9 @@ class Config:
     target_entropy_per_dim: float = -2.0
     log_std_min: float = -5.0
     log_std_max: float = 0.0
-    autotune_alpha: bool = True
+    autotune_alpha: bool = False
     # bfloat16 autocast rounds observations and actions to ~3 digits, coarser than the policy's action noise.
-    amp: bool = False
+    amp: bool = True
     log_interval: int = 500  # environment steps
 
 
