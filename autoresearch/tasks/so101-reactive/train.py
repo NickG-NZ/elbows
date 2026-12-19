@@ -36,6 +36,8 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 NUM_SCENARIOS = 4
+# Where the policy observation holds the previous action.
+PREVIOUS_ACTION = slice(12, 18)
 SCENARIO_NAMES = ("roll", "tip", "wobble", "still")
 
 
@@ -63,11 +65,15 @@ class Config:
     log_std_min: float = -5.0
     log_std_max: float = 0.0
     autotune_alpha: bool = False
+    # The actor and critic work in changes of the joint targets: the environment's action is the previous action
+    # (from the observation) plus this times the actor's output in [-1, 1], so holding still is output 0 and the
+    # critic sees target changes at unit scale. 0: the actor outputs the targets themselves (the reference).
+    action_delta_scale: float = 0.2
     # bfloat16 autocast rounds observations and actions to ~3 digits, coarser than the policy's action noise.
     amp: bool = True
     # Behaviour policy only (the critic's targets use the actor's own samples): Gaussian noise added to each world's
     # actions, its std drawn log-uniformly per episode from this range (FastTD3's mixed noise). (0, 0): off.
-    exploration_std: tuple[float, float] = (0.001, 0.4)
+    exploration_std: tuple[float, float] = (0.0, 0.0)
     # The first worlds act on the actor's mean with no noise: their success is the deterministic policy's.
     deterministic_worlds: int = 256
     log_interval: int = 500  # environment steps
@@ -206,16 +212,24 @@ class ReplayBuffer:
         return {name: values[env_index, step_index] for name, values in self.fields.items()}
 
 
+def environment_action(observation: Tensor, output: Tensor, delta_scale: float) -> Tensor:
+    """The joint targets for the actor's output in [-1, 1]: the output itself, or a change of the previous targets."""
+    if delta_scale <= 0:
+        return output
+    return (observation[:, PREVIOUS_ACTION] + delta_scale * output).clamp(-1, 1)
+
+
 class Policy:
     """The deterministic actor (the squashed mean), for eval.py."""
 
-    def __init__(self, actor: Actor):
+    def __init__(self, actor: Actor, delta_scale: float):
         self.actor = actor.eval()
+        self.delta_scale = delta_scale
 
     @torch.no_grad()
     def act(self, observation: Tensor) -> Tensor:
         mean, _ = self.actor(self.actor.norm(observation))
-        return torch.tanh(mean)
+        return environment_action(observation, torch.tanh(mean), self.delta_scale)
 
     def reset(self, env_ids: Tensor) -> None:
         pass
@@ -226,7 +240,7 @@ def load_policy(path: str, device: torch.device) -> Policy:
     config = Config(**checkpoint["config"])
     actor = Actor(checkpoint["obs_dim"], checkpoint["act_dim"], config)
     actor.load_state_dict(checkpoint["state_dict"])
-    return Policy(actor.to(device))
+    return Policy(actor.to(device), config.action_delta_scale)
 
 
 def scenario_index(critic_observation: Tensor) -> Tensor:
@@ -341,7 +355,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             action = torch.where(deterministic[:, None], torch.tanh(mean), action)
             scenario = scenario_index(critic_observation)
             step_start = time.perf_counter()
-            result = env.step(action)
+            result = env.step(environment_action(observation, action, config.action_delta_scale))
             if use_cuda:
                 torch.cuda.synchronize()
             sim_seconds += time.perf_counter() - step_start

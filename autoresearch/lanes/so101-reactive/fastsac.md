@@ -22,5 +22,19 @@ per step, actor every 2nd, ...). Deliberate differences:
   alpha 0.003-0.005. One seed peaked at 7 min (still 0.94, entropy -26, below the std floor's -21.5: actions
   saturate at the tanh bounds) then fell; the other climbed slowly to roll 0.38. The simulator is 48% of the time.
   Notebook commits made while a run is in flight are lost by the discard's reset: restore the file afterwards.
+- 94fa410 discard 39.0: float32 instead of bf16 autocast (target entropy -2). No effect, and no slower (20k steps).
+- 7bb7ae4 keep 45.7 (+-10.4): fixed alpha 0.001 (no auto-tuning), bf16. roll 31, tip 1, wobble 71, still 79. Std
+  sits at its floor (entropy -28: some action dims also saturate at the tanh bounds). Rollout roll success still
+  plateaus at ~0.3 from 10 min on.
+- Runs may overlap: `ar run` snapshots the commit and bundle at launch, so the next commit can be made ~2 min later.
 
 ## Current beliefs
+After 4 runs (all 39-46 vs the 69.7 bar): every run plateaus at roll ~0.3 and tip ~0, with roll_fell 43-48%. 30% of
+rolls head toward the arm (`toward_arm_fraction`), so this is a hold-still policy, held imperfectly: FastSAC has
+not learned to intercept at all. It is not the entropy target (-2, -3 per dim, or a fixed small alpha) and not
+bf16. Working hypothesis: this task punishes action noise (the rest reward needs a still arm), so SAC's own noise
+shrinks to its floor (std 0.007) at once and the replay data has almost no action coverage for the critic to learn
+that moving toward the object pays; PPO starts at std 0.37 and learns interception before its noise collapses.
+In flight: mixed exploration noise in the behaviour policy only (FastTD3's, std 0.001-0.4 per episode), and gamma
+0.97. Next if neither moves roll: check the critic itself (per-scenario Q against returns), n-step returns, more
+worlds per update.
