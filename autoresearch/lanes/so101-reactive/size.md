@@ -129,7 +129,8 @@ Depth matters, width doesn't: 3 layers beat 2; a 4th layer needs LayerNorm, and 
 ~68.0-68.4 on the plain PPO setup. On the critic lane's setup (asym critic, per-scenario heads, actor aux), 256x4 LN
 gives 69.7 (kept) and a 512x4 LN critic ~70.2 (twice, +0.5, under the bar). Rolls climb (78-81), tips stay at
 12-14% (fell ~86%). The bigger networks keep helping a little per iteration; the 40-min budget may hide it (on v1
-512-512-256 lost at 20 min and won at 40). Next: promote the lane best (80 min x 3 seeds) to see whether gains hold.
+512-512-256 lost at 20 min and won at 40). Promotion skipped: the new arch lane's first run is this lane best (7853265e) at the 80-min budget, and it owns
+bigger architectures at long budgets. This lane stays on the 40-min proxy.
 
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
