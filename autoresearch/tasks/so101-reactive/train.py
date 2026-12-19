@@ -1,11 +1,8 @@
 """Train a reactive SO-101 policy with PPO within the time budget, and save it for eval.py. Editable.
 
-Baseline: elbows_learn's PPO as `so101_reactive_ppo_v3` runs it, with 16,384 MuJoCo Warp worlds, 32-step
-rollouts, 5 epochs of 4 minibatches, a 256x256 ELU actor and critic on the "policy" observation (running mean/std
+Baseline: elbows_learn's PPO as `so101_reactive_ppo_v3` runs it. 16,384 MuJoCo Warp worlds, 32-step rollouts,
+5 epochs of 4 minibatches, a 256x256 ELU actor and critic on the "policy" observation (running mean/std
 normalisation), a learning rate adapted to hold the approximate KL near 0.01, entropy bonus 0.001.
-Curriculum: tipping objects start easier (nearer the gripper, less far past tipping and slower) and more common,
-and anneal linearly to the evaluated settings and training's scenario shares over the first `curriculum_fraction` of
-the budget; the rest trains on the evaluated task.
 
 Contract with eval.py: write `$AR_OUT_DIR/policy.pt`, and define `load_policy(path, device)` returning an object with
 `act(observation)` (the "policy" observation, [n, 54] -> actions [n, 6]) and `reset(env_ids)`. Train within
@@ -14,7 +11,6 @@ Contract with eval.py: write `$AR_OUT_DIR/policy.pt`, and define `load_policy(pa
 
 from __future__ import annotations
 
-import dataclasses
 import math
 import os
 import time
@@ -36,7 +32,7 @@ class Config:
     rollout_steps: int = 32
     epochs: int = 5
     minibatches: int = 4
-    gamma: float = 0.99
+    gamma: float = 0.98  # ~50-step horizon: 0.995 made a fall's one-off penalty look cheap and lost every tip
     gae_lambda: float = 0.95
     clip: float = 0.2
     lr: float = 1e-3
@@ -47,15 +43,6 @@ class Config:
     max_grad_norm: float = 1.0
     hidden: tuple[int, ...] = (512, 512, 256)
     init_log_std: float = -1.0
-    curriculum_fraction: float = 0.3
-    # Tipping objects at the curriculum's start: base edge this far (m) from the gripper, tilt past tipping (deg) and
-    # rate toward the fall (rad/s); evaluated: (0.08, 0.14), (0.2, 3.0), (0.0, 0.2).
-    easy_tip_near_gripper: tuple[float, float] = (0.05, 0.11)
-    easy_fall_tilt_beyond_deg: tuple[float, float] = (0.2, 1.5)
-    easy_fall_rate: tuple[float, float] = (0.0, 0.1)
-    # Scenario shares at the curriculum's start (training's own afterwards: roll 0.4, tip 0.4, wobble 0.1, still 0.1).
-    easy_weights: tuple[tuple[str, float], ...] = (("roll", 0.25), ("tip", 0.6), ("wobble", 0.075), ("still", 0.075))
-
     aux_coef: float = 0.1  # weight of the actor's auxiliary prediction of the exact object state
 
 
@@ -154,25 +141,6 @@ def scenario_index(critic_observation: Tensor) -> Tensor:
     return critic_observation[:, -1 - NUM_SCENARIOS : -1].argmax(-1)
 
 
-def curriculum_scenarios(evaluated, config: Config, progress: float):
-    """The scenario settings at `progress` (0-1) through the curriculum: easy tipping objects at 0, evaluated at 1."""
-
-    def blend(easy: tuple[float, float], target: tuple[float, float]) -> tuple[float, float]:
-        return tuple(e + (t - e) * progress for e, t in zip(easy, target, strict=True))
-
-    easy_weights = dict(config.easy_weights)
-    weights = {
-        name: easy_weights[name] + (share - easy_weights[name]) * progress for name, share in evaluated.weights.items()
-    }
-    return dataclasses.replace(
-        evaluated,
-        weights=weights,
-        tip_near_gripper=blend(config.easy_tip_near_gripper, evaluated.tip_near_gripper),
-        fall_tilt_beyond_deg=blend(config.easy_fall_tilt_beyond_deg, evaluated.fall_tilt_beyond_deg),
-        fall_rate=blend(config.easy_fall_rate, evaluated.fall_rate),
-    )
-
-
 def adapt_learning_rate(optimizer: torch.optim.Optimizer, kl: float, config: Config) -> None:
     for group in optimizer.param_groups:
         if kl > 2 * config.desired_kl:
@@ -201,11 +169,8 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     observation, critic_observation = observation_dict["policy"], observation_dict["critic"]
     start = time.perf_counter()
     iteration = 0
-    evaluated_scenarios = env.task.scenarios
     while time.perf_counter() - start < budget_s:
         iteration += 1
-        progress = min(1.0, (time.perf_counter() - start) / (config.curriculum_fraction * budget_s))
-        env.task.scenarios = curriculum_scenarios(evaluated_scenarios, config, progress)
         episode_success: list[Tensor] = []
         with torch.no_grad():
             for t in range(steps):
