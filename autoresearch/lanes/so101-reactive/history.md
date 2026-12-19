@@ -32,6 +32,10 @@ separate optimisers worse.
 - 6f7f9e2 discard 55.7 +- 0.4 (v2): recurrent actor (encoder 256 -> GRUCell 128 -> head on both, BPTT over 32-step
   rollouts, state zeroed on reset), MLP critic. roll 38.7, tip 1.2 (fell 98.3), wobble 87.3, still 95.7. 475 iters.
   Stable (KL ~0.013) but slower: training success still rising at the end. Not competitive at 40 min.
+- 27d2ab0 revert 65.6 +- 0.7 (v2; ar KEEP vs lane 63.4, overridden: below its base 67.26, bar 68.8): critic
+  lane best (512-512-256 + per-scenario heads) + object vel/angvel change over 5/10/20 steps. roll 74.8 (critic lane
+  76.5), tip 2.5 (4.9), wobble 87.7 (89.6), still 97.2 (98.0). 390 iters. Roll gain is the net; history again cost
+  tip and wobble.
 
 ## Current beliefs
 (2026-12-19, after 4 v2 runs) Feed-forward observation history does not help this task under PPO: compact stack
