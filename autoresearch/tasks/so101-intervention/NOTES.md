@@ -27,6 +27,9 @@ the actor alone. See the [research log](../../../.notes/research/system-1.md) fo
   Seeds, training steps and PPO batch count are matched. Reverse curricula have fewer learner
   steps because they exclude expert prefixes. PPO can stop epochs early on KL. Set the GAE
   horizon to all 250 ticks so the final reward can influence decisions after launch.
+- Discard the entire training rollout if the simulator truncates any world. Allow at most two
+  retries with the same starts and new action noise, charged to the training budget. Record the
+  retry count. Other errors and all final scoring failures abort the run.
 
 ## Training methods
 
@@ -42,8 +45,8 @@ trials for help. Other saves and all still, settle and pass trials run from rese
   ten percentage point gain over the tracker. After two consecutive passes, shorten the
   prefix by two ticks. After passing at launch, remove the entire prefix. A failed check clears
   the streak. A truncated simulation during a check discards that check and clears the streak.
-  Training rollouts and the final evaluation still fail on truncation. No deadline forces
-  progress. Checks use extra simulation time within the cap, and their samples never enter PPO.
+  No deadline forces progress. Checks use extra simulation time within the cap, and their
+  samples never enter PPO.
   The exported actor always runs from reset without help.
 - **reverse** simulates the frozen tracker until launch and the catcher for up to 100 ticks, ending
   the prefix progressively earlier until the actor starts at reset. This preserves servo state,

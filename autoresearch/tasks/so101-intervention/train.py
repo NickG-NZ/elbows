@@ -101,6 +101,22 @@ def ppo_config(horizon: int) -> PPOConfig:
     )
 
 
+def collect_complete_batch(env, model, tracker, catcher, method: str, strength: float, seed: int):
+    """Retry the same resets on a simulator truncation. Never learn from a partial rollout."""
+    for attempt in range(3):
+        try:
+            data, valid, stats = collect_episode(env, model, tracker, catcher, method, strength, seed)
+        except RuntimeError as error:
+            # The frozen collector raises this specific error for TaskEnv.truncated.
+            if str(error) != "Simulation failure during synchronous rollout" or attempt == 2:
+                raise
+            print(f"Discarded truncated rollout for seed {seed}, retry {attempt + 1}", flush=True)
+            continue
+        stats["rollout_retries"] = attempt
+        return data, valid, stats
+    raise AssertionError("Unreachable")
+
+
 def train(seed: int, out: Path, budget_s: float) -> None:
     torch.manual_seed(seed)
     torch.set_num_threads(1)
@@ -120,7 +136,7 @@ def train(seed: int, out: Path, budget_s: float) -> None:
         learner_steps = 0
         for i in range(BATCHES):
             strength = gate.strength if gate else strength_at(METHOD, i, FOCUSED)
-            data, valid, stats = collect_episode(
+            data, valid, stats = collect_complete_batch(
                 env, model, tracker, catcher, rollout_method, strength, seed * 10000 + 1000 + i
             )
             if cfg.rollout_steps != len(data.rewards):

@@ -117,6 +117,33 @@ def test_failed_check_clears_streak_and_preserves_handoff(worlds, monkeypatch):
     assert gate.streak == 0 and gate.ticks == 10
 
 
+def test_rollout_retry_reuses_starts_and_rejects_other_errors(monkeypatch):
+    calls = []
+
+    def collect(*args):
+        calls.append(args[-1])
+        if len(calls) == 2:
+            return "full", "mask", {}
+        raise RuntimeError("Simulation failure during synchronous rollout")
+
+    monkeypatch.setattr(train, "collect_episode", collect)
+    args = (None, None, None, None, "reverse", 0.325, 1080)
+    assert train.collect_complete_batch(*args) == ("full", "mask", {"rollout_retries": 1})
+    assert calls == [1080, 1080]
+    with pytest.raises(RuntimeError, match="Simulation failure"):
+        train.collect_complete_batch(*args)
+    assert len(calls) == 5
+
+    def other(*args):
+        calls.append(args[-1])
+        raise RuntimeError("unrelated failure")
+
+    monkeypatch.setattr(train, "collect_episode", other)
+    with pytest.raises(RuntimeError, match="unrelated failure"):
+        train.collect_complete_batch(*args)
+    assert len(calls) == 6
+
+
 @pytest.mark.parametrize("method", ["reverse", "residual"])
 @pytest.mark.parametrize("focused", [False, True])
 def test_fade_to_autonomous_control(method, focused):

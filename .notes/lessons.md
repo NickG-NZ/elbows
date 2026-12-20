@@ -2,6 +2,23 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-20 — Test both goals from the very same handoff
+
+Assisting only saves associates a distinctive incoming arm motion with one goal. The SO-101
+actor improved at finishing saves but touched the same 33 of 128 cylinders under both goals
+after 200 ms of help. On 12 of its successful saves the tracker demonstrated an untouched pass
+from that same state. Pair opposite goals after an identical prefix and check that only the
+intent input changes. Separate first-contact saves from objects that settle without any contact.
+
+## 2026-12-20 — Match PPO's advantage horizon to the collected rollout
+
+The intervention task collected 250-step episodes but inherited a 32-step PPO configuration.
+The GAE loop ran backward from tick 31 using the final observation for bootstrapping, leaving
+advantages at zero for ticks 32–249. A finite loss and a correct likelihood ratio both passed
+our tests. Set `rollout_steps` from the task horizon and check it against the reward tensor.
+Test a reward only at termination with a prefix longer than the default horizon. Verify the
+advantage and return on every retained tick at the input to the PPO update.
+
 ## 2026-12-20 — Separate assisted contact from a learned catch
 
 In the first SO-101 intervention batch about 80% of threatened rolls saw contact. That was

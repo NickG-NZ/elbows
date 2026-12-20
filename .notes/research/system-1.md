@@ -435,7 +435,13 @@ finished the reach on every trial across all conditions.
 
 Reproduce with `uv run python autoresearch/tasks/so101-intervention/probe.py --episodes 64 --seed 31`.
 
-**Five matched proxy runs.** Task `so101-intervention` version `988c100535eb`, seed 0. The
+**Correction to the first five runs.** The recorded evaluations below describe those actors,
+but the training comparison is invalid. We collected 250 ticks and used the PPO default of
+32 for generalized advantage estimation. Rewards from tick 32 onward never entered GAE.
+That includes the final hold reward and much of the intervention. The corrected experiment
+below supersedes these runs.
+
+**Five initial proxy runs.** Task `so101-intervention` version `988c100535eb`, seed 0. The
 same tracker, 40 batches of 2,048 episodes, 20.48M simulated ticks per trial. Each trial used
 an L4. PPO started with action standard deviation 0.08, learning rates 1e-7 for the tracker,
 1e-4 for the new actor weights and 5e-4 for the critic. Both schedules leave the last 12 batches
@@ -483,11 +489,96 @@ columns count first contacts after that shorter handoff and full successes out o
 | Residual focused | 12 | 8 |
 
 Even the original tracker benefits from the motion already underway. A single seed and these
-assisted counts do not establish that any variant learned the catch. The next test should hold
-the handoff just **before** first contact and require better unassisted completion from that
-state than the tracker achieves. Move the handoff earlier only after that improves. Keep mixing
-full starts with still, settle and pass trials throughout. The decisive test remains opposite
-goals on the same fast roll from reset, without the catcher.
+assisted counts do not establish that any variant learned the catch.
+
+### Full-episode PPO and competence-based handoffs (2026-12-20)
+
+Each update now computes advantages over all 250 ticks before masking the expert prefix. A
+regression test injects a single terminal reward and checks every advantage and return after a
+60-tick prefix. The actor, observations, rewards, optimizer, frozen task version and autonomous
+evaluation are unchanged. Each run starts from the tracker and uses 40 fresh batches at seed 0.
+
+**Progression.** Start with 200 ms of catching after launch on 80% of threatened keep rolls.
+The learner controls the rest of those episodes and all other episodes from reset. Every three
+updates and after the final update, replay the same 2,048 fresh save starts with two different
+suffixes, the current deterministic actor and the original tracker. Exclude pairs with previous
+contact. A save requires the first contact after handoff plus the full object and reach outcome.
+An untouched object that happens to stay on the table cannot advance the curriculum.
+
+I chose a provisional threshold of at least 50% saves and a ten percentage point gain over the
+tracker on two consecutive checks (at least 128 eligible pairs each). Shorten the prefix by
+40 ms per stage down to launch, then remove it entirely. The extra deterministic checks cost
+simulation time but never enter PPO. A failed check resets the streak. Scoring always starts at
+reset without the tracker or catcher, even if training stays at the first stage.
+
+**Corrected controls.** Counts are out of 128 per column on the visible test at seed 31.
+
+| Method | Ledger run | Still | Settle | Pass | Save | Reach on save | Clean RMSE (rad) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Plain | `20261220-152612-fb9e0f` | 128 | 125 | 126 | 0 | 128 | 0.02496 |
+| Linear reverse | `20261220-152642-c0c9a0` | 128 | 125 | 128 | 0 | 128 | 0.03003 |
+| Linear residual | `20261220-152655-c7b355` | 127 | 121 | 126 | 0 | 128 | 0.03930 |
+| Competence, std 0.08 | `20261220-153028-583945` | 128 | 123 | 126 | 0 | 128 | 0.02871 |
+| Competence, std 0.02 | `20261220-154554-98c5b9` | 128 | 123 | 124 | 0 | 128 | 0.02112 |
+
+All five made zero contacts on threatened rolls from reset. Neither competence run moved past
+the 200 ms handoff. Each had 19,616,413 learner steps and 14 deterministic checks.
+
+**Assisted progress.** At batch 3 the candidate completed 218 saves against 219 for the
+tracker. By batch 40 the candidate made first contact on 653/2,048 starts and completed
+498/2,048 saves (24.3%) against 210/2,048 (10.3%) for the tracker. No expert contact occurred
+on those starts. The gain cleared the relative threshold but missed the absolute threshold.
+
+![Save rates after an assisted 200 ms start across 40 PPO batches](figures/so101-intervention-handoff.png)
+
+**Exploration check.** On 128 CPU starts at seed 405, add Gaussian noise before clipping the
+initial actor's commands following the 200 ms handoff. The standard deviations 0.08, 0.04,
+0.02, 0.01 and 0 gave 0, 0, 9, 10 and 11 complete first-contact saves. With 0.08 the arm
+still made 17 contacts. To isolate the effect on learning, repeat the competence run with
+initial standard deviation 0.02. An initial attempt (`20261220-153204-dbf5c9`) aborted during
+the batch-15 check. The retry discards a whole check on simulation truncation and clears
+the promotion streak. The second attempt (`20261220-153733-c823de`) stopped during training
+batch 23 after Warp reported EPA horizon warnings. The next version discards a truncated
+rollout before PPO and allows at most two fresh action samples for the entire batch from the
+same resets. Retries consume the original wall-clock budget. Final scoring is unchanged.
+
+The completed lower-noise trial needed no retries and missed no checks. It saw successes
+during stochastic training while the higher-noise trial saw none. However, at batch 40 the
+lower-noise deterministic actor completed only 220/2,048 saves (10.7%) against 215/2,048
+for its tracker. The absolute counts for the same seeded tracker vary slightly between GPU
+runs. Keep 0.08 as the starting standard deviation for the next pilot.
+
+**Earlier handoffs and goal flips.** CPU replay at seed 405. Each cell counts full saves
+with first contact after handoff, out of 128. For the 200 ms handoff the last columns show
+total touches on keep and pass, then the number of pairs with a full save and clean delivery.
+Both trials start from the same arm motion and object state, including the expert prefix.
+This is an artificial pass start. Training only gives this prefix to threatened keep trials.
+
+| Actor | 120 ms | 160 ms | 200 ms | 280 ms | Keep touches | Pass touches | Successful pairs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Initial tracker | 0 | 0 | 11 | 28 | 13 | 13 | 0 |
+| Plain | 0 | 0 | 8 | 29 | 12 | 12 | 0 |
+| Linear reverse | 0 | 0 | 10 | 28 | 13 | 12 | 1 |
+| Linear residual | 0 | 1 | 17 | 34 | 20 | 18 | 0 |
+| Competence, std 0.08 | 0 | 6 | 25 | 33 | 33 | 33 | 0 |
+| Competence, std 0.02 | 0 | 0 | 13 | 29 | 15 | 15 | 0 |
+
+The standard-noise competence actor touched the **same 33 objects** under both goals.
+On 12 of its 25 successful saves, the unchanged tracker could complete a clean pass from
+that same state. In those cases the incoming motion still allowed a choice. This is evidence
+for better interception after a head start, with no evidence of goal-selective contact in this
+probe. A shortcut is possible because all assisted training episodes have keep intent.
+
+**Next experiment.** Train on both keep and pass from matched pre-contact states. Retain
+unassisted full starts in every batch. Track first contact, completed saves, unnecessary
+touches and paired success at each handoff length. Include a diagnostic subset where both
+outcomes have been demonstrated. Keep final scoring on the original full distribution from
+reset. The current results are single-seed pilots.
+
+Run `probe.py --episodes 128 --seed 405 --handoff 10 --paired --actors path/to/actor.pt`
+with uv for the paired check. Repeat with 6, 8 or 14 ticks for the other durations. Use
+`--noise 0.08 0.04 0.02 0.01` for the noise diagnostic. Logs, patches, trial commits and
+actors are local under `runs/reactive_execution/competence-988c100535eb/`.
 
 ### From state to learned perception
 
