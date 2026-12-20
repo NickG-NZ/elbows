@@ -89,6 +89,9 @@
 - 8f30c997 discard 69.3+-0.3: PPO clip 0.3 on gamma 0.98 base (71.0). Tip 17.1 vs base 24.2, roll 73.1 vs 73.4:
   worse. (gamma 0.98 itself traded roll 79.9 -> 73.4 for tip 10.7 -> 24.2.)
 
+- 35960ff1 ar-keep, no gain 70.85+-1.6 (base 71.0, bar 72.5): LR cap 2e-3 on gamma 0.98. Tip 20.9+-4.3 (base 24.2),
+  roll 75.0 (73.4): the cap's tip effect doesn't stack with gamma 0.98.
+
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
 1 seed) are not comparable. Bar for my first new-setting run: 61.4, else revert train.py to main's baseline.

@@ -37,12 +37,12 @@ class Config:
     clip: float = 0.2
     lr: float = 1e-3
     desired_kl: float = 0.01
-    lr_bounds: tuple[float, float] = (1e-5, 2e-3)
+    lr_bounds: tuple[float, float] = (1e-5, 1e-2)
     ent_coef: float = 0.001
     vf_coef: float = 0.5
     max_grad_norm: float = 1.0
     hidden: tuple[int, ...] = (512, 512, 256)
-    init_log_std: float = -1.0
+    init_log_std: float = -1.9
     aux_coef: float = 0.1  # weight of the actor's auxiliary prediction of the exact object state
 
 
