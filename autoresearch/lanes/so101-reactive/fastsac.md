@@ -73,11 +73,19 @@ per step, actor every 2nd, ...). Deliberate differences:
   lost roll (49) and some wobble/still. Seed 0's curve 58.5/64.6/65.0/69.4.
 - 971d3d7 discard 55.3: delta scale 0.2 with the dead zone (at gamma 0.98, aux, 3-step). roll 38, tip 0.7. Finer
   target changes are better now, the opposite of what faster servo saturation would predict.
+- b063767 discard 66.7 (67.5, 65.8): delta scale 0.025. roll 68, tip 11.3. +1.4, under the 1.5 threshold.
+- b838bff discard 63.6: delta scale 0.0125. roll 58 (fell 34): too slow. Scale: 0.2 55.3, 0.05 65.3, 0.025 66.7,
+  0.0125 63.6.
+- 1195c28 discard 65.5 (66.3, 64.8): extra tip fall penalty 5. tip 12.7 (+3.6), roll 62 (-2).
+- ef58992 discard 65.5: value support [-10, 55] (returns at gamma 0.98 are <= 50). No change.
+- 79c621c discard 63.3 (65.6, 61.0): an actor update with every critic update. 14% fewer steps, no better.
 
 ## Current beliefs
-After 20 runs: best 63.6 (aux; probably a lucky seed pair, since four variants on it scored 59-61) vs the 72.9
-bar. Settled: delta actions with a dead zone and 3-step returns are the working FastSAC here; exploration
-settings, bf16, delta scale, longer n-step, batch/update trade-offs and a higher learning rate don't move it.
-Seed 0 beats seed 1 in most pairs by 2-7 points. The gap to PPO is half roll (the arm reaches 93% of rolls and
-stops ~60%) and half tip (3-9% vs 22-34%). Next: what lifted tip for the PPO lanes (gamma 0.98, a bigger fall
-penalty for tips in training), then scenario shares, the critic's value support, more worlds.
+After 31 runs: best 65.3 (dc0e648) vs the 73.7 bar. The working recipe: FastSAC on target changes (scale
+0.025-0.05) with a dead zone, 3-step returns, gamma 0.98, the actor's auxiliary state regression, fixed alpha
+0.001. Wobble (91) and still (98) match the PPO lanes; roll is 64-68 vs their 76 and tip 9-13 vs 22-34. Nothing
+in the optimiser moves it any more (learning rate, batch/update split, actor update rate, value support, entropy)
+and every learning curve is still rising ~1-2 points per 10 min at the end: at this budget FastSAC is slower
+than PPO here, not stuck. Small positives not yet combined: delta 0.025 (+1.4), tip penalty 5 (tip +3.6). Next:
+a promotion run of dc0e648 to see where the curve goes at 80 min; combine the small positives; throughput
+(torch.compile, more worlds); tip-heavy scenario shares.
