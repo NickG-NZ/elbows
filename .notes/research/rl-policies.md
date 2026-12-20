@@ -757,6 +757,17 @@ segmentation, latency, pixel noise and dropped frames. Findings:
   Swapping exact components into clean tracked observations one at a time showed it: horizontal velocity, spin,
   position and axis direction each change nothing. No effect on the arm (`RollTracker` also gives zeros), but any
   input constant in training is a trap for a later observation source: floor the normaliser variance or drop them.
+- End to end, 200 starts each (+-3.5 points), success (fell): segmenter v1 v9 47% (20%), v10 56% (22%), v11 57% (21%);
+  oracle segmenter v9 76% (10%), v10 48% (17%), v11 50% (17%) (`runs/perception/e2e_200/`). v11's 70% at 30 starts
+  was luck; v11 = v10. The oracle used to render its mask when a frame arrived, 40 ms after it was taken; fixed
+  (`OracleSegmenter.capture`), results unchanged.
+- Why the oracle does worse than segmenter v1 for v10 (traced, 60 starts each): the arm hides the object from the
+  front camera, and a perfect mask of the visible part locates the cylinder centimetres off. Error vs the mask's area
+  relative to the episode's first frame: >=0.8: 12 mm median; 0.6-0.8: 24 mm; 0.4-0.6: 49 mm; <0.4: 50-67 mm (90th
+  percentile ~95 mm). 44% of oracle measurements have under 60% of the area. Segmenter v1 misses most such frames
+  (45% missed far from the gripper), so the tracker coasts instead of following a wrong position. Training's
+  occlusion model (15 mm shift near the gripper) is far too mild, and the occluder is the whole arm along the line
+  of sight, not only the gripper. On the real rig this depends on where the camera sits.
 - Robot node (`deploy/so101_catch_roll/robotd.py`, `elbows-so101-catch-roll`): robotd's scene-camera frames and
   states in, plans out. Each episode the arm must start near the trained ready pose (`--go-ready` moves it there
   slowly); the policy starts once the tracked object rolls faster than 0.1 m/s, runs 4 s (training's episode) or
