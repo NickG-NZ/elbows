@@ -169,9 +169,14 @@ def diagnose_failures(env, model: ActorCritic, seed: int) -> None:
     touched = torch.zeros(
         NUM_SCENARIOS, len(causes), device=env.device
     )  # of those, episodes where the robot touched it
+    # Rolling objects left moving: the object's observed speed and distance from the gripper one step before the end.
+    unstopped_speed: list[Tensor] = []
+    unstopped_gap: list[Tensor] = []
+    fall_steps: dict[int, list[Tensor]] = {index: [] for index in range(NUM_SCENARIOS)}  # touched objects that fell
     for _ in range(env.task.max_episode_steps + 1):
         arm_moving = env.sim.joint_vel().norm(dim=-1) >= env.task.reward_config.still_arm_speed
         arm_contact = env.sim.robot_contact_force(allowed_bodies=BODIES) > 0
+        before = observation
         result = env.step(model.actor(model.norm(observation)).clamp(-1, 1))
         observation = result.obs["policy"]
         if "episode" not in result.info:
@@ -199,6 +204,12 @@ def diagnose_failures(env, model: ActorCritic, seed: int) -> None:
         scenario = episode["scenario"].long().to(env.device)
         counts.index_put_((scenario, cause), torch.ones_like(cause, dtype=torch.float), accumulate=True)
         touched.index_put_((scenario, cause), episode["touched"].float().to(env.device), accumulate=True)
+        unstopped = (scenario == 0) & (cause == causes.index("object_moving"))
+        unstopped_speed.append(before[ids][unstopped, 24:27].norm(dim=-1))
+        unstopped_gap.append(before[ids][unstopped, 43:46].norm(dim=-1))
+        touched_fall = (cause == causes.index("fell")) & (episode["touched"].to(env.device) > 0)
+        for index in range(NUM_SCENARIOS):
+            fall_steps[index].append(episode["length"].to(env.device)[touched_fall & (scenario == index)].float())
     for index, name in enumerate(task_env.SCENARIOS):
         total = counts[index].sum().clamp(min=1)
         shares, touched_shares = (100 * counts[index] / total).tolist(), (100 * touched[index] / total).tolist()
@@ -206,6 +217,22 @@ def diagnose_failures(env, model: ActorCritic, seed: int) -> None:
             f"diagnose {name} (% of episodes; touched in brackets): "
             + " ".join(f"{c} {v:.1f} ({t:.1f})" for c, v, t in zip(causes, shares, touched_shares, strict=True))
         )
+
+    def quartiles(values: list[Tensor]) -> str:
+        joined = torch.cat(values)
+        if len(joined) == 0:
+            return "none"
+        points = torch.quantile(joined, torch.tensor([0.25, 0.5, 0.75], device=joined.device)).tolist()
+        return "/".join(f"{point:.3g}" for point in points)
+
+    print(
+        f"diagnose roll left moving (quartiles): speed m/s {quartiles(unstopped_speed)}, "
+        f"gripper distance m {quartiles(unstopped_gap)}"
+    )
+    print(
+        "diagnose touched objects that fell, episode steps (quartiles): "
+        + ", ".join(f"{name} {quartiles(fall_steps[index])}" for index, name in enumerate(task_env.SCENARIOS))
+    )
 
 
 def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
