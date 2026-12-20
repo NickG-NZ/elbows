@@ -14,7 +14,7 @@ from __future__ import annotations
 import math
 import os
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 
 import env as task_env
 import torch
@@ -43,6 +43,11 @@ class Config:
     max_grad_norm: float = 1.0
     hidden: tuple[int, ...] = (512, 512, 256)
     init_log_std: float = -1.0
+    # Training scenario shares (evaluation weighs them equally). With gamma 0.98 tips are learnable and have the most
+    # headroom; still objects are nearly solved.
+    scenario_weights: dict[str, float] = field(
+        default_factory=lambda: {"roll": 0.35, "tip": 0.5, "wobble": 0.1, "still": 0.05}
+    )
     aux_coef: float = 0.1  # weight of the actor's auxiliary prediction of the exact object state
 
 
@@ -152,7 +157,8 @@ def adapt_learning_rate(optimizer: torch.optim.Optimizer, kl: float, config: Con
 def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     torch.manual_seed(seed)
     device = task_env.device()
-    env = task_env.make_env(config.num_envs, seed)
+    scenarios = replace(task_env.TASK_KWARGS["scenarios"], weights=config.scenario_weights)
+    env = task_env.make_env(config.num_envs, seed, {**task_env.TASK_KWARGS, "scenarios": scenarios})
     obs_dim = env.spec.observations["policy"].shape[0]
     critic_dim = env.spec.observations["critic"].shape[0]
     model = ActorCritic(obs_dim, critic_dim, task_env.ACTION_DIM, config).to(device)
