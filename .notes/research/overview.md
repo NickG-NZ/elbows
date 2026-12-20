@@ -203,6 +203,11 @@ new baseline from the then-best `train.py`).
   from the energy at the push. The policy must wait without reacting (false interventions) and can respond as soon as
   the push lands. The window from the tipping point to impact is unchanged; what it gains is reacting to the push.
 - **Rolls:** a random delay before the roll starts, and the random arm start.
+- **Tip success requires righting** (Nick, 2026-12-19): today a pole left leaning on the arm at 35 deg counts as
+  caught (axis within 70 deg, arm still), and every RL catch is that: the open gripper as a paddle, the object
+  propped on it. Version 3's tip success: the object stands upright on its base again (axis within ~10 deg, at rest,
+  not touching the arm) by the episode's end, with time to push it back; a prop is an intermediate step for
+  shaping, not success. This folds step 5 (righting) into the tip scenario for objects still in reach.
 - Expect scores to drop; the starts that were easy (arm already beside the object) become a minority.
 
 ### Open questions before version 3 (2026-12-19)
