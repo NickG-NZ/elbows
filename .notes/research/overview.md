@@ -202,6 +202,9 @@ new baseline from the then-best `train.py`).
   random height and direction. Its size sets the outcome: past the tipping barrier (tip) or below it (wobble), labelled
   from the energy at the push. The policy must wait without reacting (false interventions) and can respond as soon as
   the push lands. The window from the tipping point to impact is unchanged; what it gains is reacting to the push.
+  Keep wobbles that don't tip (Nick): draw push sizes densely near the barrier on both sides (near-tips that settle,
+  bare tips that go over), and include wobbles that rock several times before settling, so the policy can't decide
+  from the first swing. Wobbles score only untouched, as now.
 - **Rolls:** a random delay before the roll starts, and the random arm start.
 - **Tip success requires righting** (Nick, 2026-12-19): today a pole left leaning on the arm at 35 deg counts as
   caught (axis within 70 deg, arm still), and every RL catch is that: the open gripper as a paddle, the object
