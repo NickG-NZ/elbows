@@ -72,6 +72,11 @@ ledger are your memory, so re-read them.
 - **Respect the time budget.** Training must finish within `$AR_TIME_BUDGET` seconds of wall-clock;
   the harness kills runs past `timeout_s`. Making better use of the budget (throughput) is a
   legitimate research direction.
+- **Save checkpoints for a learning curve.** Every `$AR_CHECKPOINT_MIN` minutes of training (default 10), save
+  the policy as `$AR_OUT_DIR/checkpoints/policy_tMMM.pt` (MMM = minutes, zero-padded), in the same format as
+  `policy.pt`. After the main evaluation the harness scores each one on fewer visible starts and prints the curve
+  with the verdict (`curve seed N`); the ledger keeps it. Use it: a change that learns slower but is still rising
+  at the end, or one that peaks and declines, shows here. Keep this code when you rewrite train.py.
 
 ## Lab notebook format (`autoresearch/lanes/$TASK/$LANE.md`)
 

@@ -65,3 +65,19 @@ def test_combine_averages_seeds_and_keeps_the_first_failure():
     ok = combine([Outcome("ok", {"score": 1.0}, {"held": 2.0}), Outcome("ok", {"score": 3.0}, {"held": 4.0})])
     assert ok.status == "ok" and ok.metrics["score"] == 2.0 and "score_std" in ok.metrics and ok.hidden["held"] == 3.0
     assert combine([Outcome("ok", {"score": 1.0}), Outcome("crash")]).status == "crash"
+
+
+def test_learning_curve_scores_checkpoints(tmp_path):
+    """Checkpoints train.py saves are scored after the main eval, oldest first, on the eval command's own output."""
+    from autoresearch.runner import execute
+
+    train = (
+        'mkdir -p "$AR_OUT_DIR/checkpoints" && echo 1 > "$AR_OUT_DIR/checkpoints/policy_t010.pt" '
+        '&& echo 2 > "$AR_OUT_DIR/checkpoints/policy_t020.pt" && echo 3 > "$AR_OUT_DIR/policy.pt"'
+    )
+    evaluate = 'echo "METRIC score=$(cat "$AR_OUT_DIR/policy.pt")"; echo "METRIC episodes=${AR_EVAL_EPISODES:-4096}"'
+    out = execute(str(tmp_path), train, evaluate, 5, 30, 2, str(tmp_path / "cache"), "salt", wrap=[])
+    assert out.status == "ok", out.log
+    assert out.metrics["score"] == 3
+    assert len(out.curve) == 2
+    assert [(p["minute"], p["score"], p["episodes"]) for p in out.curve[0]] == [(10, 1, 1024), (20, 2, 1024)]
