@@ -64,6 +64,11 @@ per step, actor every 2nd, ...). Deliberate differences:
 - 07ebca2 discard 60.8: learning rate 1e-3. roll 60, tip 3.8, wobble 86, still 93; curves flat or dipping.
 - The best PPO-lane runs (72-73): roll 70-78 (fell 10-16), tip 22-34, wobble ~90, still ~97. We are ~-17 on roll
   and ~-20 on tip. They use gamma 0.98 and an extra training fall penalty (tip-only +10, or 8 for all).
+- dc0e648 keep 65.3 (+-0.7; 64.8, 65.8): gamma 0.98. roll 64 (fell 27), tip 9.1, wobble 91, still 98, false
+  interventions 0.7%. Curves 57/61/63/64 and 57/63/65/64. Wobble and still are now at the PPO lanes' level.
+- 4691cf0 discard 57.5 (63.4, 51.5): extra fall penalty 10 for tips at gamma 0.99. Tips 13.9 in one seed, the
+  other lost wobble/still.
+- a5c339a discard 64.3 (63.8, 64.9): gamma 0.97. Same as 0.98 within noise; tip 6.2.
 
 ## Current beliefs
 After 20 runs: best 63.6 (aux; probably a lucky seed pair, since four variants on it scored 59-61) vs the 72.9
