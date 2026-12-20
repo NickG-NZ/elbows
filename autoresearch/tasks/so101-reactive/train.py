@@ -159,7 +159,7 @@ def diagnose_failures(env, model: ActorCritic, seed: int) -> None:
     n = env.num_envs
     observation = env.reset(seed=seed + 1)["policy"]
     finished = torch.zeros(n, dtype=torch.bool, device=env.device)
-    causes = ("success", "fell", "object_moving", "arm_moving", "arm_contact", "other")
+    causes = ("success", "sim_failed", "fell", "object_moving", "arm_moving", "arm_contact", "other")
     counts = torch.zeros(NUM_SCENARIOS, len(causes), device=env.device)
     for _ in range(env.task.max_episode_steps + 1):
         arm_moving = env.sim.joint_vel().norm(dim=-1) >= env.task.reward_config.still_arm_speed
@@ -178,6 +178,7 @@ def diagnose_failures(env, model: ActorCritic, seed: int) -> None:
                 enumerate(
                     [
                         episode["success"] > 0,
+                        episode["sim_failed"] > 0,
                         episode["fell"] > 0,
                         episode["object_rest"] == 0,
                         arm_moving[ids],
