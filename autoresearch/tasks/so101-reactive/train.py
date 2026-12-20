@@ -21,6 +21,7 @@ import torch
 from torch import Tensor, nn
 
 NUM_SCENARIOS = 4
+TIP = task_env.SCENARIOS.index("tip")  # the tipping scenario's index in the critic observation's label
 # The exact object state at the start of the critic observation's privileged part: position, velocity, angular
 # velocity, z and x axes.
 PRIVILEGED_STATE = 15
@@ -33,6 +34,10 @@ class Config:
     epochs: int = 5
     minibatches: int = 4
     gamma: float = 0.98  # ~50-step horizon: 0.995 made a fall's one-off penalty look cheap and lost every tip
+    # Extra training penalty when a tipping object falls (scenario label from the critic observation; the evaluated
+    # task's fall penalty is 5 for every scenario). A fall penalty of 15 for every scenario lifted tips to 28% but made
+    # the policy grab rolling, wobbling and resting objects too.
+    tip_fall_penalty: float = 10.0
     gae_lambda: float = 0.95
     clip: float = 0.2
     lr: float = 1e-3
@@ -253,7 +258,13 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 observations[t], actions[t], values[t], scenarios[t] = normalised, action, value, scenario
                 log_probs[t] = dist.log_prob(action).sum(-1)
                 # Time limits are bootstrapped with the value of the pre-step state.
-                rewards[t] = result.reward + config.gamma * value * result.truncated.float()
+                # Only a fall terminates an episode (time limits truncate it).
+                tip_fell = result.terminated & (scenario == TIP)
+                rewards[t] = (
+                    result.reward
+                    - config.tip_fall_penalty * tip_fell.float()
+                    + config.gamma * value * result.truncated.float()
+                )
                 dones[t] = (result.terminated | result.truncated).float()
                 if "episode" in result.info:
                     episode_success.append(result.info["episode"]["success"])
