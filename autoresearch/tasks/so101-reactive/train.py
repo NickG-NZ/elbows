@@ -21,6 +21,7 @@ import torch
 from torch import Tensor, nn
 
 NUM_SCENARIOS = 4
+NUM_GROUPS = 2  # actor per object group: lying (roll, scenario 0) and standing (tip, wobble, still)
 # The exact object state at the start of the critic observation's privileged part: position, velocity, angular
 # velocity, z and x axes.
 PRIVILEGED_STATE = 15
@@ -93,43 +94,69 @@ class ActorCritic(nn.Module):
         super().__init__()
         self.norm = RunningNorm(obs_dim)
         self.critic_norm = RunningNorm(critic_dim)
-        self.actor = mlp(obs_dim, config.hidden, act_dim, out_gain=0.01)
+        # A separate actor per object group, so what tips teach (reach and hold) doesn't overwrite what rolls need
+        # and the reverse: across runs roll + tip stayed near 104-107 whichever was pushed. Training routes a sample by
+        # its scenario label; the deployed policy by `group_classifier` on the episode's first observation.
+        self.actors = nn.ModuleList(mlp(obs_dim, config.hidden, act_dim, out_gain=0.01) for _ in range(NUM_GROUPS))
+        self.group_classifier = mlp(obs_dim, (128,), 1, out_gain=1.0)
         # One value head per scenario; the training loop selects it with the scenario label (critic only).
         # The critic sees the "critic" observation (exact object state, size, mass and scenario).
         self.critic = mlp(critic_dim, config.hidden, NUM_SCENARIOS, out_gain=1.0)
-        self.log_std = nn.Parameter(torch.full((act_dim,), config.init_log_std))
+        self.log_std = nn.Parameter(torch.full((NUM_GROUPS, act_dim), config.init_log_std))
         # For training only: from the actor's last hidden layer, predict the exact current object state (the policy
         # observes it delayed and noisy), so the actor learns to estimate where the object is and how it moves.
         # A hidden layer of its own, so the actor's features needn't encode the state linearly.
-        self.aux_head = nn.Sequential(
-            nn.Linear(config.hidden[-1], 256), nn.ELU(), nn.Linear(256, 2 * PRIVILEGED_STATE + 1)
+        self.aux_heads = nn.ModuleList(
+            nn.Sequential(nn.Linear(config.hidden[-1], 256), nn.ELU(), nn.Linear(256, 2 * PRIVILEGED_STATE))
+            for _ in range(NUM_GROUPS)
         )
         self.state_norm = RunningNorm(PRIVILEGED_STATE)
 
-    def dist(self, x: Tensor) -> torch.distributions.Normal:
-        return torch.distributions.Normal(self.actor(x), self.log_std.exp().expand(x.shape[0], -1))
+    def mean_and_aux(self, x: Tensor, group: Tensor) -> tuple[Tensor, Tensor]:
+        mean = torch.zeros(x.shape[0], self.log_std.shape[1], device=x.device, dtype=x.dtype)
+        aux = torch.zeros(x.shape[0], 2 * PRIVILEGED_STATE, device=x.device, dtype=x.dtype)
+        for index, (actor, aux_head) in enumerate(zip(self.actors, self.aux_heads, strict=True)):
+            rows = (group == index).nonzero().squeeze(-1)
+            features = actor[:-1](x[rows])
+            mean = mean.index_put((rows,), actor[-1](features))
+            aux = aux.index_put((rows,), aux_head(features))
+        return mean, aux
 
-    def dist_and_aux(self, x: Tensor) -> tuple[torch.distributions.Normal, Tensor]:
-        features = self.actor[:-1](x)
-        mean = self.actor[-1](features)
-        return torch.distributions.Normal(mean, self.log_std.exp().expand(x.shape[0], -1)), self.aux_head(features)
+    def dist_and_aux(self, x: Tensor, group: Tensor) -> tuple[torch.distributions.Normal, Tensor]:
+        mean, aux = self.mean_and_aux(x, group)
+        return torch.distributions.Normal(mean, self.log_std[group].exp()), aux
+
+    def dist(self, x: Tensor, group: Tensor) -> torch.distributions.Normal:
+        return self.dist_and_aux(x, group)[0]
 
     def value(self, x: Tensor, scenario: Tensor) -> Tensor:
         return self.critic(x).gather(-1, scenario[:, None]).squeeze(-1)
 
 
 class Policy:
-    """The deterministic actor, for eval.py."""
+    """The deterministic actors, for eval.py: each episode's first observation picks its actor (lying or standing
+    object), which then acts for the whole episode."""
 
     def __init__(self, model: ActorCritic):
         self.model = model.eval()
+        self.group: Tensor | None = None
+        self.undecided: Tensor | None = None
 
     @torch.no_grad()
     def act(self, observation: Tensor) -> Tensor:
-        return self.model.actor(self.model.norm(observation)).clamp(-1, 1)
+        x = self.model.norm(observation)
+        if self.group is None or self.undecided is None or len(self.group) != len(x):
+            self.group = torch.zeros(len(x), dtype=torch.long, device=x.device)
+            self.undecided = torch.ones(len(x), dtype=torch.bool, device=x.device)
+        if bool(self.undecided.any()):
+            predicted = (self.model.group_classifier(x).squeeze(-1) > 0).long()
+            self.group = torch.where(self.undecided, predicted, self.group)
+            self.undecided = torch.zeros_like(self.undecided)
+        return self.model.mean_and_aux(x, self.group)[0].clamp(-1, 1)
 
     def reset(self, env_ids: Tensor) -> None:
-        pass
+        if self.undecided is not None:
+            self.undecided[env_ids] = True
 
 
 def load_policy(path: str, device: torch.device) -> Policy:
@@ -147,6 +174,11 @@ def privileged_state(critic_observation: Tensor, obs_dim: int) -> Tensor:
 def scenario_index(critic_observation: Tensor) -> Tensor:
     """The scenario from the critic observation's one-hot label, which sits before its last entry (standing)."""
     return critic_observation[:, -1 - NUM_SCENARIOS : -1].argmax(-1)
+
+
+def object_group(scenario: Tensor) -> Tensor:
+    """0 for a lying object (roll, scenario 0), 1 for a standing one (tip, wobble, still)."""
+    return (scenario != 0).long()
 
 
 def adapt_learning_rate(optimizer: torch.optim.Optimizer, kl: float, config: Config) -> None:
@@ -207,9 +239,9 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 model.critic_norm.update(critic_observation)
                 normalised = model.norm(observation)
                 critic_normalised = model.critic_norm(critic_observation)
-                dist = model.dist(normalised)
-                action = dist.sample()
                 scenario = scenario_index(critic_observation)
+                dist = model.dist(normalised, object_group(scenario))
+                action = dist.sample()
                 value = model.value(critic_normalised, scenario)
                 critic_observations[t] = critic_normalised
                 result = env.step(action)
@@ -271,15 +303,15 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                     adv_b,
                     ret_b,
                 ) = (x[index] for x in flat)
-                dist, aux = model.dist_and_aux(obs_b)
+                group_b = object_group(scenario_b)
+                dist, aux = model.dist_and_aux(obs_b, group_b)
+                group_logit = model.group_classifier(obs_b).squeeze(-1)
+                group_loss = nn.functional.binary_cross_entropy_with_logits(group_logit, group_b.float())
+                group_accuracy = ((group_logit > 0).long() == group_b).float().mean().item()
                 current_error = (aux[:, :PRIVILEGED_STATE] - state_b).pow(2).mean(-1)
-                future_error = (aux[:, PRIVILEGED_STATE : 2 * PRIVILEGED_STATE] - future_b).pow(2).mean(-1)
+                future_error = (aux[:, PRIVILEGED_STATE:] - future_b).pow(2).mean(-1)
                 future_loss = (future_error * future_valid_b).sum() / future_valid_b.sum().clamp(min=1)
-                # The actor's features also predict the return the privileged critic is fitted to (standardised per
-                # minibatch): how this episode will go, which the critic knows from the scenario and exact state.
-                return_target = (ret_b - ret_b.mean()) / (ret_b.std() + 1e-8)
-                return_error = (aux[:, -1] - return_target).pow(2).mean()
-                aux_loss = current_error.mean() + future_loss + return_error
+                aux_loss = current_error.mean() + future_loss
                 log_ratio = dist.log_prob(act_b).sum(-1) - old_log_prob
                 ratio = log_ratio.exp()
                 adv_b = (adv_b - adv_b.mean()) / (adv_b.std() + 1e-8)
@@ -287,7 +319,11 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 value_loss = (model.value(critic_obs_b, scenario_b) - ret_b).pow(2).mean()
                 entropy = dist.entropy().sum(-1).mean()
                 loss = (
-                    policy_loss + config.vf_coef * value_loss - config.ent_coef * entropy + config.aux_coef * aux_loss
+                    policy_loss
+                    + config.vf_coef * value_loss
+                    - config.ent_coef * entropy
+                    + config.aux_coef * aux_loss
+                    + group_loss
                 )
                 if not torch.isfinite(loss):
                     raise FloatingPointError("non-finite loss")
@@ -310,7 +346,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             print(
                 f"iter {iteration} minutes {(time.perf_counter() - start) / 60:.1f} steps {iteration * batch:,} "
                 f"success {success:.3f} kl {kl_sum / updates:.4f} lr {optimizer.param_groups[0]['lr']:.2e} "
-                f"std {model.log_std.exp().mean().item():.3f}",
+                f"std {model.log_std.exp().mean().item():.3f} group accuracy {group_accuracy:.4f}",
                 flush=True,
             )
     env.close()
