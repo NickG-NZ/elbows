@@ -114,6 +114,12 @@ separate optimisers worse.
 - f939b9f discard 72.6 +- 0.8 (lane 72.7): training shares roll .5 / tip .3 / wobble .1 / still .1. roll 75.0 (+4.7), tip
   29.4 (-4.2), wobble 88.6, still 97.3. Zero-sum: shares move skill between roll and tip. Curves still rising
   (50/57/69/71.5), so the policy is limited by learning within the budget, not by the mix.
+- PROMOTE (run 20261219-234946-ae0e6f, 80 min x 3 seeds, lane-best code 36bd0bc + plumbing): 72.68 +- 0.26. roll 72.7
+  +- 0.6, tip 31.7 +- 0.4, wobble 89.1 +- 1.6, still 97.3 +- 0.2, false interventions 1.3%. Same as the 40-min proxy
+  (72.7): the curves plateau at 40 min (seed 0: 53/59/68/72.1/72.2/71.8/70.9/71.4; seed 1: 52/46/63/71.7/72.0/72.0/
+  71.1/73.5; seed 2: 56/57/63/73.2/73.7/72.8/72.8/72.6). So this recipe is not limited by the budget; doubling it buys
+  nothing. Failure breakdown at 80 min is the 40-min one: roll fell 15% (8 touched), reached-not-stopped 12%; tip fell
+  66% (40 touched, 26 never reached).
 
 ## Current beliefs
 (2026-12-19, after 36 v2 runs; lane best 72.7 at 36bd0bc)
@@ -132,5 +138,6 @@ separate optimisers worse.
 - Neutral or worse: 8,192 or 4,096 worlds, 64-step rollouts, a tip curriculum on top of the actor aux state
   prediction (it doubles tips without the aux), holding the start pose at initialisation (much worse: the initial arm
   swing is useful exploration).
-- Next: promotion of 36bd0bc is running. Then roll: why reached balls aren't stopped (training-only shaping for
-  stopping fully, e.g. a terminal success bonus), and whatever the promotion's curves show.
+- Promotion (80 min x 3): 72.7 +- 0.3, flat from 40 min on. More training time does not help this recipe.
+- Next: roll's reached-but-not-stopped 12% (sharper rest reward in training, or a terminal success bonus), then tips
+  that fall although touched (40%).
