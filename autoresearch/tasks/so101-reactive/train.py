@@ -326,6 +326,16 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
         for target_parameter, parameter in zip(critic_target.parameters(), critic.parameters(), strict=True):
             target_parameter.lerp_(parameter, config.tau)
 
+    def save_policy(path: str) -> None:
+        torch.save(
+            {"actor": actor.state_dict(), "config": asdict(config), "obs_dim": obs_dim, "act_dim": act_dim}, path
+        )
+
+    checkpoint_minutes = max(1, int(float(os.environ.get("AR_CHECKPOINT_MIN", "10"))))
+    checkpoint_dir = os.path.join(out_dir, "checkpoints")
+    os.makedirs(checkpoint_dir, exist_ok=True)
+    last_checkpoint_minute = 0
+
     def draw_noise_scales() -> Tensor:
         return torch.rand(config.num_envs, 1, device=device) * (config.std_max - config.std_min) + config.std_min
 
@@ -401,11 +411,13 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             episode_success.clear()
             episode_scenario.clear()
             episode_quiet.clear()
+        # For the harness's learning curve: the policy so far, in policy.pt's format.
+        minute = int((now - start) / 60 / checkpoint_minutes) * checkpoint_minutes
+        if minute > last_checkpoint_minute:
+            last_checkpoint_minute = minute
+            save_policy(os.path.join(checkpoint_dir, f"policy_t{minute:03d}.pt"))
     env.close()
-    torch.save(
-        {"actor": actor.state_dict(), "config": asdict(config), "obs_dim": obs_dim, "act_dim": act_dim},
-        os.path.join(out_dir, "policy.pt"),
-    )
+    save_policy(os.path.join(out_dir, "policy.pt"))
     print(f"trained {step} env steps, {updates} updates in {(time.perf_counter() - start) / 60:.1f} min", flush=True)
 
 
