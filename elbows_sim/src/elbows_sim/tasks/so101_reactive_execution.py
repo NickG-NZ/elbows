@@ -13,6 +13,7 @@ during a diversion. The endpoint remains available for recovery even after the r
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Literal
 
 import torch
 from torch import Tensor
@@ -46,9 +47,12 @@ class So101ReactiveExecution(So101CatchRoll):
         scenario: str = "mixed",
         randomisation: RandomisationConfig | dict | None = None,
         tracking_weight: float = 0.3,
+        tracking_reward: Literal["pose", "joint"] = "pose",
     ):
         if scenario != "mixed" and scenario not in SCENARIOS:
             raise ValueError(f"Expected mixed or one of {SCENARIOS}, got {scenario!r}")
+        if tracking_reward not in ("pose", "joint"):
+            raise ValueError(f"Expected pose or joint tracking reward, got {tracking_reward!r}")
         super().__init__(
             max_episode_steps=250,
             randomisation=randomisation,
@@ -67,6 +71,7 @@ class So101ReactiveExecution(So101CatchRoll):
         )
         self.scenario = scenario
         self.tracking_weight = tracking_weight
+        self.tracking_reward = tracking_reward
 
     def bind(self, num_envs: int, device: torch.device) -> None:
         super().bind(num_envs, device)
@@ -189,6 +194,16 @@ class So101ReactiveExecution(So101CatchRoll):
         in_tray = (x > 0.06) & (x < 0.40) & (along > TABLE_Y[1]) & (along < 0.56) & (z < 0) & (z > -0.10)
         return torch.where(self.case == PASS, in_tray, on_table)
 
+    def _tracking_score(self, difference: Tensor) -> Tensor:
+        """Unit reward at the reference. One far-off wrist can suppress the whole pose score.
+
+        The joint variant gives each joint independent credit and falls off more slowly
+        with angular error, so approaching the reference from a distant pose still pays.
+        """
+        if self.tracking_reward == "joint":
+            return torch.exp(-difference.abs() / 0.5).mean(-1)
+        return torch.exp(-difference.square().mean(-1) / 0.015)
+
     def reward(self, sim: Sim, action: Tensor) -> Tensor:
         other = sim.robot_contact_force(allowed_bodies=(OBJECT,))
         touching = sim.robot_contact_force() - other > TOUCH_FORCE
@@ -202,8 +217,8 @@ class So101ReactiveExecution(So101CatchRoll):
         self.at_end = ((q - self.end).abs().amax(-1) < REACH_TOLERANCE) & (sim.joint_vel().norm(dim=-1) < 0.3)
         self.hold = torch.where(self.at_goal & self.at_end & (other == 0), self.hold + 1, 0)
 
-        error = (q - self.reference()).square().mean(-1)
-        self.tracking_error += error
+        difference = q - self.reference()
+        self.tracking_error += difference.square().mean(-1)
         # Keep guidance soft so a long detour can pay off. Only a threatened roll needs approach shaping.
         stopping = (self.case == SAVE) & (self.tick > self.launch) & ~self.left_table
         potential = self._approach_potential(sim)
@@ -211,7 +226,7 @@ class So101ReactiveExecution(So101CatchRoll):
         self.approach_potential = potential
         rest = location.float() * torch.exp(-((speed / 0.05) ** 2))
         reward = (
-            self.tracking_weight * torch.exp(-error / 0.015)
+            self.tracking_weight * self._tracking_score(difference)
             + rest * (~self.invalid_contact).float()
             + 10.0 * approach
             + 0.5 * (self.hold > 0).float()

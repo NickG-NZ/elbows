@@ -116,3 +116,18 @@ def test_delay_experiment_keeps_same_first_batch(env):
         assert (delayed.object_delay >= 1).all()
     finally:
         other.close()
+
+
+def test_joint_tracking_credits_progress_even_with_large_wrist_error():
+    pose = So101ReactiveExecution()
+    joint = So101ReactiveExecution(tracking_reward="joint")
+    difference = torch.zeros(4, 6)
+    difference[1:, 3] = 1.4
+    difference[1, 0] = 0.5
+    difference[3, 3] = 1.3
+    original = pose._tracking_score(difference)
+    torch.testing.assert_close(original, torch.exp(-difference.square().mean(-1) / 0.015))
+    assert original[1:].max() < 1e-8
+    scores = joint._tracking_score(difference)
+    assert scores[1] < scores[2] < scores[3] < scores[0] == 1
+    torch.testing.assert_close(scores, joint._tracking_score(-difference))

@@ -63,7 +63,7 @@ roll disqualifies the episode. Tracking error is reported separately so a late s
 MuJoCo CPU, 64 matched starts per scenario, seed 31. The switch checks observed speed above 0.2 m/s and the
 keep goal, runs the existing catch-roll v9 policy for two seconds, then resumes the current reference. The
 bounded variant clips that policy's corrections to ±0.1 normalized units per joint. Goal-blind ignores the
-keep/pass bit. These are scripted baselines. The single always-running actor remains to be trained.
+keep/pass bit. These are scripted baselines for the single always-running actor below.
 
 | Controller | Save and finish, exact | Save and finish, delayed | Pass and finish, delayed | Both on the same roll, delayed |
 | --- | ---: | ---: | ---: | ---: |
@@ -86,6 +86,41 @@ to isolate motion following.
 uv run python elbows_learn/scripts/so101_reactive_execution/evaluate.py --episodes 64 --seed 31 \
     --catch runs/catch_roll/warp_v9/v9-16k-s0/policy.pt --delayed
 ```
+
+### First unified PPO pilot (2026-12-19)
+
+[Modal run](https://modal.com/apps/nick-3/main/ap-jnZPxaNiJZUPO5lCk6W32S), one L4, 4,096 Warp worlds,
+seed 0, 10 minutes, 660 iterations and 86,507,520 transitions. The 256×256 MLP trained from scratch on
+mixed cases with exact state and the original whole-pose tracking reward. It produced all six commands
+at every tick. No pretrained catcher, switch, scripted resume or WAM was involved. Run directory on
+`elbows-rl-runs` and locally under `runs/reactive_execution/` is `execution-15357b9-4k-s0-pilot`.
+
+**No checkpoint finished the reach in periodic evaluation.** All 33 evaluations tied at zero combined
+success, so the trainer selected iteration 620 by return. Warp emitted EPA horizon warnings and two
+training iterations logged simulator failures. No evaluation logged a simulator failure.
+
+CPU evaluation on the same seed 31 batches as above. The counts below are object outcomes at the final
+tick only. The combined score was 0/64 in every case, including undisturbed reaches.
+
+| Checkpoint | State | Stopped and released | Allowed delivery | Undisturbed joint RMSE |
+| --- | --- | ---: | ---: | ---: |
+| 620 (best return) | Exact | 16/64 | 64/64 | 0.591 rad |
+| 620 | Delayed | 11/64 | 64/64 | 0.582 rad |
+| 660 (final) | Exact | 21/64 | 63/64 | 0.481 rad |
+| 660 | Delayed | 16/64 | 62/64 | 0.475 rad |
+
+The final policy made no contact on still or self-settling trials. With exact state it touched 22 fast rolls
+when asked to stop them and one when asked to allow delivery. The goal changed behavior, but nominal
+execution failed even in isolation. On clean reaches the final policy's mean absolute shoulder pan error
+over the last 300 ms was 0.77 rad and wrist flex error was 0.52 rad. Nominal playback tracked at 0.025 rad
+RMSE. Establish reliable tracking on clean reaches before judging recovery from a diversion.
+
+**Candidate comparison, untrained.** A single wrist error of 1.4 rad drives the original whole-pose
+tracking score below 1e-8 even with the other joints perfect. The optional `--task-arg tracking_reward=joint`
+averages six exponential scores with 0.5 rad scale, keeping the same maximum reward and success criteria.
+In 64 clean CPU replays, increasing just the wrist flex command from 0 to 0.25 normalized units left the
+original summed tracking contribution at 3.458 to three decimals. Rescoring the same pre-action states
+with the joint variant changed it from 37.057 to 38.182. This tests sensitivity, not learning performance.
 
 ### From state to learned perception
 

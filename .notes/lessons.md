@@ -2,6 +2,13 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-19: Keep optional vision imports out of the state-only training path
+
+The first reactive execution Modal container exited before PPO initialized. Importing the recipe registry
+loaded the tracking wrapper and the perception package, which imported OpenCV for a single silhouette
+measurement. Import OpenCV inside that function. When testing the state-only path locally, block `cv2`
+in a fresh interpreter before importing the recipes. The workspace installs the perception extra by default.
+
 ## 2026-12-19: Check the actual starts in paired delay evaluations
 
 The first reactive execution delay comparison held the seed fixed but sampled delays before the reach and

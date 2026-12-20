@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import cv2
 import numpy as np
 from jaxtyping import Bool, Float
 
@@ -70,6 +69,8 @@ def silhouette_area(
 ) -> float:
     """The pixel area a cylinder lying on the table at `position` along horizontal `axis` covers in the image when
     nothing hides it: the convex hull of its projected end circles (a convex body projects to a convex shape)."""
+    import cv2  # Only vision tools install the perception extra. State-only PPO imports this module too.
+
     axis3 = np.array([axis[0], axis[1], 0.0]) / max(float(np.hypot(*axis)), 1e-9)
     across = np.array([-axis3[1], axis3[0], 0.0])
     up = np.array([0.0, 0.0, 1.0])
