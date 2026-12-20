@@ -30,6 +30,12 @@ run in this lane: main's is in the ledger (50.9) and the lane's bar is the globa
 - fcea542 discard 51.4 +- 2.9 (-1.5): delta actions + 1-step returns. roll 32.0, tip 0.05, wobble 84.6, still 89.0.
   Targets still at 0.87 with the output ~0.75: the noise-in-the-returns explanation is wrong. A 7-min local CPU run is
   far too slow to reproduce it (257 env steps), so diagnosis has to come from remote runs' logs.
+- 77bd6dd discard 52.4 +- 5.5 (-0.6; the first run that learns to catch): delta actions + penalty 1.0 on the actor's
+  squared output. roll 49.5 (fell 30%; was ~30 / 55%), tip 3.0 (fell 95.9%), wobble 73.9 +- 13, still 83.1 +- 11,
+  false int 3.1. The arm now stays at its start pose (mean targets = the start pose's, gripper unmoved) and quiet-
+  world roll success climbs steadily, 0.26 at 8 min to 0.47 at 32 min, with Q still rising: short of time or data,
+  not stuck. Wobble/still vary between seeds and score below their quiet-world training success (0.85-0.95).
+  Noisy-world success is now half the quiet worlds' (random-walk noise on the targets moves the arm).
 
 ## Current beliefs
 After 7 runs every FastTD3 variant sits at 40-54 with roll ~30 (what a passive arm gets) and tip ~0: within the first

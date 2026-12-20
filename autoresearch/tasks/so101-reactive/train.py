@@ -47,8 +47,8 @@ def joint_targets(observation: Tensor, delta: Tensor, delta_scale: float) -> Ten
 
 @dataclass
 class Config:
-    num_envs: int = 4096
-    buffer_steps: int = 4096  # per world
+    num_envs: int = 16384  # the simulator steps 4x the worlds in ~2.5x the time
+    buffer_steps: int = 1024  # per world
     batch_size: int = 32768
     learning_starts: int = 10  # environment steps before the first update
     updates_per_step: int = 4
