@@ -120,6 +120,12 @@ separate optimisers worse.
   71.1/73.5; seed 2: 56/57/63/73.2/73.7/72.8/72.8/72.6). So this recipe is not limited by the budget; doubling it buys
   nothing. Failure breakdown at 80 min is the 40-min one: roll fell 15% (8 touched), reached-not-stopped 12%; tip fell
   66% (40 touched, 26 never reached).
+- 4ca4938 discard 72.2 +- 0.7 (lane 72.7): sharper rest reward in training (smooth_rest_speed 0.03 vs 0.05). roll 68.8,
+  tip 35.3, wobble 87.8, still 96.9. Reached-but-not-stopped rolls did not drop (13.6-14.2%); arm-moving failures
+  appeared (3%). The rest term's width is not why balls are left moving.
+- 5f4e924 discard 72.6 +- 0.9 (lane 72.7): advantages normalised within each scenario instead of per minibatch. roll
+  75.1 +- 3.9, tip 28.1, wobble 89.8, still 97.6. The same roll/tip trade again; the total does not move. Curves
+  52/61/71/71 and 53/48/69/70.
 
 ## Current beliefs
 (2026-12-19, after 36 v2 runs; lane best 72.7 at 36bd0bc)
