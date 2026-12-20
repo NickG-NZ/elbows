@@ -99,6 +99,11 @@
   24.2), roll 73.2: more tip data doesn't help tips. Curve: 48/50 at 10 min, 51/53 at 20, 67/69 at 30, 71 at 40:
   flat 10-20 min (std too high for a still arm), still rising steeply at the end. The budget binds.
 
+- 571d6902 discard 56.2+-0.3: mixed noise levels (25% of worlds at 0.25x std, per-world likelihoods) on gamma 0.98.
+  Early learning much faster (55 at 10 min vs 48-50; training success 0.18 by 12 min), then std collapsed to 0.04 by
+  12 min and the curve went flat at ~55 to the end: premature convergence (roll 43.7, falls 46%). The early 10-20
+  min "flat" phase is exploration the task needs. Next: quiet worlds don't train the std.
+
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
 1 seed) are not comparable. Bar for my first new-setting run: 61.4, else revert train.py to main's baseline.

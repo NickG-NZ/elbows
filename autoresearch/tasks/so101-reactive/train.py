@@ -45,7 +45,8 @@ class Config:
     init_log_std: float = -1.0
     # Mixed noise levels: this fraction of worlds explores with the policy's std scaled by quiet_noise_scale, so some
     # worlds can hold the arm still (and earn the rest reward) while the std is still large. Each world's likelihoods
-    # use its own scaled std, so PPO stays on-policy for every world.
+    # use its own scaled std, so PPO stays on-policy for every world. Quiet worlds don't train the std (their
+    # stillness rewards collapsed it within ~12 min when they did).
     quiet_fraction: float = 0.25
     quiet_noise_scale: float = 0.25
     aux_coef: float = 0.1  # weight of the actor's auxiliary prediction of the exact object state
@@ -103,14 +104,19 @@ class ActorCritic(nn.Module):
         self.aux_head = nn.Linear(config.hidden[-1], PRIVILEGED_STATE)
         self.state_norm = RunningNorm(PRIVILEGED_STATE)
 
+    def std(self, noise_scale: Tensor) -> Tensor:
+        """Each sample's action std: the policy's, scaled; worlds with a reduced scale don't train it."""
+        quiet = (noise_scale < 1)[:, None]
+        log_std = torch.where(quiet, self.log_std.detach(), self.log_std)
+        return log_std.exp() * noise_scale[:, None]
+
     def dist(self, x: Tensor, noise_scale: Tensor) -> torch.distributions.Normal:
-        return torch.distributions.Normal(self.actor(x), self.log_std.exp() * noise_scale[:, None])
+        return torch.distributions.Normal(self.actor(x), self.std(noise_scale))
 
     def dist_and_aux(self, x: Tensor, noise_scale: Tensor) -> tuple[torch.distributions.Normal, Tensor]:
         features = self.actor[:-1](x)
         mean = self.actor[-1](features)
-        std = self.log_std.exp() * noise_scale[:, None]
-        return torch.distributions.Normal(mean, std), self.aux_head(features)
+        return torch.distributions.Normal(mean, self.std(noise_scale)), self.aux_head(features)
 
     def value(self, x: Tensor, scenario: Tensor) -> Tensor:
         return self.critic(x).gather(-1, scenario[:, None]).squeeze(-1)
