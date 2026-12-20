@@ -89,6 +89,9 @@ separate optimisers worse.
 - 9ca4f9d discard 68.1 +- 2.6 (lane 71.0): gamma 0.99 + training fall penalty 15. roll 66.5 (fell 7.6), tip 27.9 +- 4.1
   (fell 69.9), wobble 83.9, still 94.2. Confirms the mechanism (a fall's penalty vs per-step costs sets tips: 27.9 =
   the expert's any-strategy 27%), but overcorrects: the policy grabs things to stop falls, costing roll, wobble, still.
+- 94a33b4 discard 71.8 +- 0.9 (lane 71.0, +0.8 < 1.5; highest score in any lane): discount 0.98 for tip episodes only,
+  0.99 for the rest (scenario label from the critic observation, training only). roll 76.4 (all-0.98: 73.4), tip 23.8
+  +- 0.6 (24.2), wobble 89.7, still 97.3, fi 0.8. Works as intended: tips kept, roll partly back.
 
 ## Current beliefs
 (2026-12-19, after 19 v2 runs) Observation history is a dead end for this task as posed: 7 forms (frame stacks,
