@@ -8,15 +8,24 @@
 - 64decce discard 46.49 (43.0, 50.0): SimbaV2 whole (unit-norm weights + scalers, LERP blocks, two-hot categorical critic over standardised returns; actor 256x2, critic 512x2, fp16; written from memory of the paper). Update 13.1 s, only 273 iterations, and slower per iteration than SimBa too (44-49 at iteration 273; SimBa was 55-65 at ~297); std still 0.14 at the end. Not worth its cost here
 - 21c5bc4 discard 69.21 (69.6, 68.9): SimBa actor only (256x2, fp16, wd 1e-2) with the plain 512-512-256 critic. 824 iterations, at 68 by 40 min and flat after (curve seed 0: 44 40 62 68 68 69 68 69). Same trade as full SimBa: tip 16.7 (bar 11.3), roll 73.6 (bar 80.1); roll_fell is unchanged (9.8 vs 9.0), so the lost rolls are stopped but not judged settled (arm moving or touching at the end)
 - 7cb1093 plumbing: merged main, checkpoints every AR_CHECKPOINT_MIN for the harness curve
+- f44b053 keep 74.40 (73.4, 75.4) (new bar): port of the history lane's best 36bd0bc7 (gamma 0.98 + tip-only fall penalty, plain 512-512-256), unchanged, at long. roll 74.4, tip 35.3, wobble 90.6, still 97.3. Unlike the gamma 0.99 base it still gains with time: 72.7 at 40 min, curves 70.9/73.1 at 40 min -> 74.1/74.3 at 80. Remaining roll failures: ~15% fell, ~12% object still moving at the end; tips: ~63% fell
 
 ## Current beliefs
-(after 4 runs) The plain 512-512-256 MLP (69.8), SimBa (69.2) and BroNet (68.5) all land within ~1 point of each
-other at 80 min, and every learning curve goes flat at 68-70 once the action std has collapsed to ~0.025. So neither
-capacity nor update count limits this task at the moment; a 4-5M-parameter network is no better than 0.4M. The only
-difference between architectures is where the points sit: SimBa's actor got the best tip score (15.7, both seeds
-15-16) and the worst roll score (73.9); BroNet's small actor the worst tip (9.1). Throughput: the rollout is ~4.2 s
-of each iteration; half-precision encoders cut SimBa's update from 10.8 s to 4.0 s. Every run shows the same shape:
-scores fall to ~40 at 20-30 min (wobble/still drop to 55-70 while the arm learns to reach) and recover by 50-60 min.
-Next: SimbaV2 whole (hyperspherical normalisation, distributional critic), the last whole architecture on the
-list; then components that change learning dynamics rather than capacity (resets, SiLU), on the SimBa actor since it
-is the one that moved tip.
+(after 7 runs; lane paused by Nick on 2026-12-19, not making progress)
+No architecture beat the plain 512-512-256 ELU MLP on the gamma 0.99 base. With enough updates, SimBa (69.2),
+BroNet (68.5) and a SimBa actor with the plain critic (69.2) all land within ~1 point of the MLP (69.8), and every
+curve goes flat at 68-70 once the action std has collapsed to ~0.02. SimbaV2 (46.5) was too slow per update and per
+iteration. A wider or residual critic (up to 4.5M parameters) buys nothing. The one consistent architectural effect:
+SimBa's actor (4 seeds over two runs) trades roll for tip, tip ~16 against 11, roll ~74 against 80, with the same
+share of rolls falling off the table, so the lost rolls are stopped ones not judged settled. What moved the score was
+not architecture: the history lane's shorter discount and tip fall penalty give 74.4 at the long budget (tip 35),
+which is now this lane's bar and the global best.
+
+Throughput notes for whoever resumes: the rollout is ~3.8-4.4 s of each iteration; fp32 SimBa (5.3M) took 10.8 s
+per update, half-precision encoders (autocast fp16 in rollout, update and evaluation alike, heads in fp32, GradScaler)
+4.0 s; a SimBa actor with the plain critic runs faster than the baseline MLP in fp32 (824 against 757 iterations).
+
+Untested, in the order I would run them: (1) SimBa actor (256x2, fp16, wd 1e-2) on the new 74.4 base, to see whether
+its tip gain adds to the history lane's or is the same effect; (2) LayerNorm/SiLU actor on that base (size lane saw
+~70.9 for LN at 40 min on a gamma 0.98 base, no gain); (3) periodic resets, only if a curve shows a plateau on the
+new base, which at 80 min it does not yet.
