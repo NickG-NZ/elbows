@@ -203,6 +203,12 @@ aux heads all lose or tie. All curves are still climbing steeply at 40 min (ofte
 runs are update-limited: throughput is the one size-related lever left. Next: TF32 on the global best (+15%
 iterations for free on plain PPO).
 
+- 44be64ac discard 73.07 +- 0.84 (+1.43 vs lane best, under the bar; +0.16 vs its base 72.9): TF32 on the critic
+  lane's best 0e5b814b. ~431 iterations (vs ~370 est.); roll 77.5, tip 28.8. Curve reaches ~71 by 30 min (base-like
+  runs get there at 40). The highest 40-min score of any lane, but not a significant gain: TF32 is free speed,
+  neutral on the score (third time: +1.3, 0.0, +0.2). Worth adopting as plumbing by whoever merges.
+- Next: spend TF32's speed on the critic (1024-512-256 on the privileged observation), actor unchanged.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
