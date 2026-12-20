@@ -20,6 +20,7 @@ def train(seed: int, budget_s: float, out: Path) -> None:
         total_steps=1_000_000_000,
         max_minutes=budget_s / 60,
         eval_every=0,
+        critic_max_grad_norm=0.1,
     )
     worlds = env.make_env(recipe.num_envs, seed, bank_size=4096 if config.imitation_updates else TRAIN_CLIPS)
 
