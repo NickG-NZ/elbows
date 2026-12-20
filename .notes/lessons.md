@@ -464,3 +464,12 @@ actual preview window when testing the capture path.
 - An observation that is constant in training (the tracker's zero vertical velocity) gets a normaliser variance of
   ~0, so at eval any nonzero value is scaled by ~1e4 and saturates: catch-roll v10 dropped from 83% to 30% on exact
   state for this alone. Before blaming a distribution shift, check the normaliser's variance for the inputs that differ.
+
+## 2026-12-19 — PPO on much faster simulated actuators
+
+Swapping the SO-101's servos for an ideal actuator (no setpoint limit or response stage, 20 rad/s) made the same
+PPO learn nothing. Normalised actions are absolute targets with 0 at mid-range, so the untrained policy swung the arm
+through the object on the first step. Gaussian action noise also kept the stiff arm moving at 4-18 rad/s, so no
+episode met a stillness objective (< 0.2 rad/s). The stock servos' speed limit and response had been filtering both.
+When an actuator gets faster, start the actor at the rest pose and filter or correlate exploration. Also, the
+SO-101 URDF's effort limit (10 N m) silently caps joint torque in MuJoCo whatever the actuator file says.

@@ -586,6 +586,96 @@ that goes around the object rather than through it. Falls away from the arm (23%
 this rig and should leave the task distribution or be scored apart; even toward and sideways, the any-variant ceiling
 (53% and 26% with rig servos) is an optimistic union over 123 privileged experts.
 
+### Tip ceiling: faster servos (2026-12-19)
+
+Is it the SO-101's servo speed or its configuration space (reach, joint layout, 5 DoF) that stops it catching tipping
+objects? The same tip starts at three actuator levels: a scripted privileged expert and tip-only RL at each. Code:
+`elbows_learn/scripts/so101_reactive/ceiling/` (`levels.py`, the actuator files, `check_actuators.py`,
+`modal_tip.py` with `rl/`), and `tip_expert.py --level`. Results and logs: `runs/reactive/tip_ceiling/` (local).
+
+**Actuator levels** (all joints, gripper included; `elbows_sim.core.actuators.PositionServo`):
+
+| | stock (`actuators_robotd.toml`) | fast3 (`actuators_fast3.toml`) | ideal (`actuators_ideal.toml`) |
+|---|---|---|---|
+| setpoint speed limit | 4.0 rad/s | 12.0 rad/s | none |
+| response stage (ω rad/s, ζ) | fitted: 6.73/0.43 shared; per joint 6.65/0.40, 8.28/0.80, 6.78/0.43, 6.69/0.41, 9.74/0.65 | each ω x3 (20.19, 19.95, 24.84, 20.34, 20.07, 29.22), same ζ | none |
+| stall torque, torque_limit | 2.942 N m, 0.8 (2.35 N m) | 8.826 N m, 0.8 (7.06 N m) | 23.54 N m, 1.0 (10x stock's 2.35) |
+| no-load speed (saturated joint tops out at torque_limit x it) | 4.717 rad/s (3.8) | 14.151 rad/s (11.3) | 20.0 rad/s (20) |
+| kp, kv | 17.8, 0 | 160.2 (x9), 1.248 | 500, 6.0 |
+| armature, frictionloss, damping | 0.028, 0.052, 0 | same | same |
+
+fast3's kv keeps the stock loop's damping ratio (total damping x3 at bandwidth x3; back-EMF damping stall/no-load is
+unchanged at 0.624). ideal also needs the URDF's joint effort limit (10 N m, which MuJoCo turns into a joint force
+cap) raised to 100: `levels.urdf_for` writes a copy; and it has no response stage, so the rig randomisation's
+`servo_response_scale` is 0 for it. Checked on CPU at the 5 ms timestep (`check_actuators.py`): a 0.3 rad step
+reaches 90% in 0.36 / 0.12 / 0.04 s, a 1 rad step peaks at 3.6 / 10.3 / 17.9 rad/s, overshoot 20-25% / 22-25% /
+<= 2%; 64 worlds x 10 s of random targets every 0.2 s stay finite (peak joint speeds 4-5 / 14-24 / 22-29 rad/s).
+
+**Scripted expert** (`tip_expert.py --level`, 384 starts, seed 7, `so101_reactive_ppo_v3`'s settings, task v2 so no
+falls straight away; all 123 strategies, `plan`'s intercepts now also at 10 and 15 deg). Its servo model gets each
+level's speed limit and response (none for ideal); arrival bias 0.08 / 0.04 / 0.02 s, from quick trials.
+**Tip-only RL**: the critic lane's best train.py (12f34e2f: asymmetric critic, actor auxiliary state loss,
+512-512-256) on the frozen task's settings with only the tip scenario, 80 min on one L4, 2 seeds, evaluated on 4,096
+fresh tip starts (eval.py's seed; 1,381 toward, 2,695 sideways, 20 away). Three variants per level: as is; initial
+action std 0.09 (log -2.4, with 512 solver rows: fast arms overflowed 256 on Warp); the actor's output bias at the
+ready pose's action (`--ready-bias`, std as is); for ideal also ready with std 0.09 and 0.018. The best per level is shown, success / fell (%):
+
+| Level | Held arm | Expert: best single | Expert: any of 123 | RL tip-only (best variant) | RL: other variants |
+|---|---|---|---|---|---|
+| stock | 4.9 (RL eval 5.5 / 94.3) | 12.8 (paddle 50 deg 0.8 h, cradle) | 34.6 | **31.4 / 67.8** (as is; seeds 31.4, 31.4) | ready 28.3, std 0.09 18.1 |
+| fast3 | 5.7 | 29.9 (`plan`/cradle) | 58.6 | **34.8 / 60.7** (ready; 38.4, 31.1) | as is 26.8, std 0.09 33.2 |
+| ideal | 6.0 | 32.0 (`plan`/cradle) | 69.8 | 8.1 / 91.1 (ready + std 0.018; 9.0, 7.3): not learnt, see below | as is 0.0, std 0.09 0.3, ready 0.0, ready + std 0.09 6.5 |
+
+| Breakdown (% caught) | stock: expert best / any / RL | fast3: expert best / any / RL | ideal: expert best / any |
+|---|---|---|---|
+| falls toward the base | 17 / 51 / 44 | 51 / 82 / 55 | 55 / 90 |
+| falls sideways | 11 / 27 / 25 | 20 / 47 / 25 | 21 / 60 |
+| 12-24 cm tall | 7 / 25 / 9 | 18 / 48 / 22 | 17 / 65 |
+| 24-36 cm | 13 / 32 / 31 | 30 / 57 / 36 | 31 / 67 |
+| 36-48 cm | 21 / 38 / 42 | 24 / 58 / 42 | 30 / 73 |
+| 48-61 cm | 11 / 44 / 43 | 46 / 70 / 38 | 49 / 73 |
+
+- **Speed is the binding limit at stock, up to about 3x.** 3x servos more than double the expert's best single
+  strategy (12.8% to 29.9%) and lift its any-of ceiling from 35% to 59%. At stock, 46% of starts have no intercept
+  that the servo model reaches in time; at 3x 2%, at ideal none.
+- **Past 3x it is configuration space.** ideal adds only 2 points to the best single strategy (32.0%) and 11 to the
+  any-of ceiling (70%), with 7x the speed, ~10x the torque and a near-perfect loop. What is left (below).
+- **Sideways falls are the configuration-limited ones.** Toward the base, the expert at ideal catches 90% with some
+  strategy (55% with one); sideways 60% (21%). Tip-only RL catches 25% of sideways falls at both stock and fast3,
+  while its toward catches rise from 44% to 55%.
+- **The stock arm allows much more than the multi-task policy gets.** Tip-only RL at stock reaches 31% (both seeds),
+  near the expert's any-of ceiling (35%) and 3x the multi-task best (10.7%, critic lane), still rising slowly at 80
+  min. fast3 adds only 3 points to RL in 80 min (35%; 27-38% across variants and seeds); RL does not yet show the
+  expert's 2x from speed, and training noise matters more for faster arms (next point).
+- **RL could not train the ideal arm** with this setup: 0-9% in six variants, with 0 training success throughout (the
+  held arm gets 5%). Two causes, both measured. (1) The action is an absolute target with 0 at each joint's
+  mid-range, 1.4 rad from the ready wrist: an untrained policy swings an ideal arm through the object on the first
+  step (touched 97%; `--ready-bias` fixes this: the initial policy then touches as often as a held arm). (2) Gaussian
+  action noise drives a stiff arm with no response stage hard: around the ready pose, noise of std 0.018 / 0.09 /
+  0.37 moves the joints at a median 0.3 / 0.7 / 1.5 rad/s at stock, 0.9 / 3.7 / 8.6 at fast3 and 4.2 / 12 / 18 at
+  ideal, while success and the rest reward need the arm under 0.2 rad/s. So no exploring episode earns the
+  objective. An ideal arm needs filtered, correlated or velocity-space exploration, not more of this PPO. Its
+  ceiling here is the expert's.
+
+**What still fails at ideal** (expert, 384 starts; `tip_expert.py`'s last section). No start lacks a reachable
+intercept (within 1.5 cm and 15 deg of jaw axis, over 120 grips x tilts x heights), and none lacks one in time.
+- 30% of starts no strategy catches: 26% where every in-time intercept's straight joint-space path sweeps through
+  the falling object (90 of 260 sideways falls, 9 of 124 toward), and 4% that have a clear, in-time intercept but
+  still fail. Even at ideal, only 47% of starts have a clear straight path; the arm starts next to the object, and
+  a 5-DoF arm with its fingers in its own vertical plane has to swing its wrist across the fall to face it. Paths
+  around the object (not tried by the expert; RL could find them) are the open question.
+- `plan`/cradle's outcomes: caught 32%, knocked on the way 24%, in the jaws but slipped out 19%, touched but not
+  held 13%, missed 5%, late 5%. Of starts with a clear intercept that still fail: knocked 41%, slipped out 29%,
+  touched not held 12%, late 12%. Slipping out and not holding are the gripper's geometry: an open gripper props
+  the upper part of an object, and the fixed jaw is a short paddle.
+
+Judgement: the stock servos cost about half the catchable tips (expert ceiling 35% to 59-70%), and a 3x faster arm
+gets almost all of that. Beyond it, the SO-101's configuration space bounds the task: sideways falls (two thirds
+of the starts) stay at ~60% for any strategy and ~21% for one, because the straight path sweeps through the object
+and the wrist can't face the jaw gap to a sideways fall. A 6-DoF arm (the YAM test) is the next check of that.
+Meanwhile the stock arm is far from exhausted: a tip-only teacher gets 31%, three times the multi-task policy's tip
+score. Spend: 24 L4 runs of ~1.5 h, about $30-35.
+
 ## Perception for the real-robot test (2026-12-18)
 
 Pipeline (`elbows_learn/src/elbows_learn/perception/`): a calibrated `CameraModel` (calibration file format in
