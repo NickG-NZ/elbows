@@ -60,13 +60,15 @@ per step, actor every 2nd, ...). Deliberate differences:
   and a quarter of the updates (20k): more, smaller updates are better.
 - a95cfe3 discard 59.0: auto alpha (target entropy -2/dim) on aux + dead zone. roll 56, tip 2.6, wobble 86, still
   92. Holding more noise doesn't reproduce seed 0 of the aux run; the noise costs wobble/still points.
+- d41f567 discard 60.9: batch 4096 x 8 updates per step (13k env steps, 103k updates). roll 54, tip 4.8.
+- 07ebca2 discard 60.8: learning rate 1e-3. roll 60, tip 3.8, wobble 86, still 93; curves flat or dipping.
+- The best PPO-lane runs (72-73): roll 70-78 (fell 10-16), tip 22-34, wobble ~90, still ~97. We are ~-17 on roll
+  and ~-20 on tip. They use gamma 0.98 and an extra training fall penalty (tip-only +10, or 8 for all).
 
 ## Current beliefs
-After 13 runs: best 57.9 vs the 71.3 bar; a held arm is ~61 (its tip 6% and near-perfect wobble/still are what
-we lack). Settled: (1) absolute joint targets don't work with a Q-function here (it can't resolve "same targets
-as last step"); target changes do. (2) Exploration isn't the limit: auto alpha, fixed alpha and mixed behaviour
-noise all land at the same roll score. (3) bf16 and the delta scale (0.05-0.2) don't matter; gamma 0.97 was worse
-(in absolute targets). (4) 3-step returns help (+3). Where the points are: ~24% of rolls stay on the table without
-counting as success and wobble/still lose 9-14% to a mean policy that isn't exactly still (~10 points together);
-24% of rolls still leave the table (6 points); tip is ~2%. Next: a dead zone on the delta output so that small
-outputs are exactly "hold", longer n-step, then the critic lane's auxiliary loss and more worlds.
+After 20 runs: best 63.6 (aux; probably a lucky seed pair, since four variants on it scored 59-61) vs the 72.9
+bar. Settled: delta actions with a dead zone and 3-step returns are the working FastSAC here; exploration
+settings, bf16, delta scale, longer n-step, batch/update trade-offs and a higher learning rate don't move it.
+Seed 0 beats seed 1 in most pairs by 2-7 points. The gap to PPO is half roll (the arm reaches 93% of rolls and
+stops ~60%) and half tip (3-9% vs 22-34%). Next: what lifted tip for the PPO lanes (gamma 0.98, a bigger fall
+penalty for tips in training), then scenario shares, the critic's value support, more worlds.
