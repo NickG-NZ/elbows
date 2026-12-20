@@ -66,6 +66,22 @@ def failure_breakdown(episodes: dict[str, np.ndarray]) -> dict[str, float]:
     }
 
 
+def learning_curve(run_dirs: list[Path]) -> None:
+    """Success (toward / sideways) of each checkpoint eval.py evaluated (episodes_trained_tNNN.npz), mean over seeds."""
+    minutes = sorted({int(p.stem.split("_t")[-1]) for d in run_dirs for p in d.glob("episodes_trained_t*.npz")})
+    if not minutes:
+        return
+    print("  learning curve (deterministic policy, all eval starts): minutes, success, toward, sideways (seeds)")
+    for minute in minutes:
+        per_seed = [e for e in (load(d, f"trained_t{minute:03d}") for d in run_dirs) if e is not None]
+        table = [rates(e) for e in per_seed]
+        mean = {key: np.mean([t[key] for t in table]) for key in ("success", "toward success", "sideways success")}
+        seeds = ", ".join(f"{t['success']:.1f}" for t in table)
+        print(
+            f"    {minute:4d} {mean['success']:5.1f} {mean['toward success']:5.1f} {mean['sideways success']:5.1f} ({seeds})"
+        )
+
+
 def main() -> None:
     root = Path(sys.argv[1])
     reachable = np.load(sys.argv[2]) if len(sys.argv) > 2 else None
@@ -84,6 +100,7 @@ def main() -> None:
                 spread = f" (seeds {', '.join(f'{v:.1f}' for v in values)})" if len(values) > 1 else ""
                 print(f"  {key:24s} {np.mean(values):5.1f}{spread}")
             if policy == "trained":
+                learning_curve(run_dirs)
                 breakdowns = [failure_breakdown(e) for e in per_seed]
                 print("  failure breakdown (share of failures, mean over seeds):")
                 for key in breakdowns[0]:

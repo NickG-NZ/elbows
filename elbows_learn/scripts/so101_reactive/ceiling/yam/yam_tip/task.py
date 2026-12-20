@@ -8,6 +8,12 @@ fitted servo response the YAM's motors don't have). The YAM's ready pose puts it
 its fingertips) where the SO-101's sits in its ready pose, pointing down and tilted forward the same, jaws opening
 in the arm's vertical plane, ~4.5 cm apart; see `ready_pose.py`.
 
+`YAM_READY_X` (environment, metres; default the SO-101's 0.2258) moves that ready gripper further out, for an arm
+twice the SO-101's size, at the same height and tilt; the table's far edge moves out with it (so the table around
+the objects is the SO-101's), and standing objects start relative to it. The base stays at the origin, so the
+away-from-the-base cone is unchanged. This patches so101_reactive's and catch-roll's TABLE_X and READY_GRIPPER_XY
+module constants, and the scene is written to a temporary copy with the longer table.
+
 The robot is menagerie's `i2rt_yam/yam.xml` (MIT, I2RT Robotics) with its visual meshes, actuators and keyframe
 stripped (`yam.xml` here; collision is primitives only) and a `gripper_frame_link` site at its grasp point. Its
 actuators come from `actuators_<name>.toml` (elbows_sim actuator files): `real` (DM4340 / DM4310 torque and speed
@@ -21,11 +27,15 @@ randomisation at the YAM's finger bodies. Import it only in processes that simul
 from __future__ import annotations
 
 import math
+import os
+import re
+import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import elbows_sim.backends.mujoco_cpu as cpu_backend
 import elbows_sim.tasks.so101_catch_roll as catch_roll
+import elbows_sim.tasks.so101_reactive as reactive
 import torch
 from elbows_sim.core.sim import Sim
 from elbows_sim.core.spec import RobotSpec, SceneSpec
@@ -46,10 +56,22 @@ GRIPPER_JOINT = "left_finger"  # the right finger follows it (an equality constr
 JOINTS = (*ARM_JOINTS, GRIPPER_JOINT)
 # Bodies with collision geometry: the fingers, and the whole robot.
 FINGER_BODIES = ("lf_rot", "lf_down", "rf_rot", "rf_down")
-# Ready pose (rad; the finger in m of travel, 0 closed, 0.0375 open): gripper frame at the SO-101's ready gripper position (0.226, 0,
-# 0.125), its approach axis tilted 26 deg forward of straight down as the SO-101's is, fingers ~4.5 cm apart, as the SO-101's ready jaws (3.5-6 cm)
-# (`ready_pose.py`).
-READY_POSE = (0.0, 0.9491, 0.8064, -0.9672, 0.0, -1.5708, 0.022)
+# Ready poses (rad; the finger in m of travel, 0 closed, 0.0375 open) by the gripper frame's x (m): at the SO-101's
+# ready gripper height (0.125 m), its approach axis tilted 26 deg forward of straight down as the SO-101's is, fingers
+# ~4.5 cm apart, as the SO-101's ready jaws (3.5-6 cm) (`ready_pose.py`). 0.2258 is the SO-101's own position.
+READY_POSES = {
+    0.2258: (0.0, 0.9491, 0.8064, -0.9672, 0.0, -1.5708, 0.022),
+    0.30: (0.0, 1.2612, 0.9722, -0.821, 0.0, -1.5708, 0.022),
+    0.35: (0.0, 1.4581, 1.1259, -0.7778, 0.0, -1.5708, 0.022),
+    0.40: (0.0, 1.6482, 1.3125, -0.7743, 0.0, -1.5708, 0.022),
+    0.45: (0.0, 1.8381, 1.5365, -0.8084, 0.0, -1.5708, 0.022),
+    0.50: (0.0, 2.0396, 1.8138, -0.8842, 0.0, -1.5708, 0.022),
+}
+SO101_READY_X = 0.2258
+READY_X = float(os.environ.get("YAM_READY_X", SO101_READY_X))
+READY_POSE = READY_POSES[READY_X]
+# The table's far edge moves out with the ready gripper; the near edge (behind the base) and the sides stay.
+TABLE_X = (catch_roll.TABLE_X[0], catch_roll.TABLE_X[1] + READY_X - SO101_READY_X)
 # Start noise per joint, uniform +-: half the SO-101's 0.15 rad on the three big joints (the YAM's links are about
 # twice as long, so the gripper moves about as much), the same on the wrist, and the same fraction of the range on
 # the finger.
@@ -86,6 +108,26 @@ def _robot_links(path: str | Path) -> list[str]:
 
 cpu_backend.urdf_links = _robot_links
 catch_roll.GRIPPER_BODIES = FINGER_BODIES
+catch_roll.TABLE_X = TABLE_X
+reactive.TABLE_X = TABLE_X
+reactive.READY_GRIPPER_XY = (READY_X, 0.0)
+
+
+def scene_file() -> Path:
+    """The reactive table scene, with the table's far edge at TABLE_X[1] (the scene itself when unchanged)."""
+    if READY_X == SO101_READY_X:
+        return ARM_TABLETOP_REACTIVE
+    centre, half = (TABLE_X[0] + TABLE_X[1]) / 2, (TABLE_X[1] - TABLE_X[0]) / 2
+    text, count = re.subn(
+        r'<geom name="table" type="box" pos="[^"]*" size="[^"]*"',
+        f'<geom name="table" type="box" pos="{centre:.4f} 0 -0.02" size="{half:.4f} 0.32 0.02"',
+        ARM_TABLETOP_REACTIVE.read_text(),
+    )
+    if count != 1:
+        raise ValueError("the reactive scene's table geom has changed; update scene_file")
+    path = Path(tempfile.gettempdir()) / f"yam_tip_table_{TABLE_X[1]:.4f}.xml"
+    path.write_text(text)
+    return path
 
 
 def yam_robot(actuators: str = "real", self_collision: bool = True) -> RobotSpec:
@@ -127,7 +169,7 @@ class YamReactive(So101Reactive):
         robot = yam_robot(actuators, self_collision)
         self.scene = SceneSpec(
             name=f"yam_reactive:{actuators}",
-            assets={"mjcf": ARM_TABLETOP_REACTIVE},
+            assets={"mjcf": scene_file()},
             actuated_joints=JOINTS,
             frames=(GRIPPER_FRAME,),
             bodies=BODIES,

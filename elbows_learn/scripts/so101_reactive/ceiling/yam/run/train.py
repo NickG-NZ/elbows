@@ -181,7 +181,27 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     observation, critic_observation = observation_dict["policy"], observation_dict["critic"]
     start = time.perf_counter()
     iteration = 0
+
+    def save(path: str) -> None:
+        state = {
+            "state_dict": model.state_dict(),
+            "config": asdict(config),
+            "obs_dim": obs_dim,
+            "critic_dim": critic_dim,
+            "act_dim": task_env.ACTION_DIM,
+        }
+        torch.save(state, path)
+
+    # YAM_CHECKPOINT_MIN: also save policy_tNNN.pt every this many minutes of training, for a learning curve and
+    # shorter-budget comparisons from one run (nothing here is scheduled by the budget: the learning rate adapts to
+    # the KL, the noise is learnt).
+    checkpoint_s = 60 * float(os.environ.get("YAM_CHECKPOINT_MIN", "0"))
+    next_checkpoint = checkpoint_s
     while time.perf_counter() - start < budget_s:
+        if checkpoint_s and time.perf_counter() - start >= next_checkpoint:
+            save(os.path.join(out_dir, f"policy_t{round(next_checkpoint / 60):03d}.pt"))
+            print(f"checkpoint at {next_checkpoint / 60:.0f} min, iteration {iteration}", flush=True)
+            next_checkpoint += checkpoint_s
         iteration += 1
         episode_success: list[Tensor] = []
         with torch.no_grad():
@@ -267,16 +287,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 flush=True,
             )
     env.close()
-    torch.save(
-        {
-            "state_dict": model.state_dict(),
-            "config": asdict(config),
-            "obs_dim": obs_dim,
-            "critic_dim": critic_dim,
-            "act_dim": task_env.ACTION_DIM,
-        },
-        os.path.join(out_dir, "policy.pt"),
-    )
+    save(os.path.join(out_dir, "policy.pt"))
     print(f"trained {iteration} iterations in {(time.perf_counter() - start) / 60:.1f} min", flush=True)
 
 
