@@ -305,6 +305,58 @@ a rough estimate. They do not establish that PPO reliably beats the warm start.
 | 3 | 82.01 | 82.11 | +0.10 | 84.81 | 79.41 |
 | Mean | 82.01 | 82.18 | +0.17 | 85.10 | 79.26 |
 
+**Feedforward control.** On the same visible clips in CPU MuJoCo, applying the analytic teacher's
+commands directly scored 82.80 (84.56 standard, 81.04 stress). It passed 38/64 general motions
+and 64/64 in each of the other families. No contacts. This reference controller sees the desired
+acceleration and the nominal servo fit. Neither is supplied to the deployed MLP.
+
+**Which part of the stress test hurts?** On CPU, replay the exact same 64 general plans, starts
+and reveal times with the response scales forced to one after reset. The old slow actor passes
+31/32 standard clips in both cases. On the fast half it passes 30/32 with the fitted response
+and 12/32 with the stress response. Direct feedforward passes 31/32 and 6/32 on those same fast
+clips. There were no contacts. This isolates the effect of response variation conditional on the
+fast motions. It does not test the new PPO actors, and the pass diagnostic includes settling and
+joint error. Check sensitivity to servo dynamics separately from motion speed in the next test.
+
+**Focused search.** One L4 per trial, seed 0, 180 seconds of PPO each. All warm starts scored
+82.2917. Each candidate changes just one setting relative to the baseline. The adaptive trial
+targets KL 2e-6 because the median logged approximate KL after the fade was around 1e-6 at the
+baseline actor rate. It scales the actor by 1.5 or its reciprocal with bounds [5e-8, 2e-7],
+holding the critic at 2e-5. Equal sampling takes the general share from 0.5 to 0.25 after imitation.
+Iteration counts below are the last log entry, sampled every 20 iterations.
+
+| Trial | Last logged iteration | Standard | Stress | Overall | Runner verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| [Baseline](https://modal.com/apps/nick-3/main/ap-rFhj6BOSRUEXawpGzbqQsb) | 520 | 84.03 | 78.20 | 81.12 | Baseline |
+| [Separate actor and critic clipping at 0.1](https://modal.com/apps/nick-3/main/ap-iP1xIFfHz55jQVDczHZrSK) | 520 | 85.85 | 79.56 | 82.71 | Keep |
+| [Adaptive actor rate](https://modal.com/apps/nick-3/main/ap-ivHGXQIjdO7DEWmpAanWoC) | 560 | 81.29 | 76.22 | 78.75 | Discard |
+| [Equal family sampling](https://modal.com/apps/nick-3/main/ap-BY8d8N359Sm11IBDIWhZlW) | 560 | 82.04 | 76.59 | 79.31 | Discard |
+
+The same baseline at seed 0 in calibration scored 82.62 (last logged iteration 700). Separate
+clipping gained 1.59 against the proxy but only 0.09 against that repeat. The 1.25-point keep
+threshold can select a run because of variation in the baseline.
+
+**[Clipping repeat](https://modal.com/apps/nick-3/main/ap-D4pWul8Y4VM0koIZifMoPJ).** Ledger
+`20261220-021345-0d576d`, commit `61255683`. Same four seeds, warm scores and time budget as the
+calibration, with separate norm limits of 0.1 on the actor (including log standard deviation)
+and critic. All four runs logged through iteration 520. Scores improved on each seed.
+
+| Seed | Joint clipping | Separate clipping | Change |
+| ---: | ---: | ---: | ---: |
+| 0 | 82.62 | 82.73 | +0.11 |
+| 1 | 82.66 | 84.14 | +1.48 |
+| 2 | 81.32 | 82.94 | +1.62 |
+| 3 | 82.11 | 83.79 | +1.68 |
+| Mean | 82.18 | 83.40 | +1.22 |
+
+The standard score rose from 85.10 to 86.54 and stress from 79.26 to 80.26. General motion pass
+rate moved from 68.4% to 69.1%. The other pass rates were unchanged. The single-seed proxy
+cleared the 1.25-point keep threshold. The four-seed mean gain was slightly smaller. Use separate
+clipping as the tracking search default because all four pairs improved. Leave the standalone
+recipe unchanged. Compare at fixed update counts before attributing the whole effect to clipping.
+Logs and candidate patches are local under `runs/tracking/autoresearch-dccb57730e66/`.
+The harness records scores and discards the temporary policy artifacts.
+
 **Isolation.** Tracking and reactive use separate task locks, ledgers, Warp cache subdirectories,
 Modal apps and run logs. Both freeze all tracked simulator sources. Keep the tracking motion
 generator task-local while the reactive worktrees run on their pinned simulator. Launches share

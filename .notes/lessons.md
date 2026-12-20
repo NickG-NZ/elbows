@@ -2,6 +2,15 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-20: Repeat the same seed when comparing time-limited PPO runs
+
+Two 180-second L4 runs of the same SO-101 tracker at seed 0 scored 82.2917 after imitation.
+Their last logged PPO iterations were 700 and 520. The final policies scored 82.6209 and
+81.1152, a larger difference than twice the sample standard deviation of the four-seed pilot.
+A time budget measures throughput and learning together. Log update counts, compare matched
+seeds at the same number of updates for algorithm changes, and repeat a proxy win before
+attributing the gain to the proposed change.
+
 ## 2026-12-20: Check learning rate when fading imitation
 
 The SO-101 token policy lost tracking before the expert weight reached zero at an actor learning rate

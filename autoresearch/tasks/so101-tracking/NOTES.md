@@ -31,6 +31,11 @@ The keep threshold is 1.25 points, twice the observed standard deviation across 
 on `fcb6a09`. Promotion checks longer training with three seeds. The short proxy can reward a model that
 barely changes from imitation. Compare with the imitation-only controls in the research notes.
 
+The first search kept separate gradient norm limits of 0.1 for the actor and critic, with fixed
+learning rates of 1e-7 and 2e-5. The four-seed repeat scored 83.40 versus 82.18 for joint clipping.
+Adaptive actor rate and equal family sampling each scored below the baseline in a single trial.
+The time budget allows different numbers of updates, even on repeated runs with the same seed.
+
 The score is 100 times the mean per-step outcome reward, averaged equally over the four families.
 Each uses 64 distinct clips from a fresh motion library. Half use the training distribution.
 The other half combine fast timings, late continuations on multi-segment paths and per-joint
