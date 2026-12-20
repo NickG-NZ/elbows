@@ -56,13 +56,23 @@ run in this lane: main's is in the ledger (50.9) and the lane's bar is the globa
 - Sideways (global best 72.9, critic lane): FastSAC is at 63.6 with delta actions, 3-step returns, a dead zone on
   the output and an actor auxiliary regression of the exact object state (+4.2, tip 2 -> 8.8). It also found
   batch 8192 x 4 updates better than 32768 x 2.
+- 9e37e7e KEEP 59.0 +- 1.2 (+1.6; lane best, bar is 72.9): actor auxiliary regression of the exact object state,
+  coef 1, on the d124d0c behaviour. roll 44.2 +- 4.7 (fell 42%), tip 3.4, wobble 91.2, still 97.3, false int 0.9.
+  Curves 54.8/57.1/56.2/57.8 and 53.2/56.9/58.5/58.8: still the same shape, most of it by 20 min. Smaller gain than
+  in FastSAC (+4.2), and tip did not move (3.4 vs its 8.8).
+- Lane paused by Nick after this run (no progress towards the bar). Nothing is in flight.
 
 ## Current beliefs
-What makes FastTD3 work here at all (roll 30 -> 41-50, the arm staying at its start pose) is delta actions plus a
-penalty on the actor's squared output: without them an untrained critic's gradient pins every joint target at its
-bound within a few hundred updates and clamping then kills exploration. Absolute targets, 1- vs 3-step returns,
-gamma 0.97, noise 0.1-0.4 and a tanh-input penalty all end at roll ~30. Still 14 below the bar: roll 41-50 against
-PPO's ~80, tip 3 against ~11. Roll is limited by the number of updates (34-44k in 40 min, 39 ms each), not by data.
-Noisy worlds succeed half as often as quiet ones, so much of the buffer is an arm wandering on random-walk noise.
-Next: noise std_max 0.2 -> 0.1; then cheaper or more updates (narrower critic, smaller batch, more per step); then
-the critic lane's actor auxiliary state regression, and the tip share.
+After 13 runs: lane best 59.0 (9e37e7e) against a global best of 72.9 (critic lane, PPO). A held arm scores ~61,
+so FastTD3 here is still no better than doing nothing; the lane is paused.
+- Settled: (1) FastTD3 as the reference specifies it (absolute joint targets) runs every target to its bound within
+  a few hundred updates and never recovers (53). Delta actions plus a penalty on the squared output fix that; the
+  penalty alone or deltas alone do not. (2) More worlds (16384) steady wobble/still (+5). (3) The actor's auxiliary
+  prediction of the exact object state helps a little (+1.6). (4) No effect or worse: gamma 0.97, 1-step returns,
+  noise 0.1 vs 0.2, annealing the penalty to 0.1 (targets drift, roll falls).
+- The plateau: every delta-action variant reaches 55-57 by 20 min and stays there. Roll success in training sits
+  at 0.40-0.45 and tip at 0.03; the gap to PPO is roll (44 vs ~80) and tip (3 vs ~11). It is not time, exploration
+  noise, or the penalty.
+- Untried, in the order I would run them: batch 8192 with 8+ updates per step (FastSAC: more, smaller updates are
+  better; we do 34k updates in 40 min, it does 78k); a dead zone of 0.1 on the output (FastSAC +1.5); the critic
+  lane's per-scenario gamma and larger fall penalty; fewer tips among the training scenarios.
