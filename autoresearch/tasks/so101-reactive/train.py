@@ -37,6 +37,9 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 NUM_SCENARIOS = 4
+# The exact object state at the start of the critic observation's privileged part: position, velocity, angular
+# velocity, z and x axes.
+PRIVILEGED_STATE = 15
 # Where the policy observation holds the previous action.
 PREVIOUS_ACTION = slice(12, 18)
 SCENARIO_NAMES = ("roll", "tip", "wobble", "still")
@@ -66,6 +69,8 @@ class Config:
     target_entropy_per_dim: float = -2.0
     log_std_min: float = -5.0
     log_std_max: float = 0.0
+    # Weight of the actor's auxiliary prediction of the exact object state (it observes a delayed one); 0: off.
+    aux_coef: float = 1.0
     autotune_alpha: bool = False
     # The actor and critic work in changes of the joint targets: the environment's action is the previous action
     # (from the observation) plus this times the actor's output in [-1, 1], so holding still is output 0 and the
@@ -126,13 +131,17 @@ class Actor(nn.Module):
         self.net = trunk(obs_dim, (hidden, hidden // 2, hidden // 4))
         self.mean_head = nn.Linear(hidden // 4, act_dim)
         self.log_std_head = nn.Linear(hidden // 4, act_dim)
+        # For training only: the exact current object state (normalised) from the trunk's features.
+        self.aux_head = nn.Linear(hidden // 4, PRIVILEGED_STATE)
         for head in (self.mean_head, self.log_std_head):
             nn.init.zeros_(head.weight)
             nn.init.zeros_(head.bias)
 
     def forward(self, normalised: Tensor) -> tuple[Tensor, Tensor]:
         """The Gaussian's mean and log std before squashing, in float32."""
-        features = self.net(normalised)
+        return self.heads(self.net(normalised))
+
+    def heads(self, features: Tensor) -> tuple[Tensor, Tensor]:
         mean = self.mean_head(features).float()
         squashed = torch.tanh(self.log_std_head(features).float())
         log_std = self.log_std_min + 0.5 * (self.log_std_max - self.log_std_min) * (squashed + 1)
@@ -140,12 +149,17 @@ class Actor(nn.Module):
 
     def sample(self, normalised: Tensor) -> tuple[Tensor, Tensor]:
         """A reparameterised action in [-1, 1] and its log probability."""
-        mean, log_std = self(normalised)
+        action, log_prob, _ = self.sample_with_features(normalised)
+        return action, log_prob
+
+    def sample_with_features(self, normalised: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+        features = self.net(normalised)
+        mean, log_std = self.heads(features)
         dist = torch.distributions.Normal(mean, log_std.exp())
         raw_action = dist.rsample()
         action = torch.tanh(raw_action)
         log_prob = dist.log_prob(raw_action) - torch.log(1 - action.pow(2) + 1e-6)
-        return action, log_prob.sum(-1)
+        return action, log_prob.sum(-1), features
 
 
 class Critic(nn.Module):
@@ -346,11 +360,16 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
 
     def update_actor(batch: dict[str, Tensor]) -> Tensor:
         critic.requires_grad_(False)
+        critic_normalised = critic_norm(batch["critic_observation"])
         with autocast():
-            action, log_prob = actor.sample(actor.norm(batch["observation"]))
-            logits = critic(critic_norm(batch["critic_observation"]), action)
+            action, log_prob, features = actor.sample_with_features(actor.norm(batch["observation"]))
+            logits = critic(critic_normalised, action)
+            aux_prediction = actor.aux_head(features).float()
         q_value = critic.value(F.softmax(logits, dim=-1)).mean(0)
         actor_loss = (log_alpha.exp().detach() * log_prob - q_value).mean()
+        if config.aux_coef > 0:
+            exact_state = critic_normalised[:, obs_dim : obs_dim + PRIVILEGED_STATE]
+            actor_loss = actor_loss + config.aux_coef * (aux_prediction - exact_state).pow(2).mean()
         actor_optimiser.zero_grad(set_to_none=True)
         actor_loss.backward()
         actor_optimiser.step()
