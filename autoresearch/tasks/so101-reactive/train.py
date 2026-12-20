@@ -169,6 +169,21 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     observation, critic_observation = observation_dict["policy"], observation_dict["critic"]
     start = time.perf_counter()
     iteration = 0
+
+    def save(name: str = "policy.pt") -> None:
+        checkpoint = {
+            "state_dict": model.state_dict(),
+            "config": asdict(config),
+            "obs_dim": obs_dim,
+            "critic_dim": critic_dim,
+            "act_dim": task_env.ACTION_DIM,
+        }
+        torch.save(checkpoint, os.path.join(out_dir, name))
+
+    # Checkpoints for the harness's learning curve: every `checkpoint_min` minutes of training, as policy.pt's format.
+    checkpoint_min = float(os.environ.get("AR_CHECKPOINT_MIN", "10"))
+    os.makedirs(os.path.join(out_dir, "checkpoints"), exist_ok=True)
+    next_checkpoint = checkpoint_min
     while time.perf_counter() - start < budget_s:
         iteration += 1
         episode_success: list[Tensor] = []
@@ -254,17 +269,12 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 f"std {model.log_std.exp().mean().item():.3f}",
                 flush=True,
             )
+        minutes = (time.perf_counter() - start) / 60
+        if checkpoint_min > 0 and minutes >= next_checkpoint:
+            save(os.path.join("checkpoints", f"policy_t{int(next_checkpoint):03d}.pt"))
+            next_checkpoint += checkpoint_min
     env.close()
-    torch.save(
-        {
-            "state_dict": model.state_dict(),
-            "config": asdict(config),
-            "obs_dim": obs_dim,
-            "critic_dim": critic_dim,
-            "act_dim": task_env.ACTION_DIM,
-        },
-        os.path.join(out_dir, "policy.pt"),
-    )
+    save()
     print(f"trained {iteration} iterations in {(time.perf_counter() - start) / 60:.1f} min", flush=True)
 
 
