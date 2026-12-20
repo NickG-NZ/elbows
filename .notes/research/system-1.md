@@ -193,12 +193,6 @@ The simple feedforward controller still has the lowest joint error on the cubic 
 passes the nominal success test, so do not attribute the entire improvement over the previous unified
 actor to PPO. The narrower claim is better hand tracking after fine-tuning on this seed.
 
-**Next test.** Initialize from the guided motion actor. Add a separate encoder for fresh cylinder state
-and keep/pass intent with an initially zero contribution to commands. Retain nominal rehearsal on
-undisturbed clips, omit the action imitation penalty during intervention trials and test on paired rolls
-using the existing sustained object-and-reach score. Measure clean tracking throughout. A persistent
-action penalty on those trials could suppress the very departure we want to learn.
-
 To repeat, give the run a fresh name. The other configurations set `--ppo imitation_coef=0` with
 `--train-args`. The first also sets `--ppo freeze_imitation_norm=false --ppo max_minutes=6`.
 
@@ -209,6 +203,71 @@ run=runs/tracking/tracking-c78e6c2-4k-s0-guided
 uv run python elbows_learn/scripts/so101_tracking/evaluate.py --episodes 64 --seed 31 \
     imitation="$run/policy_imitation.pt" guided="$run/policy.pt" final="$run/policy_latest.pt"
 ```
+
+### Plan token and outcome-only tracking (2026-12-20)
+
+Nick's direction is to communicate the plan as a token and score the physical outcome. Expert command
+supervision can bootstrap learning, then fades away. The previous constant-supervision recipe remains
+available for comparison.
+
+**Interface.** `so101_tracking_token_ppo` exposes the existing continuous 64-value motion embedding.
+`MLPPolicy.encode_plan` takes ten desired joint position and velocity frames. `act_from_token` takes
+that token and a fresh ten-step state and command history. The encoder and actor both train. Recompute
+the token every 20 ms from a sliding preview in these tests. No quantization, reconstruction loss, WAM,
+vision, object goal or explicit switching logic. The actor still produces all six absolute commands.
+
+**Objective.** The task rewards measured gripper position (40%), orientation (30%) and opening (30%).
+Contact ends the episode with a penalty. The arm's joint posture, velocity and action changes have
+zero reward weight. Keep the earlier joint and settling diagnostics and success thresholds to make
+comparisons possible. After 2,000 supervised updates, linearly reduce the expert loss coefficient from
+10 over the first 120 PPO iterations. Iterations 121 through 360 use only PPO and stop collecting expert
+labels. Only evaluations during this phase can win checkpoint selection. This leaves 23,592,960
+outcome-only transitions. The 50 Hz input statistics stay fixed at their imitation values.
+
+**Two runs.** Seed 0, 4,096 worlds per L4, critic learning rate 2e-5, identical schedule and task.
+Local and volume directories start with `tracking-b394e7b-4k-s0-token-`.
+
+- [fade](https://modal.com/apps/nick-3/main/ap-jFv4QEYVrdJrWigi93v5PA) used actor rate 1.5e-6.
+  Success fell from 127/128 at iteration 60 to 0/128 by 120, before guidance ended.
+- [slow](https://modal.com/apps/nick-3/main/ap-EjVZ13LtzwSiOTkWlzwCig) used 1e-7, the new default.
+  All 18 periodic evaluations passed 127/128. The selected checkpoint is iteration 260.
+  The small actor step size may just delay drift. Check longer training and more seeds.
+
+**Held-out CPU replay.** Same full motion libraries as the earlier test. At each of the original 64
+still-cylinder starts, repeat with only the requested pan displacement reversed. A pair passes if
+both original and reflected references meet the existing sustained success test. The final slow
+policy's mean hand RMSE improved about 18% over the warm start while joint RMSE increased about 28%.
+The tests establish plan following in free space. They do not establish reactive intervention.
+
+| Policy | Clips | Hand (mm) | Rotation (deg) | Joints (rad) | Both plans | Original reach RMSE (rad) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Imitation only | 256/256 | 10.1 | 3.05 | 0.0213 | 64/64 | 0.0244 |
+| Fade, final | 0/256 | 95.4 | 8.87 | 0.3260 | 0/64 | 0.2886 |
+| Slow, selected | 256/256 | 7.8 | 2.48 | 0.0238 | 64/64 | 0.0213 |
+| Slow, final | 256/256 | 8.3 | 2.49 | 0.0273 | 64/64 | 0.0236 |
+
+```sh
+run=runs/tracking/tracking-b394e7b-4k-s0-token-slow
+uv run python elbows_learn/scripts/so101_tracking/evaluate.py --episodes 64 --seed 31 --paired \
+    warm="$run/policy_imitation.pt" best="$run/policy.pt" final="$run/policy_latest.pt"
+```
+
+**Autoresearch.** The [tracking task](../../autoresearch/tasks/so101-tracking/NOTES.md) scores
+the final policy on fresh motion banks with equal family weights. The continuous outcome score avoids
+the ceiling on clip pass rate. Using the visible seed on CPU, the warm start scored 86.56/100 and the
+slow final policy scored 89.66/100. These scores use the fixed 360-iteration experiment above.
+
+The [first proxy run](https://modal.com/apps/nick-3/main/ap-ujdtta77Wwb4PLUskgVAV2) on commit
+`8eb321ac` scored **90.282/100** on the visible evaluation, with 255/256 clips passing the diagnostic
+thresholds. Local ledger ID `20261220-010718-9b2e91`, task version `d03976d40326`. This was an
+independent single-seed run with 180 seconds of PPO and at least 440 iterations after the fade.
+The harness kept the first result as its baseline. No autonomous lanes have been launched.
+Measure seed variance before treating the provisional 0.5-point improvement threshold as reliable.
+
+**Next reactive test.** Start from the outcome-only checkpoint, add fresh cylinder state and keep/pass
+intent to the decoder, and pair rolls using the existing sustained object-and-reach score. Keep the
+plan available while testing whether the controller can leave it to save the cylinder and finish.
+Use nominal rehearsal to monitor forgetting. Keep imitation off during the reactive task.
 
 ### From state to learned perception
 

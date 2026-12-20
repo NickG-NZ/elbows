@@ -2,6 +2,14 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-20: Check learning rate when fading imitation
+
+The SO-101 token policy lost tracking before the expert weight reached zero at an actor learning rate
+of 1.5e-6. With the same schedule and critic rate, an actor rate of 1e-7 preserved tracking over 240
+outcome-only iterations on one seed. Compare physical errors with the saved warm start. Pass rate alone
+missed the tradeoff between closer hand tracking and larger joint error. Check the last policy after
+the fade, since a best checkpoint during supervision cannot demonstrate retention.
+
 ## 2026-12-20: Evaluate a cloned tracker before and throughout PPO
 
 On SO-101, a motion follower cloned from servo feedforward still passed 127 of 128 nominal clips after
