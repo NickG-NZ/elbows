@@ -95,6 +95,10 @@
 - 142d8ee0 discard 65.7+-0.2: initial action std 0.15 on gamma 0.98 base. Roll 66.8, tip 10.8: worse.
 - Plumbing: checkpoint every $AR_CHECKPOINT_MIN min for learning curves (program.md rule), on the gamma 0.98 base.
 
+- 7a4ce8a7 discard 70.69+-0.8: tip-heavy shares (roll .35 tip .5 wobble .1 still .05) on gamma 0.98. Tip 24.5 (base
+  24.2), roll 73.2: more tip data doesn't help tips. Curve: 48/50 at 10 min, 51/53 at 20, 67/69 at 30, 71 at 40:
+  flat 10-20 min (std too high for a still arm), still rising steeply at the end. The budget binds.
+
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
 1 seed) are not comparable. Bar for my first new-setting run: 61.4, else revert train.py to main's baseline.
