@@ -104,6 +104,28 @@ lane's commit `0e5b814b` on `ar/so101-reactive/critic`.
 - **Trained weights are not kept.** Modal runs return only scores; to get a lane's policy, retrain its commit (one
   seed, 40 min, about $1).
 
+## Righting baseline (2026-12-20)
+
+Nick wants tips put back upright, not just caught. Measured on the size lane's best (1558fffa, retrained on seed 0,
+score 73.3; 1,024 starts, 246 tips):
+
+| Tip outcome | Share of tips |
+|---|---|
+| Success under version 2's rule (axis within 70°, at rest, arm still) | 27.6% |
+| Final tilt under 30° | 8.5% |
+| Final tilt under 10° | 0.4% |
+| Final tilt under 10° and arm not touching | **0%** |
+
+- 88% of successes still touch the arm at the end (propped); their final tilt has quartiles 28/36/45°. Only 12% show
+  any push back toward upright.
+- Success by object height: 12-24 cm 7%, 24-36 cm 37%, 36-48 cm 33%, 48-62 cm 34%.
+- Videos (local): `runs/reactive/best_policy_videos/`.
+
+Proposed, **not approved or started**: a righting task as a subclass in `elbows_learn/scripts/so101_reactive/righting/`
+(outside the frozen files); success = axis within 10°, at rest, arm not touching; 6 s episodes; an upright reward term
+plus a bonus for standing free; warm start from the best policy; a second variant that starts from propped states.
+Two tip-only runs on Modal, about $6-8.
+
 ## What's next
 
 Hill-climbing version 2 further is likely worth a point or two. The bigger levers, none started:
@@ -113,3 +135,19 @@ Hill-climbing version 2 further is likely worth a point or two. The bigger lever
   required for tip success ([overview](../overview.md), "Planned: task version 3").
 - One promotion combining the best pieces: separate critics, the bigger critic, TF32, γ per scenario and the fall
   penalty.
+
+## Continuing this work
+
+- **State at handoff (2026-12-20):** all seven lanes are stopped with notebooks written and branches pushed. Nothing
+  is training. Spend so far is about $370 of a ~$1k Modal budget. Ask Nick before any training run.
+- **Best policy:** `0e5b814b` on `ar/so101-reactive/critic` (its `train.py` is the recipe). No weights are stored;
+  `autoresearch/scripts/retrain.py so101-reactive <commit> <out_dir>` retrains one seed and saves `policy.pt`.
+- **Restarting lanes:** `autoresearch/scripts/launch.sh [--model <model>] so101-reactive <lane>[:<focus>]`. Lanes
+  cannot merge `main` at present: later commits changed `elbows_sim`, which the task lock hashes, so the harness
+  rejects them. Re-lock together with version 3 (new task version, new baseline).
+- **Decisions waiting on Nick:** the righting runs above; implementing version 3; the BC warm start for tips; the YAM
+  run to 320 min; a 6-DoF SO-101 simulation; early stopping on checkpoint curves (held off); saving trained policies
+  from harness runs.
+- **Read first:** this file, [tip-ceiling.md](tip-ceiling.md), [reactive-teacher.md](reactive-teacher.md), the
+  version-3 plan in [overview](../overview.md), then `autoresearch/program.md` and
+  `autoresearch/tasks/so101-reactive/NOTES.md`.

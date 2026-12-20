@@ -222,6 +222,14 @@ new baseline from the then-best `train.py`).
   propped on it. Version 3's tip success: the object stands upright on its base again (axis within ~10 deg, at rest,
   not touching the arm) by the episode's end, with time to push it back; a prop is an intermediate step for
   shaping, not success. This folds step 5 (righting) into the tip scenario for objects still in reach.
+- **Wider friction** (Nick, 2026-12-20, after SuperSONIC's static U[0.3, 1.6], dynamic U[0.3, 1.2], restitution
+  U[0, 0.5]). Version 2 draws object sliding friction U[0.2, 1.0], robot links U[0.25, 0.5], a standing object's base
+  U[0.6, 1.0], rolling U[1e-4, 4e-4] m, and contact damping ratio U[0.3, 1.0] (MuJoCo's stand-in for restitution,
+  roughly 0 to 0.3; lower ratios are unstable). MuJoCo has one coefficient per contact and takes the larger of the two
+  surfaces, with the table set to 0.1. Version 3: object U[0.2, 1.3]; robot U[0.25, 1.0] if the gripper may get grip
+  pads; bounce unchanged. Our top end under-represents grippy objects, which matters most for tips and righting (the
+  object rests on one contact against the arm). Better still, measure a few test objects (tilt the table until they
+  slide; the tangent of the angle is the coefficient) and centre the range on that.
 - Expect scores to drop; the starts that were easy (arm already beside the object) become a minority.
 
 ### Open questions before version 3 (2026-12-19)
