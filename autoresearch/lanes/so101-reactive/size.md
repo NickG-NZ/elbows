@@ -209,6 +209,13 @@ iterations for free on plain PPO).
   neutral on the score (third time: +1.3, 0.0, +0.2). Worth adopting as plumbing by whoever merges.
 - Next: spend TF32's speed on the critic (1024-512-256 on the privileged observation), actor unchanged.
 
+- 1558fffa keep 73.72 +- 0.00 (+2.08 over lane best 71.64; global best; new lane bar 75.2): critic 1024-512-256
+  (actor 512-512-256) + TF32 on the critic lane's best 0e5b814b. roll 78.5, tip 28.5 (fell 70), wobble 90.4, still
+  97.5, false int. 1.0; ~408 iterations. Honest size of the effect: +0.8 over its base (72.9) and +0.65 over TF32
+  alone (73.07), both inside the 1.5 noise bar; the two seeds agree to 0.01. Consistent with earlier: a bigger
+  critic was +0.6 twice on the 69.7 base. Small but repeatable gain from critic capacity.
+- Next: a bigger critic still (1024-1024-512) on this.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
