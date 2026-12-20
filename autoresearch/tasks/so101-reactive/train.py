@@ -41,8 +41,7 @@ class Config:
     ent_coef: float = 0.001
     vf_coef: float = 0.5
     max_grad_norm: float = 1.0
-    actor_hidden: tuple[int, ...] = (512, 512, 512, 512)
-    critic_hidden: tuple[int, ...] = (256, 256, 256, 256)
+    hidden: tuple[int, ...] = (256, 256, 256, 256)
     init_log_std: float = -1.0
     aux_coef: float = 0.1  # weight of the actor's auxiliary prediction of the exact object state
 
@@ -73,7 +72,7 @@ def mlp(inputs: int, hidden: tuple[int, ...], outputs: int, out_gain: float) -> 
     layers: list[nn.Module] = []
     width = inputs
     for size in hidden:
-        layers += [nn.Linear(width, size), nn.LayerNorm(size), nn.SiLU()]
+        layers += [nn.Linear(width, size), nn.LayerNorm(size), nn.ELU()]
         width = size
     layers.append(nn.Linear(width, outputs))
     for layer in layers:
@@ -89,14 +88,14 @@ class ActorCritic(nn.Module):
         super().__init__()
         self.norm = RunningNorm(obs_dim)
         self.critic_norm = RunningNorm(critic_dim)
-        self.actor = mlp(obs_dim, config.actor_hidden, act_dim, out_gain=0.01)
+        self.actor = mlp(obs_dim, config.hidden, act_dim, out_gain=0.01)
         # One value head per scenario; the training loop selects it with the scenario label (critic only).
         # The critic sees the "critic" observation (exact object state, size, mass and scenario).
-        self.critic = mlp(critic_dim, config.critic_hidden, NUM_SCENARIOS, out_gain=1.0)
+        self.critic = mlp(critic_dim, config.hidden, NUM_SCENARIOS, out_gain=1.0)
         self.log_std = nn.Parameter(torch.full((act_dim,), config.init_log_std))
         # For training only: from the actor's last hidden layer, predict the exact current object state (the policy
         # observes it delayed and noisy), so the actor learns to estimate where the object is and how it moves.
-        self.aux_head = nn.Linear(config.actor_hidden[-1], PRIVILEGED_STATE)
+        self.aux_head = nn.Linear(config.hidden[-1], PRIVILEGED_STATE)
         self.state_norm = RunningNorm(PRIVILEGED_STATE)
 
     def dist(self, x: Tensor) -> torch.distributions.Normal:
