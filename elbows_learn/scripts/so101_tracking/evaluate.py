@@ -38,10 +38,15 @@ class Playback:
 
 
 @torch.no_grad()
-def clean_reach(env: TaskEnv, seed: int, name: str, policy: MLPPolicy | None) -> dict[str, float]:
+def clean_reach(
+    env: TaskEnv, seed: int, name: str, policy: MLPPolicy | None, *, reverse_pan: bool = False
+) -> dict[str, Tensor]:
     """Translate a cubic plan to the tracking observation without giving the actor cylinder state."""
     task, sim = env.task, env.sim
     env.reset(seed=seed)
+    if reverse_pan:
+        # Identical physics and initial history. Change only the requested pan displacement.
+        task.end[:, 0] = 2 * task.start[:, 0] - task.end[:, 0]
     dt = sim.control_dt
     # Sample once at reset. Centred differences provide qdot for the actor and qddot for feedforward.
     path = torch.stack([task.reference(i) for i in range(-1, task.max_episode_steps + max(PREVIEW) + 2)])
@@ -60,17 +65,19 @@ def clean_reach(env: TaskEnv, seed: int, name: str, policy: MLPPolicy | None) ->
             state = torch.cat([sim.joint_pos(), sim.joint_vel(), task.previous_action], -1)[:, None]
             history = state.expand(-1, HISTORY, -1) if history is None else torch.cat([state, history[:, :-1]], 1)
             preview = motion[tick + offsets].transpose(0, 1)
-            action = policy.act({"policy": torch.cat([preview.flatten(1), history.flatten(1)], 1)})
+            token = policy.encode_plan(preview.flatten(1))
+            action = policy.act_from_token(token, history.flatten(1))
         result = env.step(action)
         if result.truncated.any():
             raise RuntimeError("Simulator failure invalidated the paired evaluation")
-    return {k: v.float().mean().item() for k, v in result.info["episode"].items()}
+    return result.info["episode"]
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--episodes", type=int, default=64)
     parser.add_argument("--seed", type=int, default=31)
+    parser.add_argument("--paired", action="store_true", help="repeat the same clean starts with opposite pan plans")
     parser.add_argument("policies", nargs="*", help="NAME=CHECKPOINT")
     args = parser.parse_args()
     if not 1 <= args.episodes <= 128:
@@ -106,12 +113,20 @@ def main() -> None:
     reach = So101ReactiveExecution(scenario="still")
     env = TaskEnv(reach, make_sim("mujoco", reach.scene, args.episodes, "cpu"))
     try:
-        print("controller       original reach   success   touched   rad RMS")
+        print(
+            "controller       original reach   success   touched   rad RMS" + ("   both plans" if args.paired else "")
+        )
         for name, policy in policies.items():
-            stats = clean_reach(env, args.seed, name, policy)
+            results = clean_reach(env, args.seed, name, policy)
+            stats = {k: v.float().mean().item() for k, v in results.items()}
+            paired = ""
+            if args.paired:
+                opposite = clean_reach(env, args.seed, name, policy, reverse_pan=True)
+                both = results["success"].bool() & opposite["success"].bool()
+                paired = f" {both.float().mean().item():12.1%}"
             print(
                 f"{name:17s}                {stats['success']:8.1%} {stats['touched']:9.1%}"
-                f" {stats['tracking_rmse']:9.4f}",
+                f" {stats['tracking_rmse']:9.4f}{paired}",
                 flush=True,
             )
     finally:

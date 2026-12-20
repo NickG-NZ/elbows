@@ -53,6 +53,18 @@ class PPOConfig:
     freeze_imitation_norm: bool = False
     # Weight on summed squared error to expert commands during PPO, in normalised action units.
     imitation_coef: float = 0.0
+    # Linear fade over this many PPO updates. Zero keeps the weight constant.
+    imitation_fade_iterations: int = 0
+    # Optional separate critic rate for fine-tuning a pretrained actor.
+    critic_lr: float | None = None
+
+    def imitation_weight(self, iteration: int) -> float:
+        """One-based PPO iteration. The first update after the fade uses no expert labels."""
+        if self.imitation_fade_iterations == 0:
+            return self.imitation_coef
+        if self.imitation_fade_iterations < 0:
+            raise ValueError("imitation_fade_iterations must be nonnegative")
+        return self.imitation_coef * max(0.0, 1.0 - (iteration - 1) / self.imitation_fade_iterations)
 
 
 class RunningNorm(nn.Module):
@@ -71,8 +83,8 @@ class RunningNorm(nn.Module):
         self.var = (self.var * self.count + b_var * b_n + delta**2 * self.count * b_n / total) / total
         self.count = total
 
-    def forward(self, x: Float[Tensor, "batch dim"]) -> Float[Tensor, "batch dim"]:
-        return ((x - self.mean) / torch.sqrt(self.var + self.eps)).clamp(-10, 10)
+    def forward(self, x: Float[Tensor, "batch dim"], features: slice = slice(None)) -> Float[Tensor, "batch dim"]:
+        return ((x - self.mean[features]) / torch.sqrt(self.var[features] + self.eps)).clamp(-10, 10)
 
 
 def mlp(
@@ -104,9 +116,11 @@ class MotionActor(nn.Module):
         self.decoder = mlp(128, hidden, act_dim, 0.01, nn.SiLU)
 
     def forward(self, x: Tensor) -> Tensor:
-        motion = self.motion(x[:, : self.motion_dim])
-        history = self.history(x[:, self.motion_dim :])
-        return self.decoder(torch.cat([motion, history], -1))
+        token = self.motion(x[:, : self.motion_dim])
+        return self.decode(token, x[:, self.motion_dim :])
+
+    def decode(self, token: Tensor, history: Tensor) -> Tensor:
+        return self.decoder(torch.cat([token, self.history(history)], -1))
 
 
 class ActorCritic(nn.Module):
@@ -146,6 +160,22 @@ class MLPPolicy:
     @torch.no_grad()
     def act(self, obs: dict[str, Float[Tensor, "num_envs obs_dim"]]) -> Float[Tensor, "num_envs act_dim"]:
         return self.model.actor(self.model.norm(obs[self.obs_key])).clamp(-1, 1)
+
+    @torch.no_grad()
+    def encode_plan(self, plan: Tensor) -> Tensor:
+        """Convert the raw motion preview to a continuous token independent of measured state."""
+        actor = self.model.actor
+        if not isinstance(actor, MotionActor):
+            raise TypeError("This policy has no motion encoder")
+        return actor.motion(self.model.norm(plan, slice(None, actor.motion_dim)))
+
+    @torch.no_grad()
+    def act_from_token(self, token: Tensor, history: Tensor) -> Tensor:
+        """Decode a supplied plan token with the latest raw proprioception history."""
+        actor = self.model.actor
+        if not isinstance(actor, MotionActor):
+            raise TypeError("This policy has no motion decoder")
+        return actor.decode(token, self.model.norm(history, slice(actor.motion_dim, None))).clamp(-1, 1)
 
     def reset(self, env_ids: Int[Tensor, " num_ids"] | None = None) -> None:
         pass

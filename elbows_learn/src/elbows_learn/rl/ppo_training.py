@@ -163,6 +163,7 @@ def update(
     advantages: Float[Tensor, "rollout_steps num_envs"],
     returns: Float[Tensor, "rollout_steps num_envs"],
     cfg: PPOConfig,
+    imitation_weight: float,
 ) -> dict[str, float] | None:
     """PPO's clipped update over the rollout. Averages of its diagnostics, or None if a loss was non-finite (the
     update that would have used it is skipped)."""
@@ -204,7 +205,7 @@ def update(
             loss = pg_loss + cfg.vf_coef * vf_loss - cfg.ent_coef * entropy
             if expert is not None:
                 imitation = (dist.mean - expert[index]).square().sum(-1).mean()
-                loss = loss + cfg.imitation_coef * imitation
+                loss = loss + imitation_weight * imitation
                 totals["imitation_loss"] += imitation.item()
             if not torch.isfinite(loss):
                 return None
@@ -298,19 +299,29 @@ def train_ppo(
         if checkpoint is not None:
             checkpoint(MLPPolicy(model, cfg.obs_key), "imitation")
             model.train()
-    optimizer = torch.optim.Adam(model.parameters(), lr=cfg.lr)
+    if cfg.critic_lr is None:
+        optimizer = torch.optim.Adam(model.parameters(), lr=cfg.lr)
+    else:
+        optimizer = torch.optim.Adam(
+            [
+                {"params": [*model.actor.parameters(), model.log_std]},
+                {"params": model.critic.parameters(), "lr": cfg.critic_lr},
+            ],
+            lr=cfg.lr,
+        )
     rollout = Rollout.allocate(cfg.rollout_steps, env.num_envs, obs_dim, act_dim, device, mirror=cfg.mirror)
     if cfg.imitation_coef:
         rollout.expert_actions = torch.empty_like(rollout.actions)
     best = BestPolicy(cfg.patience)
     evaluating = evaluate is not None and cfg.eval_every > 0
 
-    def run_evaluation(row: dict) -> None:
+    def run_evaluation(row: dict, eligible: bool) -> None:
         assert evaluate is not None
         stats = evaluate(MLPPolicy(model, cfg.obs_key))
         model.train()
         row |= {f"eval_{key}": round(value, 4) for key, value in stats.items()}
-        improved = best.offer(stats, model)
+        # With a scheduled fade, a teacher-assisted checkpoint cannot win or consume patience.
+        improved = eligible and best.offer(stats, model)
         row["eval_best"] = improved
         if checkpoint is not None:
             checkpoint(MLPPolicy(model, cfg.obs_key), "latest")
@@ -326,11 +337,16 @@ def train_ppo(
     iterations = max(1, cfg.total_steps // (cfg.rollout_steps * env.num_envs))
     start = time.perf_counter()
     for iteration in range(1, iterations + 1):
+        weight = cfg.imitation_weight(iteration)
+        if not weight:
+            rollout.expert_actions = None
         obs, episode_stats = collect(env, model, rollout, obs, cfg)
         advantages, returns = advantages_and_returns(model, rollout, obs[cfg.obs_key], cfg)
         steps = iteration * cfg.rollout_steps * env.num_envs
         row: dict = {"iter": iteration, "steps": steps, "sps": int(steps / (time.perf_counter() - start))}
-        diagnostics = update(model, optimizer, rollout, advantages, returns, cfg)
+        if cfg.imitation_coef:
+            row["imitation_coef"] = weight
+        diagnostics = update(model, optimizer, rollout, advantages, returns, cfg, weight)
         if diagnostics is None:
             row["stop"] = "non-finite loss"
             log(row)
@@ -339,12 +355,14 @@ def train_ppo(
         row["explained_var"] = round(explained_variance(rollout.values, returns), 4)
         row["std"] = round(model.log_std.exp().mean().item(), 3)
         row["lr"] = float(f"{optimizer.param_groups[0]['lr']:.3g}")
+        if cfg.critic_lr is not None:
+            row["critic_lr"] = float(f"{optimizer.param_groups[1]['lr']:.3g}")
         row["minutes"] = round((time.perf_counter() - start) / 60, 2)
         row |= {f"ep_{key}": round(torch.cat(values).mean().item(), 3) for key, values in episode_stats.items()}
         out_of_time = cfg.max_minutes is not None and time.perf_counter() - start > cfg.max_minutes * 60
         last = iteration == iterations or out_of_time
         if evaluating and (iteration % cfg.eval_every == 0 or last):
-            run_evaluation(row)
+            run_evaluation(row, eligible=not cfg.imitation_fade_iterations or weight == 0)
         if best.plateaued:
             row["stop"] = "plateau"
             log(row)

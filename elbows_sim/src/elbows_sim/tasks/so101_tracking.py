@@ -21,10 +21,13 @@ class So101Tracking(Task):
     instruction = "track the requested motion with the arm and gripper"
     max_episode_steps = STEPS
 
-    def __init__(self, *, family: str = "mixed", motion_seed: int = 0, random_start: bool = True):
+    def __init__(
+        self, *, family: str = "mixed", motion_seed: int = 0, random_start: bool = True, outcome_only: bool = False
+    ):
         if family != "mixed" and family not in FAMILIES:
             raise ValueError(f"Expected mixed or one of {FAMILIES}, got {family!r}")
         self.family, self.motion_seed, self.random_start = family, motion_seed, random_start
+        self.outcome_only = outcome_only
         robot = so101_robot(None, "actuators_robotd.toml", self_collision=True)
         self.scene = SceneSpec(
             name="so101_tracking",
@@ -99,18 +102,26 @@ class So101Tracking(Task):
         angle = ((trace - 1) / 2).clamp(-1, 1).acos()
         speed = self.bank.speed[self.clip, self.tick]
         sigma = 0.01 + 0.09 * ((speed - 0.05) / 0.05).clamp(0, 1)
-        smooth = (action - self.history[:, 0, 12:]).square().sum(-1)
+        previous = self.history[:, 0, 12:]
         self.history = self.history.roll(1, dims=1)
         self.history[:, 0] = torch.cat([q, dq, action], -1)
         self.sums += torch.stack([err.square().mean(-1), distance_sq, angle.square(), torch.ones_like(angle)], -1)
         settled = (err.abs().amax(-1) < 0.12) & (dq.norm(dim=-1) < 0.3)
         self.hold = (self.hold + 1) * settled
+        opening = torch.exp(-(err[:, 5] / 0.10).square())
+        position = torch.exp(-distance_sq / sigma.square())
+        orientation = torch.exp(-(angle / 0.22).square())
+        if self.outcome_only:
+            # Score the realised tool pose and jaw opening. Joint posture, speed and the
+            # command itself are not targets here. Keep the original metrics for comparison.
+            return 0.4 * position + 0.3 * orientation + 0.3 * opening - 5.0 * self.contact
+        smooth = (action - previous).square().sum(-1)
         return (
             0.35 * torch.exp(-(err[:, :5] / 0.16).square()).mean(-1)
-            + 0.15 * torch.exp(-(err[:, 5] / 0.10).square())
+            + 0.15 * opening
             + 0.15 * torch.exp(-((dq - velocity) / 0.8).square()).mean(-1)
-            + 0.20 * torch.exp(-distance_sq / sigma.square())
-            + 0.15 * torch.exp(-(angle / 0.22).square())
+            + 0.20 * position
+            + 0.15 * orientation
             - 0.10 * smooth
             - 5.0 * self.contact
         )

@@ -155,3 +155,45 @@ def test_motion_imitation_then_ppo(tmp_path):
         assert action.isfinite().all() and not torch.equal(initial.act(obs), action)
     finally:
         env.close()
+
+
+def test_plan_token_and_imitation_fade(tmp_path):
+    from elbows_learn.rl.recipes import RECIPES
+
+    torch.manual_seed(0)
+    recipe = RECIPES["so101_tracking_token_ppo"]
+    task = dataclasses.replace(recipe, task_kwargs={**recipe.task_kwargs, "family": "general"}).make_task()
+    env = TaskEnv(task, make_sim("mujoco", task.scene, 4, "cpu"))
+    try:
+        assert task.outcome_only
+        cfg = dataclasses.replace(
+            recipe.ppo,
+            total_steps=4 * 4 * 8,
+            rollout_steps=8,
+            minibatches=2,
+            imitation_updates=2,
+            imitation_fade_iterations=2,
+            eval_every=1,
+        )
+        rows = []
+        scores = iter([1.0, 0.95, 0.8, 0.7])
+        result = train_ppo(
+            env,
+            cfg,
+            rows.append,
+            evaluate=lambda _: {"success": next(scores)},
+            checkpoint=lambda policy, name: policy.save(tmp_path / name),
+        )
+        assert [r["imitation_coef"] for r in rows] == [10.0, 5.0, 0.0, 0.0]
+        assert ["imitation_loss" in r for r in rows] == [True, True, False, False]
+        assert [r["eval_best"] for r in rows] == [False, False, True, False]
+        assert result.best_eval == {"success": 0.8}
+        policy, _ = MLPPolicy.load(tmp_path / "best")
+        obs = env.reset()
+        motion, history = obs["policy"][:, : cfg.motion_dim], obs["policy"][:, cfg.motion_dim :]
+        token = policy.encode_plan(motion)
+        assert token.shape == (4, 64)
+        torch.testing.assert_close(policy.act_from_token(token, history), policy.act(obs))
+        assert not torch.equal(policy.act_from_token(token.roll(1, 0), history), policy.act(obs))
+    finally:
+        env.close()

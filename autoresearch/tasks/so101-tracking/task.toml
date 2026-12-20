@@ -1,0 +1,34 @@
+[task]
+description = "SO-101 nominal tracking from a continuous plan token after expert supervision fades out"
+editable = ["train.py"]
+frozen = ["env.py", "eval.py"]
+
+[run]
+train = "python train.py"
+eval = "python eval.py"
+
+[metric]
+name = "tracking_score"
+goal = "max"
+# Provisional until the noise profile has been measured.
+min_improvement = 0.5
+
+[profiles.proxy]
+budget_s = 180
+timeout_s = 900
+seeds = 1
+
+[profiles.noise]
+budget_s = 180
+timeout_s = 900
+seeds = 4
+
+[profiles.promote]
+budget_s = 600
+timeout_s = 1350
+seeds = 3
+
+[compute]
+backend = "modal"
+gpu = "L4"
+packages = ["elbows_sim/src/elbows_sim", "elbows_learn/src/elbows_learn"]

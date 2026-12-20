@@ -70,3 +70,18 @@ def test_feedforward_tracks_full_clips(family):
         assert stats["hand_mm"].mean() < 25
     finally:
         env.close()
+
+
+def test_outcome_reward_is_independent_of_command_and_reference_arm_posture(env):
+    task = env.task
+    task.outcome_only = True
+    env.reset()
+    action = torch.ones(env.num_envs, 6)
+    reward = task.reward(env.sim, action)
+    # Keep the requested tool transform and opening fixed. Changing the arm reference
+    # and velocity targets may change diagnostic errors but cannot change the reward.
+    task.bank.reference[:, 0, :5] += 1
+    task.bank.reference[:, 0, 6:] += 2
+    torch.testing.assert_close(task.reward(env.sim, -action), reward)
+    task.bank.reference[:, 0, 5] += 0.4
+    assert (task.reward(env.sim, action) < reward).all()
