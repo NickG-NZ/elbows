@@ -69,6 +69,10 @@ per step, actor every 2nd, ...). Deliberate differences:
 - 4691cf0 discard 57.5 (63.4, 51.5): extra fall penalty 10 for tips at gamma 0.99. Tips 13.9 in one seed, the
   other lost wobble/still.
 - a5c339a discard 64.3 (63.8, 64.9): gamma 0.97. Same as 0.98 within noise; tip 6.2.
+- afdf028 discard 63.6 (68.4, 58.9): extra tip fall penalty 10 at gamma 0.98. tip 16.0 (21.2 and 10.9), but seed 1
+  lost roll (49) and some wobble/still. Seed 0's curve 58.5/64.6/65.0/69.4.
+- 971d3d7 discard 55.3: delta scale 0.2 with the dead zone (at gamma 0.98, aux, 3-step). roll 38, tip 0.7. Finer
+  target changes are better now, the opposite of what faster servo saturation would predict.
 
 ## Current beliefs
 After 20 runs: best 63.6 (aux; probably a lucky seed pair, since four variants on it scored 59-61) vs the 72.9
