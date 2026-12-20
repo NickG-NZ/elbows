@@ -42,7 +42,7 @@ class Config:
     lr: float = 1e-3
     desired_kl: float = 0.01
     lr_bounds: tuple[float, float] = (1e-5, 1e-2)
-    ent_coef: float = 0.0  # no entropy bonus: scores fell steadily as it rose (0.001 67, 0.0025 64, 0.005 41), and noise blocks rest
+    ent_coef: float = 0.001
     vf_coef: float = 0.5
     max_grad_norm: float = 1.0
     hidden: tuple[int, ...] = (512, 512, 256)
@@ -101,7 +101,9 @@ class ActorCritic(nn.Module):
         # For training only: from the actor's last hidden layer, predict the exact current object state (the policy
         # observes it delayed and noisy), so the actor learns to estimate where the object is and how it moves.
         # A hidden layer of its own, so the actor's features needn't encode the state linearly.
-        self.aux_head = nn.Sequential(nn.Linear(config.hidden[-1], 256), nn.ELU(), nn.Linear(256, 2 * PRIVILEGED_STATE))
+        self.aux_head = nn.Sequential(
+            nn.Linear(config.hidden[-1], 256), nn.ELU(), nn.Linear(256, 2 * PRIVILEGED_STATE + 1)
+        )
         self.state_norm = RunningNorm(PRIVILEGED_STATE)
 
     def dist(self, x: Tensor) -> torch.distributions.Normal:
@@ -271,9 +273,13 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 ) = (x[index] for x in flat)
                 dist, aux = model.dist_and_aux(obs_b)
                 current_error = (aux[:, :PRIVILEGED_STATE] - state_b).pow(2).mean(-1)
-                future_error = (aux[:, PRIVILEGED_STATE:] - future_b).pow(2).mean(-1)
+                future_error = (aux[:, PRIVILEGED_STATE : 2 * PRIVILEGED_STATE] - future_b).pow(2).mean(-1)
                 future_loss = (future_error * future_valid_b).sum() / future_valid_b.sum().clamp(min=1)
-                aux_loss = current_error.mean() + future_loss
+                # The actor's features also predict the return the privileged critic is fitted to (standardised per
+                # minibatch): how this episode will go, which the critic knows from the scenario and exact state.
+                return_target = (ret_b - ret_b.mean()) / (ret_b.std() + 1e-8)
+                return_error = (aux[:, -1] - return_target).pow(2).mean()
+                aux_loss = current_error.mean() + future_loss + return_error
                 log_ratio = dist.log_prob(act_b).sum(-1) - old_log_prob
                 ratio = log_ratio.exp()
                 adv_b = (adv_b - adv_b.mean()) / (adv_b.std() + 1e-8)
