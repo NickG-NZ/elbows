@@ -46,7 +46,7 @@ class Config:
     vf_coef: float = 0.5
     max_grad_norm: float = 1.0
     hidden: tuple[int, ...] = (512, 512, 256)  # the actor
-    critic_hidden: tuple[int, ...] = (1024, 1024, 512)
+    critic_hidden: tuple[int, ...] = (1024, 512, 256)
     init_log_std: float = -1.0
     aux_coef: float = 0.1  # weight of the actor's auxiliary prediction of the exact object state
     aux_horizon: int = 10  # steps ahead (0.2 s) of the auxiliary future object state

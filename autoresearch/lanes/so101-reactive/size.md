@@ -216,6 +216,11 @@ iterations for free on plain PPO).
   critic was +0.6 twice on the 69.7 base. Small but repeatable gain from critic capacity.
 - Next: a bigger critic still (1024-1024-512) on this.
 
+- 21877a87 discard 72.63 +- 0.18 (-1.1): critic 1024-1024-512 + TF32. ~360 iterations (-12%); roll 75.3, tip 28.1.
+  Curve at 30 min ~62 vs ~68 for 1024-512-256: slower, same shape. The critic's useful size at 40 min is
+  1024-512-256; more costs iterations.
+- Next: promote the lane best 1558fffa (80 min x 3 seeds), since it is the global best and its margin is small.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
