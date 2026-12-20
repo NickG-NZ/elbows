@@ -191,6 +191,18 @@ top if it holds.
 - Next: port my one kept change (aux head 512-512, +0.36 on a8b14fed) onto the critic lane's new best 0e5b814b (72.9:
   per-scenario gamma .99/.97/.98/.98 + fall penalty 8).
 
+- e7c59223 discard 71.25 +- 0.55 (-1.7 vs its base 72.9): aux head 512-512 MLP on the critic lane's best 0e5b814b.
+  roll 72.7 (base 76.7), tip 26.6 (base 27.7). Curve dips mid-run (seed 0: 57 -> 40 -> 56 -> 70) and only recovers
+  in the last 10 min. So the earlier "keep" of this change (+0.36 on a8b14fed) was noise: on three bases the big aux
+  head is +0.4, -4.8, -1.7. It slows learning; not worth having. Lane best 94f6ca43 (71.64) is effectively the
+  critic lane's a8b14fed.
+
+### Beliefs after 33 v2 runs
+Nothing about network size beats 512-512-256 at 40 min on the frontier: width (256, 768), LayerNorm, deeper/bigger
+aux heads all lose or tie. All curves are still climbing steeply at 40 min (often +8-15 in the last 10 min), so
+runs are update-limited: throughput is the one size-related lever left. Next: TF32 on the global best (+15%
+iterations for free on plain PPO).
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
