@@ -149,6 +149,19 @@ def adapt_learning_rate(optimizer: torch.optim.Optimizer, kl: float, config: Con
             group["lr"] = min(group["lr"] * 1.5, config.lr_bounds[1])
 
 
+def save_policy(model: ActorCritic, config: Config, obs_dim: int, critic_dim: int, path: str) -> None:
+    torch.save(
+        {
+            "state_dict": model.state_dict(),
+            "config": asdict(config),
+            "obs_dim": obs_dim,
+            "critic_dim": critic_dim,
+            "act_dim": task_env.ACTION_DIM,
+        },
+        path,
+    )
+
+
 def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     torch.manual_seed(seed)
     device = task_env.device()
@@ -169,7 +182,17 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     observation, critic_observation = observation_dict["policy"], observation_dict["critic"]
     start = time.perf_counter()
     iteration = 0
+    # Checkpoints every AR_CHECKPOINT_MIN minutes of training, for the harness's learning curve.
+    checkpoint_min = float(os.environ.get("AR_CHECKPOINT_MIN", "10"))
+    checkpoint_dir = os.path.join(out_dir, "checkpoints")
+    os.makedirs(checkpoint_dir, exist_ok=True)
+    next_checkpoint_min = checkpoint_min
     while time.perf_counter() - start < budget_s:
+        elapsed_min = (time.perf_counter() - start) / 60
+        if elapsed_min >= next_checkpoint_min:
+            checkpoint_path = os.path.join(checkpoint_dir, f"policy_t{round(next_checkpoint_min):03d}.pt")
+            save_policy(model, config, obs_dim, critic_dim, checkpoint_path)
+            next_checkpoint_min += checkpoint_min
         iteration += 1
         episode_success: list[Tensor] = []
         with torch.no_grad():
@@ -255,16 +278,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 flush=True,
             )
     env.close()
-    torch.save(
-        {
-            "state_dict": model.state_dict(),
-            "config": asdict(config),
-            "obs_dim": obs_dim,
-            "critic_dim": critic_dim,
-            "act_dim": task_env.ACTION_DIM,
-        },
-        os.path.join(out_dir, "policy.pt"),
-    )
+    save_policy(model, config, obs_dim, critic_dim, os.path.join(out_dir, "policy.pt"))
     print(f"trained {iteration} iterations in {(time.perf_counter() - start) / 60:.1f} min", flush=True)
 
 
