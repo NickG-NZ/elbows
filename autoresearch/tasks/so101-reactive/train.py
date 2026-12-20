@@ -17,7 +17,8 @@ What differs from the reference, and why:
 - Observation statistics are updated from the rollout rather than from replay batches.
 - No torch.compile, and float32 throughout (`amp` turns on the reference's bfloat16 autocast).
 
-Contract with eval.py: write `$AR_OUT_DIR/policy.pt`, and define `load_policy(path, device)` returning an object with
+Contract with eval.py: write `$AR_OUT_DIR/policy.pt` (and a copy every `$AR_CHECKPOINT_MIN` minutes under
+`checkpoints/`, for the harness's learning curve), and define `load_policy(path, device)` returning an object with
 `act(observation)` (the "policy" observation, [n, 54] -> actions [n, 6]) and `reset(env_ids)`. Train within
 `$AR_TIME_BUDGET` seconds of training-loop time; the harness kills the step at the task's timeout.
 """
@@ -356,6 +357,21 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
         critic.requires_grad_(True)
         return actor_loss.detach()
 
+    def save_policy(path: str) -> None:
+        checkpoint = {
+            "state_dict": actor.state_dict(),
+            "config": asdict(config),
+            "obs_dim": obs_dim,
+            "act_dim": act_dim,
+        }
+        torch.save(checkpoint, path)
+
+    # For the harness's learning curve: the policy every `AR_CHECKPOINT_MIN` minutes of training.
+    checkpoint_minutes = float(os.environ.get("AR_CHECKPOINT_MIN", "10"))
+    checkpoint_dir = os.path.join(out_dir, "checkpoints")
+    os.makedirs(checkpoint_dir, exist_ok=True)
+    checkpoints_saved = 0
+
     observation_dict = env.reset(seed=seed)
     observation, critic_observation = observation_dict["policy"], observation_dict["critic"]
     # Episode counts and successes by scenario: row 0 the exploring worlds, row 1 the deterministic ones.
@@ -430,6 +446,12 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             if not torch.isfinite(stats["critic_loss"]):
                 raise FloatingPointError("non-finite critic loss")
 
+        minutes = (time.perf_counter() - start) / 60
+        if minutes >= (checkpoints_saved + 1) * checkpoint_minutes:
+            checkpoints_saved += 1
+            minute = round(checkpoints_saved * checkpoint_minutes)
+            save_policy(os.path.join(checkpoint_dir, f"policy_t{minute:03d}.pt"))
+
         if step % config.log_interval == 0:
             exploring_rates, deterministic_rates = (successes / episodes.clamp(min=1)).tolist()
             rates = " ".join(f"{name} {rate:.3f}" for name, rate in zip(SCENARIO_NAMES, exploring_rates))
@@ -454,10 +476,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             object_rests.zero_()
             touches.zero_()
     env.close()
-    torch.save(
-        {"state_dict": actor.state_dict(), "config": asdict(config), "obs_dim": obs_dim, "act_dim": act_dim},
-        os.path.join(out_dir, "policy.pt"),
-    )
+    save_policy(os.path.join(out_dir, "policy.pt"))
     print(f"trained {step} steps, {updates} updates in {(time.perf_counter() - start) / 60:.1f} min", flush=True)
 
 
