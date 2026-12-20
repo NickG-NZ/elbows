@@ -2,6 +2,16 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-20: Evaluate a cloned tracker before and throughout PPO
+
+On SO-101, a motion follower cloned from servo feedforward still passed 127 of 128 nominal clips after
+20 PPO iterations and passed none by iteration 80. Freezing observation statistics alone also failed.
+Retaining expert labels on the PPO rollouts kept deterministic tracking near its starting success rate
+in the matched pilot. Keep the imitation checkpoint and report held-out errors for it, the best policy
+and the final policy. A checkpoint selected early can hide collapse. Exploration noise also makes a
+300 ms low-velocity hold very unlikely in training, so measure it separately with deterministic actions.
+For the reactive extension, test where the nominal imitation term can be removed without losing tracking.
+
 ## 2026-12-19: Keep optional vision imports out of the state-only training path
 
 The first reactive execution Modal container exited before PPO initialized. Importing the recipe registry

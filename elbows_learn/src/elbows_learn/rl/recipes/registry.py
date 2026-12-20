@@ -20,6 +20,7 @@ from .so101_dance_ppo import SO101_DANCE_PPO, SO101_DANCE_PPO_SMOKE
 from .so101_pose_ppo import SO101_POSE_PPO, SO101_POSE_PPO_SMOKE
 from .so101_reactive_execution_ppo import SO101_REACTIVE_EXECUTION_PPO
 from .so101_reactive_ppo import SO101_REACTIVE_PPO_V3, SO101_REACTIVE_ROLL_PPO_V3, SO101_REACTIVE_TIP_PPO_V3
+from .so101_tracking_ppo import SO101_TRACKING_PPO
 
 RECIPES: dict[str, Recipe] = {
     r.name: r
@@ -46,5 +47,6 @@ RECIPES: dict[str, Recipe] = {
         SO101_REACTIVE_EXECUTION_PPO,
         SO101_REACTIVE_ROLL_PPO_V3,
         SO101_REACTIVE_TIP_PPO_V3,
+        SO101_TRACKING_PPO,
     )
 }

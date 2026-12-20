@@ -117,7 +117,7 @@ def test_mirror_augmentation_doubles_the_batch_with_mirror_images():
     obs_dim, act_dim = env.spec.observations["policy"].shape[0], env.spec.action_dim
     model = ActorCritic(obs_dim, act_dim)
     rollout = Rollout.allocate(3, 4, obs_dim, act_dim, torch.device("cpu"), mirror=True)
-    collect(env, model, rollout, env.reset()["policy"], cfg)
+    collect(env, model, rollout, env.reset(), cfg)
     assert rollout.mirrored_actions is not None and rollout.mirrored_observations is not None
     torch.testing.assert_close(env.mirror_action(rollout.mirrored_actions), rollout.actions)
     # The normaliser saw both images, so a mirrored observation's shared dimensions match the original's.
@@ -128,3 +128,30 @@ def test_mirror_augmentation_doubles_the_batch_with_mirror_images():
     train_ppo(env, dataclasses.replace(cfg, total_steps=3 * 4 * 2), rows.append)
     assert all(math.isfinite(r["pg_loss"]) for r in rows if "pg_loss" in r)
     env.close()
+
+
+def test_motion_imitation_then_ppo(tmp_path):
+    from elbows_learn.rl.recipes import RECIPES
+
+    torch.manual_seed(0)
+    recipe = RECIPES["so101_tracking_ppo"]
+    task = dataclasses.replace(recipe, task_kwargs={"family": "door"}).make_task()
+    env = TaskEnv(task, make_sim("mujoco", task.scene, 4, "cpu"))
+    try:
+        cfg = dataclasses.replace(recipe.ppo, total_steps=32, rollout_steps=8, minibatches=2, imitation_updates=4)
+        rows = []
+        result = train_ppo(env, cfg, rows.append, checkpoint=lambda policy, name: policy.save(tmp_path / name))
+        assert rows[0]["imitation_loss"] > 0
+        assert result.iterations == 1 and result.stop_reason == "finished"
+        initial, _ = MLPPolicy.load(tmp_path / "imitation")
+        result.policy.save(tmp_path / "ppo")
+        loaded, _ = MLPPolicy.load(tmp_path / "ppo")
+        torch.testing.assert_close(loaded.model.norm.count, initial.model.norm.count)
+        torch.testing.assert_close(loaded.model.norm.mean, initial.model.norm.mean)
+        obs = env.reset()
+        # Inference uses only the plan and state history, without access to teacher labels.
+        action = loaded.act({"policy": obs["policy"]})
+        torch.testing.assert_close(action, result.policy.act(obs))
+        assert action.isfinite().all() and not torch.equal(initial.act(obs), action)
+    finally:
+        env.close()

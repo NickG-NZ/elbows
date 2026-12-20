@@ -122,6 +122,94 @@ In 64 clean CPU replays, increasing just the wrist flex command from 0 to 0.25 n
 original summed tracking contribution at 3.458 to three decimals. Rescoring the same pre-action states
 with the joint variant changed it from 37.057 to 38.182. This tests sensitivity, not learning performance.
 
+### Nominal tracking before intervention (2026-12-20)
+
+`so101_tracking` isolates the part of the problem that failed on the still cylinder. It has no cylinder,
+goal bit, takeover signal or camera input. The trained actor commands all six absolute servo targets at 50 Hz.
+It can issue any action in the usual range. There is no analytical controller added to its output.
+
+**Motion library.** The stock SO-101 has the fitted robotd servo response and self-collision enabled.
+Six 800 ms minimum-jerk segments join seven joint-space poses, followed by a 600 ms hold. Of 768 clips,
+384 are general arm and gripper motion, 128 each rehearse pick and place, a door arc about the shoulder
+and an approximately straight drawer pull. All are free-space references. There is no object, hinge,
+drawer or contact load to manipulate. Half of resets begin at frame zero, the rest at random phases
+with at least one segment left. Reset at reference velocity and perturb each joint by up to 0.025 rad.
+
+**Adaptation of SuperSONIC.** The report's Table 31 measures wrist orientation in root-relative coordinates.
+Our robot base is fixed at the world origin. Compare the full gripper frame rotation from the simulator
+with URDF forward kinematics using angular distance on SO(3). Track gripper position with a 10 mm scale
+at speeds up to 0.05 m/s, widening linearly to 100 mm at 0.10 m/s. Also score the five arm joints
+independently, gripper opening and joint velocities. Penalize command changes and end on contact.
+No humanoid balance or locomotion rewards. The motion encoder sees ten desired position and velocity
+frames 100 ms apart starting now. A separate encoder sees ten measured position, velocity and previous
+command frames 20 ms apart, newest first. Each emits 64 features for a 256×128 SiLU decoder.
+
+**Training.** Use the existing second-order servo inversion in `minimum_jerk_feedforward` as an expert.
+Collect 270 steps across 4,096 worlds with noisy actions and clean labels, then fit the actor for 2,000
+updates. Save `policy_imitation.pt` before PPO. The actor never sees the expert action as an input.
+PPO uses 24-step rollouts, two epochs, eight minibatches, a fixed learning rate of 2e-5 and initial
+action standard deviation of 0.05. The current recipe also penalizes squared deviation of the mean
+action from expert labels on the actor's own histories during PPO. The coefficient is 10 in normalized
+action units. This applies only to nominal training.
+
+**Measurement.** Evaluate deterministic actions. Success requires per-episode RMS below 0.08 rad across
+the six joints, 25 mm gripper position and 0.15 rad gripper orientation. Also require no contact and
+the last 300 ms within 0.12 rad on every joint and below 0.3 rad/s joint speed norm. Periodic GPU
+evaluations use 128 randomized starts from the training library and select by success then return.
+For transfer, generate 64 distinct full clips per family with a new seed, no reset perturbation, on
+MuJoCo CPU. Also replay the 64 original undisturbed reaches using their cubic plan with centered
+finite differences for velocity and acceleration. Use the original success test for these reaches.
+
+**PPO stability.** One training seed (0), one Modal L4 per run. The local and Modal volume run names
+share the prefix `tracking-c78e6c2-4k-s0-`. All three started with nearly identical imitation weights.
+The two runs without continued imitation both peaked at iteration 20. The guided run maintained 125 to
+127 successes across all 25 periodic evaluations. None of the runs logged simulator failures.
+
+| Run suffix | Normalization during PPO | Imitation coefficient | PPO iterations | Success at 20 | At 80 | Final |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| [pilot](https://modal.com/apps/nick-3/main/ap-Ht06BFexVGldBoeGIvbSZP) | Running | 0 | 956 | 127/128 | 0/128 | 0/128 |
+| [fixed](https://modal.com/apps/nick-3/main/ap-jIHH2uaoJb4SNMa8MQnL2R) | Frozen | 0 | 480 | 127/128 | 0/128 | 0/128 |
+| [guided](https://modal.com/apps/nick-3/main/ap-NlTM4imagoineHyNssLykb) | Frozen | 10 | 494 | 127/128 | 127/128 | 126/128 |
+
+**Held-out CPU results, seed 31.** Errors are means of per-episode RMS errors. The first three
+error columns refer to the 256 full clips. The final two columns refer to the original clean reach.
+Use the guided checkpoint at iteration 40, selected by the GPU evaluation. The video in
+`runs/tracking/guided.mp4` shows the first held-out motion from each family at real time.
+
+| Controller | Clips passed | Joints (rad) | Hand (mm) | Orientation (deg) | Reaches passed | Reach joints (rad) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Next joint position | 157/256 | 0.075 | 28.0 | 8.5 | 64/64 | 0.0251 |
+| Servo feedforward | 256/256 | 0.020 | 9.8 | 2.9 | 64/64 | 0.0127 |
+| Imitation only (pilot) | 256/256 | 0.021 | 10.1 | 3.0 | 64/64 | 0.0244 |
+| Pilot, iteration 20 | 256/256 | 0.022 | 7.3 | 2.3 | 64/64 | 0.0234 |
+| Pilot, final | 0/256 | 0.317 | 67.1 | 31.2 | 0/64 | 0.2079 |
+| Fixed, final | 0/256 | 0.896 | 131.9 | 19.9 | 0/64 | 0.8676 |
+| Guided, iteration 40 | 256/256 | 0.021 | 7.2 | 2.2 | 64/64 | 0.0178 |
+| Guided, final | 255/256 | 0.025 | 8.2 | 2.6 | 64/64 | 0.0231 |
+
+The two unguided final policies passed zero of 256 clips. The guided checkpoint's gripper position
+errors were 10.23, 6.86, 5.98 and 5.89 mm for general, pick and place, door and drawer respectively.
+The simple feedforward controller still has the lowest joint error on the cubic reach. Imitation alone
+passes the nominal success test, so do not attribute the entire improvement over the previous unified
+actor to PPO. The narrower claim is better hand tracking after fine-tuning on this seed.
+
+**Next test.** Initialize from the guided motion actor. Add a separate encoder for fresh cylinder state
+and keep/pass intent with an initially zero contribution to commands. Retain nominal rehearsal on
+undisturbed clips, omit the action imitation penalty during intervention trials and test on paired rolls
+using the existing sustained object-and-reach score. Measure clean tracking throughout. A persistent
+action penalty on those trials could suppress the very departure we want to learn.
+
+To repeat, give the run a fresh name. The other configurations set `--ppo imitation_coef=0` with
+`--train-args`. The first also sets `--ppo freeze_imitation_norm=false --ppo max_minutes=6`.
+
+```sh
+uv run modal run --detach elbows_learn/scripts/mjwarp_modal.py --train --recipe so101_tracking_ppo \
+    --num-envs 4096 --seed 0 --name tracking-replication-s0
+run=runs/tracking/tracking-c78e6c2-4k-s0-guided
+uv run python elbows_learn/scripts/so101_tracking/evaluate.py --episodes 64 --seed 31 \
+    imitation="$run/policy_imitation.pt" guided="$run/policy.pt" final="$run/policy_latest.pt"
+```
+
 ### From state to learned perception
 
 1. **Now.** Establish an exact-state reference, then measure the effect of delayed and noisy object pose,

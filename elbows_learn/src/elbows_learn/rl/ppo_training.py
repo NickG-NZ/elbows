@@ -24,6 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import torch
+from elbows_sim.core.env import Obs
 from jaxtyping import Float
 from torch import Tensor, nn
 
@@ -33,7 +34,7 @@ from .ppo import ActorCritic, MLPPolicy, PPOConfig
 
 # Scores a policy, e.g. by running deterministic episodes: {"success": ..., "return": ..., ...}.
 Evaluate = Callable[[MLPPolicy], dict[str, float]]
-# Saves a policy under a name: "latest" or "best".
+# Saves a policy under a name: "latest", "best" or the optional "imitation" initialisation.
 Checkpoint = Callable[[MLPPolicy, str], None]
 
 
@@ -61,6 +62,7 @@ class Rollout:
     # Mirror images of the observations (normalised) and actions, with `PPOConfig.mirror`.
     mirrored_observations: Float[Tensor, "rollout_steps num_envs obs_dim"] | None = None
     mirrored_actions: Float[Tensor, "rollout_steps num_envs act_dim"] | None = None
+    expert_actions: Float[Tensor, "rollout_steps num_envs act_dim"] | None = None
 
     @classmethod
     def allocate(
@@ -103,17 +105,19 @@ class BestPolicy:
 
 
 def collect(
-    env: VecEnv, model: ActorCritic, rollout: Rollout, observation: Float[Tensor, "num_envs obs_dim"], cfg: PPOConfig
-) -> tuple[Float[Tensor, "num_envs obs_dim"], dict[str, list[Float[Tensor, " finished"]]]]:
-    """Fill `rollout` from `observation` on; the next observation and finished episodes' stats."""
+    env: VecEnv, model: ActorCritic, rollout: Rollout, obs: Obs, cfg: PPOConfig
+) -> tuple[Obs, dict[str, list[Float[Tensor, " finished"]]]]:
+    """Fill the rollout from obs and return the next observation and finished episode statistics."""
     episode_stats: dict[str, list[Float[Tensor, " finished"]]] = {}
     with torch.no_grad():
         for t in range(cfg.rollout_steps):
+            observation = obs[cfg.obs_key]
+            if rollout.expert_actions is not None:
+                rollout.expert_actions[t] = obs["expert"]
             if cfg.mirror:
                 mirrored = env.mirror_observation({cfg.obs_key: observation})[cfg.obs_key]
-                model.norm.update(torch.cat([observation, mirrored]))  # symmetric statistics
-            else:
-                model.norm.update(observation)
+            if not (cfg.imitation_updates and cfg.freeze_imitation_norm):
+                model.norm.update(torch.cat([observation, mirrored]) if cfg.mirror else observation)
             normalised = model.norm(observation)
             dist = model.dist(normalised)
             action = dist.sample()
@@ -131,8 +135,8 @@ def collect(
             rollout.dones[t] = (result.terminated | result.truncated).float()
             for key, values in result.info.get("episode", {}).items():
                 episode_stats.setdefault(key, []).append(values.float())
-            observation = result.obs[cfg.obs_key]
-    return observation, episode_stats
+            obs = result.obs
+    return obs, episode_stats
 
 
 def advantages_and_returns(
@@ -168,6 +172,7 @@ def update(
     old_log_probs = rollout.log_probs.reshape(batch)
     flat_advantages = advantages.reshape(batch)
     flat_returns = returns.reshape(batch)
+    expert = rollout.expert_actions.reshape(batch, -1) if rollout.expert_actions is not None else None
     if rollout.mirrored_observations is not None and rollout.mirrored_actions is not None:
         observations = torch.cat([observations, rollout.mirrored_observations.reshape(batch, -1)])
         actions = torch.cat([actions, rollout.mirrored_actions.reshape(batch, -1)])
@@ -177,6 +182,8 @@ def update(
         batch *= 2
     minibatch = batch // cfg.minibatches
     totals = {"pg_loss": 0.0, "vf_loss": 0.0, "entropy": 0.0, "approx_kl": 0.0, "clip_frac": 0.0}
+    if expert is not None:
+        totals["imitation_loss"] = 0.0
     updates = 0
     epochs = 0
     for _ in range(cfg.epochs):
@@ -195,6 +202,10 @@ def update(
             vf_loss = (model.value(observations[index]) - flat_returns[index]).pow(2).mean()
             entropy = dist.entropy().sum(-1).mean()
             loss = pg_loss + cfg.vf_coef * vf_loss - cfg.ent_coef * entropy
+            if expert is not None:
+                imitation = (dist.mean - expert[index]).square().sum(-1).mean()
+                loss = loss + cfg.imitation_coef * imitation
+                totals["imitation_loss"] += imitation.item()
             if not torch.isfinite(loss):
                 return None
             optimizer.zero_grad()
@@ -205,8 +216,8 @@ def update(
                 approx_kl = ((ratio - 1) - log_ratio).mean().item()
             if cfg.desired_kl is not None:
                 adapt_learning_rate(optimizer, approx_kl, cfg.desired_kl)
-                totals["approx_kl"] += approx_kl
-                totals["clip_frac"] += ((ratio - 1).abs() > cfg.clip).float().mean().item()
+            totals["approx_kl"] += approx_kl
+            totals["clip_frac"] += ((ratio - 1).abs() > cfg.clip).float().mean().item()
             totals["pg_loss"] += pg_loss.item()
             totals["vf_loss"] += vf_loss.item()
             totals["entropy"] += entropy.item()
@@ -236,6 +247,34 @@ def explained_variance(values: Float[Tensor, "*batch"], returns: Float[Tensor, "
     return (1 - (returns - values).var() / variance).item()
 
 
+def imitate_expert(env: VecEnv, model: ActorCritic, cfg: PPOConfig) -> None:
+    """Fit the actor before PPO. Perturb the roll-in actions to expose off-reference histories."""
+    steps = env.spec.max_episode_steps
+    obs = env.reset()
+    inputs = obs[cfg.obs_key].new_empty(steps, *obs[cfg.obs_key].shape)
+    labels = obs["expert"].new_empty(steps, *obs["expert"].shape)
+    with torch.no_grad():
+        for t in range(steps):
+            inputs[t], labels[t] = obs[cfg.obs_key], obs["expert"]
+            action = labels[t] + model.log_std.exp() * torch.randn_like(labels[t])
+            obs = env.step(action).obs
+        inputs, labels = inputs.flatten(0, 1), labels.flatten(0, 1)
+        model.norm.update(inputs)
+        inputs = model.norm(inputs)
+
+    optimizer = torch.optim.Adam(model.actor.parameters(), lr=1e-3)
+    schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, cfg.imitation_updates, eta_min=2e-5)
+    for _ in range(cfg.imitation_updates):
+        idx = torch.randint(len(inputs), (min(len(inputs), 4096),), device=env.device)
+        loss = (model.actor(inputs[idx]) - labels[idx]).square().mean()
+        if not torch.isfinite(loss):
+            raise ValueError("non-finite imitation loss")
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+        schedule.step()
+
+
 def train_ppo(
     env: VecEnv,
     cfg: PPOConfig,
@@ -247,9 +286,22 @@ def train_ppo(
     device = env.device
     obs_dim = env.spec.observations[cfg.obs_key].shape[0]
     act_dim = env.spec.action_dim
-    model = ActorCritic(obs_dim, act_dim, cfg.hidden, cfg.init_log_std).to(device)
+    if cfg.imitation_updates or cfg.imitation_coef:
+        expert = env.spec.observations.get("expert")
+        if expert is None or expert.shape != (act_dim,):
+            raise ValueError("imitation requires an 'expert' observation in action units")
+        if cfg.imitation_coef and cfg.mirror:
+            raise ValueError("mirroring expert commands during PPO is unsupported")
+    model = ActorCritic(obs_dim, act_dim, cfg.hidden, cfg.init_log_std, cfg.motion_dim).to(device)
+    if cfg.imitation_updates:
+        imitate_expert(env, model, cfg)
+        if checkpoint is not None:
+            checkpoint(MLPPolicy(model, cfg.obs_key), "imitation")
+            model.train()
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg.lr)
     rollout = Rollout.allocate(cfg.rollout_steps, env.num_envs, obs_dim, act_dim, device, mirror=cfg.mirror)
+    if cfg.imitation_coef:
+        rollout.expert_actions = torch.empty_like(rollout.actions)
     best = BestPolicy(cfg.patience)
     evaluating = evaluate is not None and cfg.eval_every > 0
 
@@ -270,12 +322,12 @@ def train_ppo(
         chosen = best.model if best.model is not None else model
         return TrainResult(MLPPolicy(chosen, cfg.obs_key), stop_reason, iterations, best.stats)
 
-    observation = env.reset()[cfg.obs_key]
+    obs = env.reset()
     iterations = max(1, cfg.total_steps // (cfg.rollout_steps * env.num_envs))
     start = time.perf_counter()
     for iteration in range(1, iterations + 1):
-        observation, episode_stats = collect(env, model, rollout, observation, cfg)
-        advantages, returns = advantages_and_returns(model, rollout, observation, cfg)
+        obs, episode_stats = collect(env, model, rollout, obs, cfg)
+        advantages, returns = advantages_and_returns(model, rollout, obs[cfg.obs_key], cfg)
         steps = iteration * cfg.rollout_steps * env.num_envs
         row: dict = {"iter": iteration, "steps": steps, "sps": int(steps / (time.perf_counter() - start))}
         diagnostics = update(model, optimizer, rollout, advantages, returns, cfg)

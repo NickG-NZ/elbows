@@ -55,6 +55,10 @@ class UrdfKinematics:
 
     def positions(self, poses: Float[Tensor, "batch num_joints"]) -> dict[str, Float[Tensor, "batch 3"]]:
         """Link origins in the robot root frame for a batch of joint positions."""
+        return {name: transform[:, :3, 3] for name, transform in self.transforms(poses).items()}
+
+    def transforms(self, poses: Float[Tensor, "batch num_joints"]) -> dict[str, Float[Tensor, "batch 4 4"]]:
+        """Homogeneous transforms from each link frame into the robot root frame."""
         identity = torch.eye(4, device=poses.device, dtype=poses.dtype).expand(len(poses), 4, 4)
         frames = {self.root: identity}
         pending = [self.root]
@@ -78,4 +82,4 @@ class UrdfKinematics:
                     transform = transform @ motion
                 frames[child] = transform
                 pending.append(child)
-        return {name: transform[:, :3, 3] for name, transform in frames.items()}
+        return frames

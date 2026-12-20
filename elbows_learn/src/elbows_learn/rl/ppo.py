@@ -45,6 +45,14 @@ class PPOConfig:
     eval_every: int = 20
     # Stop after this many evaluations in a row without a better score (None: run to total_steps).
     patience: int | None = None
+    # With a motion preview prefix, encode it separately from the following state history.
+    motion_dim: int = 0
+    # Optional supervised actor initialisation on one horizon of the env's "expert" commands.
+    imitation_updates: int = 0
+    # Preserve the observation units learned during imitation as the rollout distribution shifts.
+    freeze_imitation_norm: bool = False
+    # Weight on summed squared error to expert commands during PPO, in normalised action units.
+    imitation_coef: float = 0.0
 
 
 class RunningNorm(nn.Module):
@@ -67,10 +75,12 @@ class RunningNorm(nn.Module):
         return ((x - self.mean) / torch.sqrt(self.var + self.eps)).clamp(-10, 10)
 
 
-def mlp(i: int, hidden: tuple[int, ...], o: int, out_gain: float) -> nn.Sequential:
+def mlp(
+    i: int, hidden: tuple[int, ...], o: int, out_gain: float, activation: type[nn.Module] = nn.ELU
+) -> nn.Sequential:
     layers, d = [], i
     for h in hidden:
-        layers += [nn.Linear(d, h), nn.ELU()]
+        layers += [nn.Linear(d, h), activation()]
         d = h
     layers.append(nn.Linear(d, o))
     for layer in layers:
@@ -81,11 +91,41 @@ def mlp(i: int, hidden: tuple[int, ...], o: int, out_gain: float) -> nn.Sequenti
     return nn.Sequential(*layers)
 
 
-class ActorCritic(nn.Module):
-    def __init__(self, obs_dim: int, act_dim: int, hidden: tuple[int, ...] = (128, 128), init_log_std: float = -0.5):
+class MotionActor(nn.Module):
+    """Compress the plan and proprioception separately, then predict all absolute commands."""
+
+    def __init__(self, obs_dim: int, motion_dim: int, hidden: tuple[int, ...], act_dim: int):
         super().__init__()
+        if not 0 < motion_dim < obs_dim:
+            raise ValueError("motion_dim must leave room for both motion and history")
+        self.motion_dim = motion_dim
+        self.motion = mlp(motion_dim, (256, 128), 64, 1.0, nn.SiLU)
+        self.history = mlp(obs_dim - motion_dim, (128,), 64, 1.0, nn.SiLU)
+        self.decoder = mlp(128, hidden, act_dim, 0.01, nn.SiLU)
+
+    def forward(self, x: Tensor) -> Tensor:
+        motion = self.motion(x[:, : self.motion_dim])
+        history = self.history(x[:, self.motion_dim :])
+        return self.decoder(torch.cat([motion, history], -1))
+
+
+class ActorCritic(nn.Module):
+    def __init__(
+        self,
+        obs_dim: int,
+        act_dim: int,
+        hidden: tuple[int, ...] = (128, 128),
+        init_log_std: float = -0.5,
+        motion_dim: int = 0,
+    ):
+        super().__init__()
+        self.hidden, self.motion_dim = hidden, motion_dim
         self.norm = RunningNorm(obs_dim)
-        self.actor = mlp(obs_dim, hidden, act_dim, out_gain=0.01)
+        self.actor = (
+            MotionActor(obs_dim, motion_dim, hidden, act_dim)
+            if motion_dim
+            else mlp(obs_dim, hidden, act_dim, out_gain=0.01)
+        )
         self.critic = mlp(obs_dim, hidden, 1, out_gain=1.0)
         self.log_std = nn.Parameter(torch.full((act_dim,), init_log_std))
 
@@ -122,7 +162,8 @@ class MLPPolicy:
                 "obs_key": self.obs_key,
                 "obs_dim": m.norm.mean.shape[0],
                 "act_dim": m.log_std.shape[0],
-                "hidden": [l.out_features for l in m.actor if isinstance(l, nn.Linear)][:-1],
+                "hidden": list(m.hidden),
+                "motion_dim": m.motion_dim,
                 **meta,
             },
             path,
@@ -131,6 +172,8 @@ class MLPPolicy:
     @classmethod
     def load(cls, path: str | Path, device: str | torch.device = "cpu") -> tuple[MLPPolicy, dict]:
         ckpt = torch.load(path, map_location=device, weights_only=False)
-        model = ActorCritic(ckpt["obs_dim"], ckpt["act_dim"], tuple(ckpt["hidden"]))
+        model = ActorCritic(
+            ckpt["obs_dim"], ckpt["act_dim"], tuple(ckpt["hidden"]), motion_dim=ckpt.get("motion_dim", 0)
+        )
         model.load_state_dict(ckpt["state_dict"])
         return cls(model.to(device), ckpt["obs_key"]), ckpt
