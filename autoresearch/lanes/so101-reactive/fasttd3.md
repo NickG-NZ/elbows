@@ -37,13 +37,19 @@ run in this lane: main's is in the ledger (50.9) and the lane's bar is the globa
   not stuck. Wobble/still vary between seeds and score below their quiet-world training success (0.85-0.95).
   Noisy-world success is now half the quiet worlds' (random-walk noise on the targets moves the arm).
 
+- d124d0c KEEP 57.4 +- 3.7 (+4.5; lane best, bar is 71.3): delta actions + output penalty + 16384 worlds (buffer 1024
+  steps/world). roll 41.1 +- 12.9 (fell 39%), tip 2.6, wobble 89.9, still 96.1, false int 1.3. Sim 114 ms/step at
+  16384 worlds (60 at 4096), updates 155 ms: 139M transitions (3x) but 34k updates (0.77x). Roll learns slower than
+  with 4096 worlds (quiet-world roll 0.39 at 32 min vs 0.47; evaluated 41 vs 49.5), so updates bind for roll, not
+  data; wobble/still are much steadier. Q peaks at ~16 min (26) and sags to 22; noisy-world wobble/still success
+  halves over the run.
+
 ## Current beliefs
-After 7 runs every FastTD3 variant sits at 40-54 with roll ~30 (what a passive arm gets) and tip ~0: within the first
-~8 min the arm leaves its start pose for the joint limits and stays, in absolute or delta actions, 1- or 3-step
-returns, noise 0.1-0.4. FastSAC (other lane) is stuck at the same roll. Once pinned at the bounds exploration is
-dead (clamping absorbs the noise), so the actor never finds intercepts. Delta actions did make training stable and
-noise-proof (noisy = quiet-world success). Found locally (64 CPU worlds, 2 min): the targets are pinned at the bounds after only ~400 updates, so it is
-the untrained critic's action gradient that runs the actor into the corners, at once. A penalty on the actor's
-squared output (delta actions: the target's change) of 1.0 cuts the mean output from 0.48 to 0.14 over those steps,
-10.0 to 0.04. Next: delta actions + output penalty 1.0, default scenario shares, with mean targets and gripper
-position logged. After that: tip share (40% of training episodes are tips that almost always fail).
+What makes FastTD3 work here at all (roll 30 -> 41-50, the arm staying at its start pose) is delta actions plus a
+penalty on the actor's squared output: without them an untrained critic's gradient pins every joint target at its
+bound within a few hundred updates and clamping then kills exploration. Absolute targets, 1- vs 3-step returns,
+gamma 0.97, noise 0.1-0.4 and a tanh-input penalty all end at roll ~30. Still 14 below the bar: roll 41-50 against
+PPO's ~80, tip 3 against ~11. Roll is limited by the number of updates (34-44k in 40 min, 39 ms each), not by data.
+Noisy worlds succeed half as often as quiet ones, so much of the buffer is an arm wandering on random-walk noise.
+Next: noise std_max 0.2 -> 0.1; then cheaper or more updates (narrower critic, smaller batch, more per step); then
+the critic lane's actor auxiliary state regression, and the tip share.

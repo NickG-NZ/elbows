@@ -59,7 +59,7 @@ class Config:
     policy_noise: float = 0.001  # target policy smoothing
     noise_clip: float = 0.5
     std_min: float = 0.001  # exploration noise scale, drawn per world from U(std_min, std_max)
-    std_max: float = 0.2
+    std_max: float = 0.1
     delta_scale: float = 0.2  # joint target change per step for an actor output of 1 (targets span [-1, 1])
     num_atoms: int = 151
     v_min: float = -50.0
