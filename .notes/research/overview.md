@@ -34,6 +34,9 @@ A well-executed project demonstrating:
 
 Public datasets are available, but collecting large amounts of our own robot data is impractical. Closing the sim-to-real gap could make simulated interaction our main source of practice. Keep two routes open: use simulation RL to post-train a pretrained behavior model (VLA, WAM or video-action model), or train the full policy with RL in simulation. Evaluate both by what transfers to hardware and how much real data that takes.
 
+The [sim-to-real transfer notes](sim-to-real.md) cover how to measure gaps in actuation, contact,
+perception and timing, with SO-101 results and reference ranges from other robots.
+
 ## Lines of work
 
 Each line compares its own architectures and training methods. Code paths are relative to the repo root; shared

@@ -362,10 +362,35 @@ Modal apps and run logs. Both freeze all tracked simulator sources. Keep the tra
 generator task-local while the reactive worktrees run on their pinned simulator. Launches share
 the Modal account's GPU capacity.
 
-**Next reactive test.** Start from the outcome-only checkpoint, add fresh cylinder state and keep/pass
-intent to the decoder, and pair rolls using the existing sustained object-and-reach score. Keep the
-plan available while testing whether the controller can leave it to save the cylinder and finish.
-Use nominal rehearsal to monitor forgetting. Keep imitation off during the reactive task.
+### Next experiment — interrupt a reach, then finish it
+
+Can the same fast policy follow two different plans from the same starting state, yet respond
+differently to the *same* roll depending on the object goal? Use `so101_reactive_execution` with
+exact cylinder state and the fixed fitted servo response. Keep perception and dynamics sweeps
+for the [sim-to-real work](sim-to-real.md). This experiment tests the decision to intervene.
+
+1. Start from the retained `tracking-b394e7b-4k-s0-token-slow/policy_latest.pt`. It passed both
+   reach directions on 64/64 clean pairs. The recent autoresearch runs retained scores only.
+   Reuse the preview and history conversion in `elbows_learn/scripts/so101_tracking/evaluate.py`.
+   Keep the 64-value plan token available at every step. Feed live cylinder state and keep/pass
+   intent to the decoder through new inputs whose initial contribution is zero. Verify at step
+   zero that commands match the saved tracker and repeat the clean paired test before training.
+2. Fine-tune one 50 Hz actor with authority over all six commands. Keep imitation off. Mix clean
+   reaches and harmless rolls with save and pass trials. Reward the physical object outcome and
+   the completed reach. In this variant remove the existing per-step joint tracking term during
+   the disturbed task so a large detour is possible. Measure clean tracking separately and rehearse
+   nominal motions with the outcome-only reward. Give the actor no scenario label or takeover signal.
+3. Score pairs on the same initial state, plan, launch and physics, flipping only intent. Count
+   a pair only if both episodes succeed. For keep, stop and release on the table. For pass, allow
+   delivery without contact. Both require the reach and object to settle for the final 300 ms.
+   Also pair opposite plans at fixed intent, record unnecessary touches and measure pre-launch
+   deviation from the matched clean reach. This catches policies that pre-position for every save.
+4. Repeat the original 64 pairs as a regression check and reserve fresh starts for the result.
+   Compare nominal playback, the goal-aware scripted switch (60/64 exact pairs), and the learned
+   actor with and without intent. Hold PPO update counts and seeds fixed across training variants.
+   Then overlap speeds of safe and unsafe rolls by varying distance to the edge. A speed threshold
+   alone solves much of the original decision, so this last comparison tests whether the controller
+   responds to the consequence of waiting.
 
 ### From state to learned perception
 
