@@ -14,7 +14,7 @@ from __future__ import annotations
 import math
 import os
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 import env as task_env
 import torch
@@ -32,7 +32,11 @@ class Config:
     rollout_steps: int = 32
     epochs: int = 5
     minibatches: int = 4
-    gamma: float = 0.98  # ~50-step horizon (history lane: 71.0 on 12f34e2)
+    # Discount per scenario (roll, tip, wobble, still). 0.98 everywhere lifted tip 10 -> 23 but cost roll 80 -> 74, so
+    # rolls, which take longer to bring to rest, keep 0.99's horizon; per-scenario 0.99/0.98 gave 71.9, tip 20.9: try 0.97 for tip.
+    gammas: tuple[float, ...] = (0.99, 0.97, 0.98, 0.98)
+    # Training's penalty for the object falling (evaluated task: 5). History lane: 8 at gamma 0.98 gave 72.4 (tips up).
+    fall_penalty: float = 8.0
     gae_lambda: float = 0.95
     clip: float = 0.2
     lr: float = 1e-3
@@ -157,23 +161,11 @@ def adapt_learning_rate(optimizer: torch.optim.Optimizer, kl: float, config: Con
             group["lr"] = min(group["lr"] * 1.5, config.lr_bounds[1])
 
 
-def save_policy(model: ActorCritic, config: Config, obs_dim: int, critic_dim: int, path: str) -> None:
-    torch.save(
-        {
-            "state_dict": model.state_dict(),
-            "config": asdict(config),
-            "obs_dim": obs_dim,
-            "critic_dim": critic_dim,
-            "act_dim": task_env.ACTION_DIM,
-        },
-        path,
-    )
-
-
 def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     torch.manual_seed(seed)
     device = task_env.device()
-    env = task_env.make_env(config.num_envs, seed)
+    reward = replace(task_env.TASK_KWARGS["reward"], fall_penalty=config.fall_penalty)
+    env = task_env.make_env(config.num_envs, seed, {**task_env.TASK_KWARGS, "reward": reward})
     obs_dim = env.spec.observations["policy"].shape[0]
     critic_dim = env.spec.observations["critic"].shape[0]
     model = ActorCritic(obs_dim, critic_dim, task_env.ACTION_DIM, config).to(device)
@@ -185,22 +177,29 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     log_probs, rewards, dones, values = (torch.zeros(steps, n, device=device) for _ in range(4))
     scenarios = torch.zeros(steps, n, dtype=torch.long, device=device)
     states = torch.zeros(steps, n, PRIVILEGED_STATE, device=device)
+    gammas = torch.tensor(config.gammas, device=device)
 
     observation_dict = env.reset(seed=seed)
     observation, critic_observation = observation_dict["policy"], observation_dict["critic"]
-    start = time.perf_counter()
-    iteration = 0
-    # Checkpoints every AR_CHECKPOINT_MIN minutes of training, for the harness's learning curve.
+
+    def save_policy(path: str) -> None:
+        checkpoint = {
+            "state_dict": model.state_dict(),
+            "config": asdict(config),
+            "obs_dim": obs_dim,
+            "critic_dim": critic_dim,
+            "act_dim": task_env.ACTION_DIM,
+        }
+        torch.save(checkpoint, path)
+
+    # Learning-curve checkpoints, in policy.pt's format, every `checkpoint_min` minutes of training.
     checkpoint_min = float(os.environ.get("AR_CHECKPOINT_MIN", "10"))
     checkpoint_dir = os.path.join(out_dir, "checkpoints")
     os.makedirs(checkpoint_dir, exist_ok=True)
-    next_checkpoint_min = checkpoint_min
+    next_checkpoint = 1
+    start = time.perf_counter()
+    iteration = 0
     while time.perf_counter() - start < budget_s:
-        elapsed_min = (time.perf_counter() - start) / 60
-        if elapsed_min >= next_checkpoint_min:
-            checkpoint_path = os.path.join(checkpoint_dir, f"policy_t{round(next_checkpoint_min):03d}.pt")
-            save_policy(model, config, obs_dim, critic_dim, checkpoint_path)
-            next_checkpoint_min += checkpoint_min
         iteration += 1
         episode_success: list[Tensor] = []
         with torch.no_grad():
@@ -221,7 +220,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 observations[t], actions[t], values[t], scenarios[t] = normalised, action, value, scenario
                 log_probs[t] = dist.log_prob(action).sum(-1)
                 # Time limits are bootstrapped with the value of the pre-step state.
-                rewards[t] = result.reward + config.gamma * value * result.truncated.float()
+                rewards[t] = result.reward + gammas[scenario] * value * result.truncated.float()
                 dones[t] = (result.terminated | result.truncated).float()
                 if "episode" in result.info:
                     episode_success.append(result.info["episode"]["success"])
@@ -231,8 +230,9 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             running = torch.zeros_like(next_value)
             for t in reversed(range(steps)):
                 nonterminal = 1.0 - dones[t]
-                delta = rewards[t] + config.gamma * next_value * nonterminal - values[t]
-                running = delta + config.gamma * config.gae_lambda * nonterminal * running
+                gamma = gammas[scenarios[t]]
+                delta = rewards[t] + gamma * next_value * nonterminal - values[t]
+                running = delta + gamma * config.gae_lambda * nonterminal * running
                 advantages[t] = running
                 next_value = values[t]
             returns = advantages + values
@@ -300,6 +300,11 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 adapt_learning_rate(optimizer, kl, config)
                 kl_sum += kl
                 updates += 1
+        elapsed_min = (time.perf_counter() - start) / 60
+        if elapsed_min >= next_checkpoint * checkpoint_min:
+            next_checkpoint = int(elapsed_min // checkpoint_min) + 1
+            minutes = round((next_checkpoint - 1) * checkpoint_min)
+            save_policy(os.path.join(checkpoint_dir, f"policy_t{minutes:03d}.pt"))
         if iteration % 20 == 0:
             success = torch.cat(episode_success).mean().item() if episode_success else float("nan")
             print(
@@ -309,7 +314,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 flush=True,
             )
     env.close()
-    save_policy(model, config, obs_dim, critic_dim, os.path.join(out_dir, "policy.pt"))
+    save_policy(os.path.join(out_dir, "policy.pt"))
     print(f"trained {iteration} iterations in {(time.perf_counter() - start) / 60:.1f} min", flush=True)
 
 

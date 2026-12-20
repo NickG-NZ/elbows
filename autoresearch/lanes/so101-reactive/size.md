@@ -186,6 +186,11 @@ top if it holds.
   Curve 10m ~54, 20m ~51, 30m ~58, 40m ~68: rising steeply, undertrained. The big aux head trades early learning of
   rolls/wobbles for tips; a long-budget (arch lane) question. Next: intermediate aux head (256-256).
 
+- ce1d10d9 discard 72.44 +- 1.16 (-0.3 vs its base 72.7): aux head 256-256 MLP on the history lane's best. tip 35.1,
+  roll 69.5: the same as the base (tip 33.6, roll 70.3), so no effect. Curve 10m ~54, 20m ~58, 30m ~63, 40m ~72.
+- Next: port my one kept change (aux head 512-512, +0.36 on a8b14fed) onto the critic lane's new best 0e5b814b (72.9:
+  per-scenario gamma .99/.97/.98/.98 + fall penalty 8).
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
