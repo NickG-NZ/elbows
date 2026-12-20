@@ -1,0 +1,43 @@
+# Tip ceiling, level `fast3`: the rig's servos (elbows_sim's so101/actuators_robotd.toml) made three times faster
+# everywhere. Setpoint speed limit 12 rad/s (robotd's 4.0 x3); the fitted response stage at 3x its natural frequency,
+# same damping ratio; motor stall torque and no-load speed x3 (so the back-EMF damping, stall / no-load, is unchanged
+# and the saturated joint tops out at torque_limit x no-load = 11.3 rad/s); position loop kp x9 (bandwidth x3) and
+# kv = 2 x the back-EMF damping (total damping x3), so the loop's damping ratio is the stock one.
+# A thought experiment for .notes/research/rl-policies.md "Tip ceiling: faster servos", not a real servo.
+
+[default]
+type = "position_servo"
+
+stall_torque = 8.826
+no_load_speed = 14.151
+kp = 160.2
+kv = 1.248
+damping = 0.0
+armature = 0.028
+frictionloss = 0.052
+torque_limit = 0.8
+max_speed = 12.0
+response_frequency = 20.19   # rad/s
+response_damping = 0.43
+
+source = "actuators_robotd.toml x3 (ceiling test, 2026-12-19)"
+
+[joints.shoulder_lift]
+response_frequency = 19.95
+response_damping = 0.40
+
+[joints.elbow_flex]
+response_frequency = 24.84
+response_damping = 0.80
+
+[joints.wrist_flex]
+response_frequency = 20.34
+response_damping = 0.43
+
+[joints.wrist_roll]
+response_frequency = 20.07
+response_damping = 0.41
+
+[joints.gripper]
+response_frequency = 29.22
+response_damping = 0.65

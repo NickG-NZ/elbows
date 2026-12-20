@@ -23,10 +23,12 @@ the expert:
 It reports success per variant, the starts no variant catches, success by object height, width, shape and fall
 direction relative to the arm, arrival against the intercept time, and failure modes, and renders film strips and a
 video of a few successes and failures to --out. With --servo-speedup 3 the servos respond three times faster (same
-speed limit).
+speed limit). With --level fast3 or ideal the arm gets the tip-ceiling actuators (`ceiling/levels.py`) and the
+servo model their speed limit and response.
 
 usage: uv run python elbows_learn/scripts/so101_reactive/tip_expert.py [--recipe so101_reactive_ppo_v3]
-           [--episodes 384] [--seed 7] [--servo-speedup 1.0] [--quick] [--workers 8] [--out runs/reactive/tip_expert]
+           [--episodes 384] [--seed 7] [--servo-speedup 1.0 | --level stock|fast3|ideal] [--quick] [--workers 8]
+           [--out runs/reactive/tip_expert]
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import math
+import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
@@ -69,9 +72,9 @@ KNOCK_MARGIN = 0.01  # m
 FALL_MARKS_DEG = (30.0, 45.0, 60.0)
 CLOSE_MODES = ("near", "touch", "cradle")
 GRIPS = ("mouth", "paddle")
-PLAN_TILTS_DEG = (20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0, 55.0)
+PLAN_TILTS_DEG = (10.0, 15.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0, 55.0)
 PLAN_HEIGHTS = (0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
-STREAM_TILTS_DEG = (5.0, 10.0, 15.0, *PLAN_TILTS_DEG)
+STREAM_TILTS_DEG = (5.0, *PLAN_TILTS_DEG)
 # The servos as `actuators_robotd.toml` fits them: natural frequency (rad/s) and damping ratio per joint.
 SERVO_FREQUENCY = np.array([6.73, 6.65, 8.28, 6.78, 6.69, 9.74])
 SERVO_DAMPING = np.array([0.43, 0.40, 0.80, 0.43, 0.41, 0.65])
@@ -83,6 +86,16 @@ ARRIVAL_BIAS = 0.08
 # A start whose object ends tilted further than this "succeeds" lying down: a squat box on its side can keep its top
 # above half its height. Counted apart from catches.
 LYING_TILT_DEG = 70.0
+
+
+@dataclass(frozen=True)
+class ServoModel:
+    """What `plan` assumes about the servos: `SERVO_FREQUENCY` times `response_scale` (0: no response stage, the
+    position follows the speed-limited setpoint), a setpoint speed limit, and the arrival correction."""
+
+    response_scale: float = 1.0
+    max_speed: float = SERVO_MAX_SPEED
+    arrival_bias: float = ARRIVAL_BIAS
 
 
 # --- environment ---------------------------------------------------------------------------------------------------
@@ -292,22 +305,25 @@ class Catch:
         return self.intercept_time - self.arrival_time
 
 
-def servo_paths(start: np.ndarray, goal: np.ndarray, steps: int, speedup: float) -> np.ndarray:
+def servo_paths(start: np.ndarray, goal: np.ndarray, steps: int, servo: ServoModel) -> np.ndarray:
     """Joint angles [steps, joints] every control step, commanding `goal` from rest at `start`: the speed-limited
     setpoint, the second-order response (`SERVO_FREQUENCY`, `SERVO_DAMPING`) and the command delay; tracking of
     the response by the position loop is taken as perfect."""
     dt = 0.005
-    frequency = SERVO_FREQUENCY * speedup
+    frequency = SERVO_FREQUENCY * servo.response_scale
     setpoint = start.copy()
     position = start.copy()
     velocity = np.zeros_like(start)
     out = []
     for k in range(steps * 4):
         if k * dt >= COMMAND_DELAY:
-            setpoint = setpoint + np.clip(goal - setpoint, -SERVO_MAX_SPEED * dt, SERVO_MAX_SPEED * dt)
-        acceleration = frequency**2 * (setpoint - position) - 2 * SERVO_DAMPING * frequency * velocity
-        velocity = velocity + acceleration * dt
-        position = position + velocity * dt
+            setpoint = setpoint + np.clip(goal - setpoint, -servo.max_speed * dt, servo.max_speed * dt)
+        if servo.response_scale > 0:
+            acceleration = frequency**2 * (setpoint - position) - 2 * SERVO_DAMPING * frequency * velocity
+            velocity = velocity + acceleration * dt
+            position = position + velocity * dt
+        else:
+            position = setpoint.copy()
         if k % 4 == 3:
             out.append(position.copy())
     return np.array(out)
@@ -414,7 +430,7 @@ class CatchIK:
         tilt_deg: float,
         height: float,
         seeds: list[np.ndarray],
-        speedup: float,
+        servo: ServoModel,
         shift: float = 0.0,
     ) -> Catch:
         """The catch pose for env `i` at the intercept (`tilt_deg`, `height`), with `grip`; `shift` m further down
@@ -439,7 +455,7 @@ class CatchIK:
         joints = np.r_[q, opening]
         passed = np.flatnonzero(fall_tilt >= tilt)
         intercept_time = passed[0] * 0.001 if len(passed) else math.inf
-        arrival_time, knock = self._predict(starts, fall_tilt, i, joints, point, mouth, intercept_time, speedup)
+        arrival_time, knock = self._predict(starts, fall_tilt, i, joints, point, mouth, intercept_time, servo)
         return Catch(
             grip,
             tilt_deg,
@@ -456,11 +472,11 @@ class CatchIK:
             knock,
         )
 
-    def _predict(self, starts, fall_tilt, i, joints, point, mouth, intercept_time, speedup) -> tuple[float, bool]:
+    def _predict(self, starts, fall_tilt, i, joints, point, mouth, intercept_time, servo) -> tuple[float, bool]:
         """When the servo model brings the mouth point within ARRIVED of `point`, and whether the arm sweeps
         through the predicted object before the intercept."""
         steps = 50
-        path = servo_paths(starts.joints[i], joints, steps, speedup)
+        path = servo_paths(starts.joints[i], joints, steps, servo)
         arrival = math.inf
         knock = False
         reach = max(starts.half_depth[i], starts.half_side[i]) + ARM_RADIUS + KNOCK_MARGIN
@@ -469,7 +485,7 @@ class CatchIK:
             t = (k + 1) * CONTROL_DT
             origin, rotation = self.frame_pose(path[k])
             if math.isinf(arrival) and np.linalg.norm(origin + rotation @ mouth - point) < ARRIVED:
-                arrival = t + ARRIVAL_BIAS
+                arrival = t + servo.arrival_bias
             if not knock and t < intercept_time - 0.06:
                 tilt = fall_tilt[min(int(t / 0.001), len(fall_tilt) - 1)]
                 base_centre, axis, _ = object_frame(starts, i, tilt)
@@ -483,14 +499,14 @@ class CatchIK:
 _worker: dict = {}
 
 
-def _init_worker(task_kwargs: dict, episodes: int, seed: int, servo_speedup: float) -> None:
+def _init_worker(task_kwargs: dict, episodes: int, seed: int, servo_speedup: float, servo: ServoModel) -> None:
     env = tip_env(task_kwargs, episodes, seed, servo_speedup)
     starts = read_starts(env)
     _worker["ik"] = CatchIK(env.task)
     env.close()
     _worker["starts"] = starts
     _worker["fall"] = predict_fall(starts)
-    _worker["speedup"] = servo_speedup
+    _worker["servo"] = servo
 
 
 def _plan_start(job: tuple[int, list[tuple]]) -> tuple[int, dict]:
@@ -512,7 +528,7 @@ def _plan_start(job: tuple[int, list[tuple]]) -> tuple[int, dict]:
         toward[0] = math.atan2(target[1], target[0])
         seeds = [start, flipped, toward] + ([previous[grip]] if grip in previous else [])
         shift = PRE_OFFSET if kind == "pre" else 0.0
-        catch = ik.plan(starts, fall_tilt, i, grip, tilt, height, seeds, _worker["speedup"], shift)
+        catch = ik.plan(starts, fall_tilt, i, grip, tilt, height, seeds, _worker["servo"], shift)
         previous[grip] = catch.joints[:5]
         out[key] = catch
     return i, out
@@ -531,12 +547,12 @@ def choose(catches: list[Catch]) -> Catch:
     return min(catches, key=lambda c: c.position_error)
 
 
-def plan_all(task_kwargs, episodes, seed, servo_speedup, keys, workers) -> dict:
+def plan_all(task_kwargs, episodes, seed, servo_speedup, servo, keys, workers) -> dict:
     """Plans for every start and key: {key: [Catch per start]}, plus "plan": `choose`'s pick per start."""
     jobs = [(i, keys) for i in range(episodes)]
     results: dict[int, dict] = {}
     with ProcessPoolExecutor(
-        workers, initializer=_init_worker, initargs=(task_kwargs, episodes, seed, servo_speedup)
+        workers, initializer=_init_worker, initargs=(task_kwargs, episodes, seed, servo_speedup, servo)
     ) as pool:
         for i, out in pool.map(_plan_start, jobs, chunksize=4):
             results[i] = out
@@ -795,6 +811,10 @@ def main() -> None:
     parser.add_argument("--episodes", type=int, default=384)
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--servo-speedup", type=float, default=1.0)
+    parser.add_argument(
+        "--level", choices=("stock", "fast3", "ideal"), help="tip-ceiling actuators (ceiling/levels.py)"
+    )
+    parser.add_argument("--arrival-bias", type=float, help="s added to the servo model's arrival (default per level)")
     parser.add_argument("--quick", action="store_true", help="only `plan` and direct intercepts at 30 and 45 deg")
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--out", type=Path, default=Path("runs/reactive/tip_expert"))
@@ -804,7 +824,26 @@ def main() -> None:
     began = time.time()
     n = args.episodes
     speedup = args.servo_speedup
-    print(f"{n} tipping starts, seed {args.seed}, {args.recipe}'s settings, servo response x{speedup:g}")
+    servo = ServoModel(response_scale=speedup)
+    if args.level:
+        if speedup != 1.0:
+            parser.error("--level sets the actuators; leave --servo-speedup at 1")
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "ceiling"))
+        from levels import ARRIVAL_BIAS as LEVEL_ARRIVAL_BIAS
+        from levels import SERVO_MODEL, task_kwargs_for
+
+        task_kwargs = task_kwargs_for(args.level, task_kwargs)
+        servo = ServoModel(
+            response_scale=SERVO_MODEL[args.level]["response_scale"],
+            max_speed=SERVO_MODEL[args.level]["max_speed"],
+            arrival_bias=LEVEL_ARRIVAL_BIAS[args.level],
+        )
+    if args.arrival_bias is not None:
+        servo = dataclasses.replace(servo, arrival_bias=args.arrival_bias)
+    print(
+        f"{n} tipping starts, seed {args.seed}, {args.recipe}'s settings, servo response x{speedup:g},"
+        f" actuators {task_kwargs.get('actuators', 'recipe')}; servo model {servo}"
+    )
 
     # 1. The untouched fall against the prediction (the arm held at its start; starts it touches are left out).
     held, _ = run_variant(task_kwargs, n, args.seed, speedup, None, {})
@@ -839,7 +878,7 @@ def main() -> None:
         keys += [("catch", g, t, h) for g in GRIPS for t in STREAM_TILTS_DEG for h in grid_heights]
     keys += [("catch", g, t, h) for g in GRIPS for t in grid_tilts for h in grid_heights]
     keys = list(dict.fromkeys(keys))
-    plans = plan_all(task_kwargs, n, args.seed, speedup, keys, args.workers)
+    plans = plan_all(task_kwargs, n, args.seed, speedup, servo, keys, args.workers)
     print(f"\nIK and servo-model predictions, {len(keys)} plans per start ({time.time() - began:.0f} s):")
     print(
         f"  {'grip':6s} {'tilt':>5s} {'height':>6s} {'pos err med/90% (cm)':>21s} {'jaw err med/90% (deg)':>22s}"
@@ -987,6 +1026,48 @@ def main() -> None:
                 + ", ".join(f"{m} {share:.0%}" for share, m in counts)
             )
 
+    # Why the starts no variant catches fail: the best any planned intercept (every grip, tilt and height) offers.
+    candidates = [k for k in keys if k[0] == "catch" and k[2] in PLAN_TILTS_DEG and k[3] in PLAN_HEIGHTS]
+    any_reachable = np.array([any(plans[k][i].reachable for k in candidates) for i in range(n)])
+    any_in_time = np.array(
+        [any(plans[k][i].reachable and plans[k][i].margin > 0 for k in candidates) for i in range(n)]
+    )
+    any_clear = np.array(
+        [
+            any(plans[k][i].reachable and plans[k][i].margin > 0 and not plans[k][i].knock for k in candidates)
+            for i in range(n)
+        ]
+    )
+    missed = ~caught
+    classes = {
+        "no reachable intercept": ~any_reachable,
+        "reachable, none in time": any_reachable & ~any_in_time,
+        "in time, every path sweeps through the object": any_in_time & ~any_clear,
+        "a clear, in-time intercept exists": any_clear,
+    }
+    print(f"\nstarts no variant catches ({missed.mean():.0%}), by the best of {len(candidates)} planned intercepts:")
+    for label, mask in classes.items():
+        by_direction = ", ".join(
+            f"{name} {(mask & missed & (direction == name)).sum()}/{(direction == name).sum()}"
+            for name in ("toward", "sideways", "away")
+            if (direction == name).any()
+        )
+        print(f"  {label:48s} {(mask & missed).mean():6.1%} of starts ({by_direction})")
+    for label, mask in classes.items():
+        print(
+            f"  {label:48s} {mask.mean():6.1%} of all starts, caught by some variant {caught[mask].mean() if mask.any() else 0:.0%}"
+        )
+    clear_missed = np.flatnonzero(any_clear & missed)
+    if len(clear_missed):
+        modes = [failure_mode(records[plan_best], i) for i in clear_missed]
+        counts = sorted(((modes.count(m) / len(modes), m) for m in set(modes)), reverse=True)
+        print(
+            "  of those with a clear intercept, "
+            + plan_best.name
+            + ": "
+            + ", ".join(f"{m} {share:.0%}" for share, m in counts)
+        )
+
     print("\nfailure modes (share of starts):")
     shown = [plan_best, best_variant]
     shown += [
@@ -1008,7 +1089,7 @@ def main() -> None:
         losses = rng.permutation(np.flatnonzero(~record.caught))[: args.render]
         picks = [int(i) for i in [*wins, *losses]]
         _, frames = run_variant(task_kwargs, n, args.seed, speedup, plan_best, plans, picks)
-        suffix = "" if speedup == 1.0 else f"_servo{speedup:g}x"
+        suffix = f"_{args.level}" if args.level else "" if speedup == 1.0 else f"_servo{speedup:g}x"
         video = []
         for i in picks:
             catch = record.plans[i]

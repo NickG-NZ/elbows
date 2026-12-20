@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import shutil
 import statistics
 import subprocess
 import tarfile
@@ -32,6 +33,53 @@ class Outcome:
     hidden: dict[str, float] = field(default_factory=dict)
     seconds: float = 0.0
     log: str = ""
+    # Learning curve: per seed, a list of {"minute": m, <metric>: value, ...} from the checkpoints train.py saved in
+    # $AR_OUT_DIR/checkpoints/ (policy_tMMM.pt), each scored on CURVE_EPISODES visible starts.
+    curve: list[list[dict[str, float]]] = field(default_factory=list)
+
+
+CHECKPOINT_RE = re.compile(r"policy_t(\d+)\.pt$")
+CURVE_EPISODES = 1024
+CURVE_LIMIT_S = 900  # at most this long scoring checkpoints, per seed
+
+
+def _curve(task_dir: str, eval_cmd: str, env: dict, wrap: list[str], out_dir: Path, log_parts: list[str]):
+    """Score each checkpoint train.py saved (newest last) with the eval command on fewer visible starts, never the
+    held-out ones. Best effort: a checkpoint that fails to score is skipped."""
+    t0 = time.time()
+    points: list[dict[str, float]] = []
+    checkpoints = sorted(
+        (int(m.group(1)), path)
+        for path in (out_dir / "checkpoints").glob("policy_t*.pt")
+        if (m := CHECKPOINT_RE.search(path.name))
+    )
+    for minute, path in checkpoints:
+        if time.time() - t0 > CURVE_LIMIT_S:
+            log_parts.append(f"curve: stopped after {CURVE_LIMIT_S}s, {len(points)} of {len(checkpoints)} scored\n")
+            break
+        with tempfile.TemporaryDirectory() as scratch:
+            (Path(scratch) / "policy.pt").symlink_to(path.resolve())
+            step_env = {**env, "AR_OUT_DIR": scratch, "AR_EVAL_EPISODES": str(CURVE_EPISODES)}
+            try:
+                p = subprocess.run(
+                    [*wrap, "bash", "-c", eval_cmd],
+                    cwd=task_dir,
+                    env=step_env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    timeout=max(60, CURVE_LIMIT_S - (time.time() - t0)),
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                log_parts.append(f"curve: checkpoint at {minute} min timed out\n")
+                break
+        metrics = {k: float(v) for k, v in METRIC_RE.findall(p.stdout)}
+        if p.returncode != 0 or not metrics:
+            log_parts.append(f"curve: checkpoint at {minute} min failed to score\n")
+            continue
+        points.append({"minute": float(minute), **metrics})
+    return points
 
 
 def _aggregate(per_seed: list[dict[str, float]]) -> dict[str, float]:
@@ -62,11 +110,13 @@ def execute(
     log_parts: list[str] = []
     visible: list[dict[str, float]] = []
     hidden: list[dict[str, float]] = []
+    curves: list[list[dict[str, float]]] = []
     out_dir = Path(task_dir) / "artifacts"
     base_env = {k: v for k, v in os.environ.items() if k not in ("AR_HOLDOUT_SALT", "AR_HIDDEN_METRICS_FILE")}
 
     for seed in range(first_seed, first_seed + seeds):
         out_dir.mkdir(parents=True, exist_ok=True)
+        shutil.rmtree(out_dir / "checkpoints", ignore_errors=True)  # another seed's
         env = {
             **base_env,
             "AR_SEED": str(seed),
@@ -110,6 +160,7 @@ def execute(
             log_parts.append("\n!!! eval printed no METRIC lines\n")
             return Outcome("crash", seconds=time.time() - t0, log="".join(log_parts))
         visible.append(m)
+        curves.append(_curve(task_dir, eval_cmd, env, wrap, out_dir, log_parts))
         try:
             hidden.append(json.loads(Path(hidden_path).read_text() or "{}"))
         except json.JSONDecodeError:
@@ -123,6 +174,7 @@ def execute(
         hidden=_aggregate(hidden) if hidden and hidden[0] else {},
         seconds=time.time() - t0,
         log="".join(log_parts),
+        curve=curves,
     )
 
 
@@ -141,6 +193,7 @@ def combine(outcomes: list[Outcome]) -> Outcome:
         hidden=_aggregate(hidden) if hidden else {},
         seconds=seconds,
         log=log,
+        curve=[seed_curve for o in outcomes for seed_curve in o.curve],
     )
 
 
