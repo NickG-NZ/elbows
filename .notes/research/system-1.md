@@ -394,6 +394,11 @@ for the [sim-to-real work](sim-to-real.md). This experiment tests the decision t
 
 ### From state to learned perception
 
+The intended fast actor is a **visual System 0** in SuperSONIC's terminology for the control layer.
+Its camera input makes the paper's System 1 view synthesis, calibration and timing experiments
+relevant here. The [transfer plan](sim-to-real.md#what-to-vary-for-a-visual-system-0) keeps
+these experiments separate from actuator randomization.
+
 1. **Now.** Establish an exact-state reference, then measure the effect of delayed and noisy object pose,
    velocity and size estimates. Keep the scene encoder separate from motion, goal and proprioception inputs.
 2. **Later.** Replace the object-state encoder with a temporal vision encoder. Distill the state policy into a

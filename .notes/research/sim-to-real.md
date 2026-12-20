@@ -63,6 +63,29 @@ controller. Fit on whole recordings and hold out sessions. Measure tool error at
 timing, passive roll distance and release success. Use the residual variation to choose training ranges.
 Until then, keep the current fitted response fixed for the main reactive comparison.
 
+### What to vary for a visual System 0
+
+Our intended fast controller will use vision to decide whether to interrupt a plan. That puts
+camera errors directly in the control loop. Treat the amount of actuator variation and the
+amount of visual variation as separate decisions.
+
+- **First establish the behaviour.** Use exact object state and fixed fitted servos for the
+  [paired intervention experiment](system-1.md#next-experiment--interrupt-a-reach-then-finish-it).
+  Vary the reach, goal, roll timing, speed and distance to the edge. This tests when to act.
+- **Test actuation separately.** Compare training with fixed servos against a narrow range
+  supported by recordings. Use the same starts, plans, seeds and update counts. Keep the wider
+  response shifts as diagnostic tests. A large drop under stress alone tells us little about how
+  often the robot will encounter that shift.
+- **Train the visual controller on multiple views of the same event.** Replay both saves and
+  deliberate non-interventions. Vary viewpoint, intrinsics, distortion and mounting pose around
+  the measured calibration. Keep each camera consistent throughout a sequence. Change background,
+  materials, lighting, exposure and blur across replays. Include views where the arm occludes
+  the cylinder during contact. Keep the physical trajectory and goal fixed across visual variants.
+- **Test timing in closed loop.** Vary frame age, jitter and dropped frames independently of servo
+  response. Compare an exact-state controller and the visual controller on matched disturbances.
+  Report paired success, false interventions and time to measured arm response. Re-rendering stored
+  trajectories cannot reveal how the policy recovers after its own actions change the next view.
+
 ## Reference study — SuperSONIC on the Unitree G1
 
 Luo et al., [SuperSONIC, Scaling and Unifying Perceptive Skills for Humanoid Loco-manipulation](https://nvlabs.github.io/SuperSONIC/),
@@ -75,6 +98,46 @@ It combines physical calibration, randomized simulation, multiple visual replays
 demonstrations and a frozen low-level controller during higher-level RL. The reported transfer
 recipe uses an explicit dynamics fit. It does not describe a learned actuator or residual dynamics
 model or teacher–student distillation as its transfer mechanism.
+
+### Which stage uses each randomization?
+
+**The 80-parameter fit is for synthetic grasp generation.** System 0 already knows how to execute
+the edited motion tokens when the authors fit the MuJoCo model. During this search its weights
+stay fixed. Table 32 lists no sampling of actuator gains, damping, joint friction loss or armature
+during System 0 PPO. Its ankle-pitch gain adjustment is a constant. The paper separately varies
+contact friction and the resistance of objects such as drawers.
+
+| Stage | What learns or changes | Reference |
+| --- | --- | --- |
+| System 0 PPO in Isaac Lab | Train the whole-body controller from commands and proprioception. The actor has no camera input. Task critics receive privileged simulator state. | §4, Table 32 |
+| Grasp synthesis in MuJoCo | Replay edited pickups through the trained controller. Fit dynamics, search placements and retain successful grasps. | Appendix B.2.2, Table 13 |
+| System 1 imitation data | Render validated trajectories under different viewing conditions and augment the examples used to train the perceptive policy. | Appendices B.2 and D.3 |
+| System 1 GRPO in Isaac Lab | Update the perceptive policy in token space while System 0 stays frozen. | §5.5, Appendix E.2, Tables 36–37 |
+
+The table records **where a fresh variation is introduced**. A visual replay inherits the physics
+of the saved trajectory. A dash means no additional variation is described for that stage.
+
+| Factor | System 0 PPO | Grasp synthesis | System 1 imitation data | System 1 GRPO |
+| --- | --- | --- | --- | --- |
+| Contact | Friction and restitution | Friction at floor, fingers and supports | — | Friction and restitution by task |
+| Mass and centre of mass | Torso ×0.8–2.5, backpack ×0.8–1.2 | Torso ×0.90–1.15, backpack ×0.90–1.25 | — | Terrain and manipulation. Torso ×0.8–2.5, backpack ×0.9–1.25 |
+| Actuator dynamics | Fixed ankle-pitch PD scale ×2/3 except terrain | Calibrated ranges in Table 13 | — | Fixed in manipulation. No terrain ranges listed. |
+| Joint offsets | Default position ±0.01 rad | Target ±2°, shoulder and waist pitch −2° to 0° | — | Same degree ranges for terrain and manipulation |
+| Pushes | Every 4–6 s | — | — | Disabled on stairs, unspecified elsewhere |
+| Sensor readings | Proprioceptive noise | — | Perturb half of simulated examples | Controller observation noise |
+| Initial state | Pose and velocity perturbations | — | — | Terrain perturbations |
+| Commands, motion augmentation and object curricula | Command noise, freezes, swaps, wrist offsets and resistance ramps | — | — | — |
+| Appearance and camera calibration | No camera | — | Multiple views, lighting, materials, calibration, exposure and blur | Terrain and manipulation. Navigation keeps original scenes and calibration. Blur is listed for all tasks. |
+| Image age | No camera. No action delay listed. | — | 20–100 ms with history jitter | 40, 60 or 80 ms per worker |
+| Compression, cropping and state dropout | — | — | Applied to training examples | — |
+
+**Working hypothesis.** The controller sees ten steps of joint positions and velocities, root
+angular velocity, gravity and prior actions (§4, p. 20). Closed-loop feedback plus training under
+pushes, mass changes and noisy observations may help it tolerate gain errors in balance and tracking.
+Even a small position error at closure can put a fingertip on the wrong side of an object.
+The paper does not isolate this mechanism. The pickup fit ranges also do not establish the size of
+gain errors the controller tolerates. Our visual System 0 adds a reason to study camera variation
+even if a fixed actuator model proves sufficient.
 
 ### Data volume and reuse
 
