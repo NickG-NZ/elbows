@@ -160,6 +160,10 @@ top if it holds.
   iterations. No better than 512-512-256 there (71.0): 512-512-256 is the sweet spot on the frontier too (256-wide
   -1.5, 768-wide -0.3).
 
+- 656482d: checkpoint saving every AR_CHECKPOINT_MIN minutes (plumbing, no behaviour change).
+- 1a7d988: ported the critic lane's best a8b14fed (71.28: gamma 0.98, MLP aux head on current + future state,
+  512-512-256) with checkpoint saving, as the base for size experiments on the frontier.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
