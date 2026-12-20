@@ -104,6 +104,10 @@
   12 min and the curve went flat at ~55 to the end: premature convergence (roll 43.7, falls 46%). The early 10-20
   min "flat" phase is exploration the task needs. Next: quiet worlds don't train the std.
 
+- e59a5800 discard 53.6+-0.3: mixed noise with quiet worlds not training the std. Same collapse (std 0.04 by 12 min,
+  flat ~54): learning stillness early (critic and mean) makes the normal worlds' std collapse too. Direction closed.
+- Ported history lane's best (36bd0bc7, 72.7: gamma 0.98 + tip-only fall penalty); bar 74.2.
+
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
 1 seed) are not comparable. Bar for my first new-setting run: 61.4, else revert train.py to main's baseline.
@@ -114,13 +118,13 @@ wobbles. Runs are compared only within one task version. v2 baseline 64.13 +- 1.
 Old-version cross-lane: size 512-512-256 +3.0 (only clear gain), asym critic noise, history worse, my separate optimisers worse.
 
 ## Current beliefs
-(2026-12-19, after 21 v2-era runs) Since porting the critic lane's best (69.36), none of minibatches 8, a
-state-dependent std, an LR floor, grad clip 5 or correlated noise beat it. The lesson that runs through them all: the
-KL-adaptive LR is the real controller of training, and anything that makes the KL estimate misleading (tiny
-per-state std, correlated noise, separate optimisers, KL 0.02) cripples it; knobs it already compensates for (clip,
-epochs, minibatches, LR floor, std floor at 512) are neutral. Tips aren't exploration-limited (state-dependent
-std kept tip noise at 0.22 with no gain) and vary a lot between seeds (+-5). Rolls are the scenario that responds
-(63 -> 80).
+(2026-12-19, after 31 v2-era runs) Lanes now lead through the return structure (gamma 0.98, tip fall penalty),
+not optimisation. In my focus: the KL-adaptive LR is the real controller, and anything that misleads its KL estimate
+(tiny per-state std, correlated noise, separate optimisers, KL 0.02, clip 0.1) is harmful; knobs it compensates for
+(clip, epochs, minibatches, LR floor/cap, Adam beta2, std floor at 512) are neutral. Learning curves: flat 10-20 min
+while the std is large, then a steep climb still going at 40 min. Shortening that flat phase (mixed noise, lower
+initial std) makes it converge early to a worse optimum: that phase is exploration the task needs. Tips respond to
+the return structure, not to tip data share or tip exploration noise.
 
 NOISE: main's unmodified baseline scored 50.9 and my unmodified rerun 38.6, so one-seed 20-min proxy runs differ by ~12
 points; min_improvement 2.0 is far below that. Keep/discard on these runs is not meaningful. Lanes paused until the
