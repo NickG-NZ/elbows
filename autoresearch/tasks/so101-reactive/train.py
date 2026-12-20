@@ -169,6 +169,22 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
 
     observation_dict = env.reset(seed=seed)
     observation, critic_observation = observation_dict["policy"], observation_dict["critic"]
+
+    def save_policy(path: str) -> None:
+        checkpoint = {
+            "state_dict": model.state_dict(),
+            "config": asdict(config),
+            "obs_dim": obs_dim,
+            "critic_dim": critic_dim,
+            "act_dim": task_env.ACTION_DIM,
+        }
+        torch.save(checkpoint, path)
+
+    # Learning-curve checkpoints, in policy.pt's format, every `checkpoint_min` minutes of training.
+    checkpoint_min = float(os.environ.get("AR_CHECKPOINT_MIN", "10"))
+    checkpoint_dir = os.path.join(out_dir, "checkpoints")
+    os.makedirs(checkpoint_dir, exist_ok=True)
+    next_checkpoint = 1
     start = time.perf_counter()
     iteration = 0
     while time.perf_counter() - start < budget_s:
@@ -271,6 +287,11 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 adapt_learning_rate(optimizer, kl, config)
                 kl_sum += kl
                 updates += 1
+        elapsed_min = (time.perf_counter() - start) / 60
+        if elapsed_min >= next_checkpoint * checkpoint_min:
+            next_checkpoint = int(elapsed_min // checkpoint_min) + 1
+            minutes = round((next_checkpoint - 1) * checkpoint_min)
+            save_policy(os.path.join(checkpoint_dir, f"policy_t{minutes:03d}.pt"))
         if iteration % 20 == 0:
             success = torch.cat(episode_success).mean().item() if episode_success else float("nan")
             print(
@@ -280,16 +301,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 flush=True,
             )
     env.close()
-    torch.save(
-        {
-            "state_dict": model.state_dict(),
-            "config": asdict(config),
-            "obs_dim": obs_dim,
-            "critic_dim": critic_dim,
-            "act_dim": task_env.ACTION_DIM,
-        },
-        os.path.join(out_dir, "policy.pt"),
-    )
+    save_policy(os.path.join(out_dir, "policy.pt"))
     print(f"trained {iteration} iterations in {(time.perf_counter() - start) / 60:.1f} min", flush=True)
 
 
