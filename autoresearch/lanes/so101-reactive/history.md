@@ -116,14 +116,21 @@ separate optimisers worse.
   (50/57/69/71.5), so the policy is limited by learning within the budget, not by the mix.
 
 ## Current beliefs
-(2026-12-19, after 19 v2 runs) Observation history is a dead end for this task as posed: 7 forms (frame stacks,
-compact stacks, short and long-lag changes, actor-only, a GRU actor, history-fill input) all scored below the same
-network without history. The observation is nearly Markov (velocities given; how a tip falls follows from tilt and
-angular velocity), and the extra inputs slow learning. History would matter with a position-only tracker.
-Worlds: 8,192 matches 16,384 on the 512 base with 70% more updates; 4,096 is worse.
-Tips: a curriculum (easier tips, tip-heavy shares, annealed to the evaluated task over the first 30% of the budget)
-doubles tips on the 512 + value-heads base (5.8 -> 12.6, 68.5), and reliably across seeds. But the critic lane's
-actor auxiliary state prediction gets the same tip gain (10.7), and the two don't stack (10.3); the curriculum costs
-1-3 points of roll. Tips look capped near 11-13% by these methods (scripted expert: 9% best single strategy, 27% any).
-Roll is where the leading runs now differ (critic 79.9). Next: shorten or drop the curriculum on this base, or target
-what the expert found (falls toward the arm are the catchable ones; propping with an open gripper).
+(2026-12-19, after 36 v2 runs; lane best 72.7 at 36bd0bc)
+- Observation history is a dead end for this task as posed: 7 forms (frame stacks, compact stacks, short and long-lag
+  changes, actor-only, a GRU actor, history-fill input) all scored below the same network without history. The
+  observation is nearly Markov (velocities given). History would matter with a position-only tracker.
+- What moved the score: the discount and the cost of a fall. A fall ends the episode with one -5; over a long horizon
+  that is cheap next to the per-step costs of catching or propping, so the policy lets tipping objects go. Tips: gamma
+  0.995 -> 0.3%, 0.99 -> 10.7%, 0.98 -> 24%, 0.98 + 10 extra when a tipping object falls -> 33.6% (the scripted expert:
+  27% with any of 123 strategies). 20 extra, or a bigger fall penalty for every scenario, overcorrects: the policy
+  grabs objects and stays restless (roll, wobble and still lose more than tips gain).
+- Roll and tip trade off in one policy: shares, per-scenario discounts and penalties move ~4 points between them at a
+  constant total. Curves are still rising at 40 min; the arch lane's long budget on this commit gave 74.4.
+- Wobble (~90) and still (~97.5) are at their ceilings: their failures are untouched objects that don't settle within
+  the episode (6-7% and 1.5%), not the arm. Roll failures are touched: reached but not stopped (14%) or fell anyway.
+- Neutral or worse: 8,192 or 4,096 worlds, 64-step rollouts, a tip curriculum on top of the actor aux state
+  prediction (it doubles tips without the aux), holding the start pose at initialisation (much worse: the initial arm
+  swing is useful exploration).
+- Next: promotion of 36bd0bc is running. Then roll: why reached balls aren't stopped (training-only shaping for
+  stopping fully, e.g. a terminal success bonus), and whatever the promotion's curves show.
