@@ -27,20 +27,20 @@ task notes in `autoresearch/tasks/so101-reactive/NOTES.md`). Each lane's own not
 
 ## Lanes
 
-| Lane | Model | Focus | Best (proxy unless noted) | State on 2026-12-20 01:00 |
+| Lane | Model | Focus | Best (proxy unless noted) | State |
 |---|---|---|---|---|
-| critic | Opus 5.5 → Fable 5.2 | critic design, discounts, value heads | 72.9 | running |
-| history | Opus 5.5 → Fable 5.2 | observation history, then reward and discount | 72.7 (promote 72.7, held-out 73.1) | running |
-| size | Opus 5.5 → Fable 5.2 | network size, auxiliary heads | **73.7** | running |
+| critic | Opus 5.5 → Fable 5.2 | critic design, discounts, value heads | 72.9 (promote **74.1**, held-out 74.5) | stopped 12-20 03:00 |
+| history | Opus 5.5 → Fable 5.2 | observation history, then reward and discount | 72.7 (promote 72.7, held-out 73.1) | stopped 12-20 03:00 |
+| size | Opus 5.5 → Fable 5.2 | network size, auxiliary heads | **73.7** (promote 73.6, held-out 73.6) | stopped 12-20 03:00 |
 | optim | Opus 5.5 → Fable 5.2 | optimisers, learning rate, noise, sampling | 70.8 | paused 21:15, not progressing |
 | arch | Fable 5.2 | SimBa, BroNet, SimbaV2, LayerNorm at the long budget | 74.4 (long, see below) | paused 21:15 |
 | fasttd3 | Fable 5.2 | FastTD3 (off-policy) | 59.0 | paused 21:15, flat |
-| fastsac | Fable 5.2 | FastSAC (off-policy) | 65.3 | running |
+| fastsac | Fable 5.2 | FastSAC (off-policy) | 65.3 (promote 64.8) | stopped 12-20 03:00 |
 
 All lanes were switched to Fable 5.2 on 2026-12-19 21:50. Until then the model was whatever Claude Code's default
 was at launch; `autoresearch/scripts/launch.sh --model` now sets it.
 
-About 200 runs and about 270 L4 GPU-hours (roughly $220) over the two days.
+About 210 runs and about 290 L4 GPU-hours (roughly $240) over the two days.
 
 ## Progress
 
@@ -63,6 +63,15 @@ Checks on the best setups:
   Held up, but 80 min gave nothing over 40 min.
 - **History's setup at 80 min, 2 seeds** (arch lane, 21:42): 74.4 (roll 74, tip 35). The 3-seed promotion of the same
   setup scored 72.7, so this was partly a lucky draw.
+- **Critic promotion** (12-20 02:40, the 72.9 setup: γ per scenario and fall penalty 8): **74.1 ± 0.7** on 3 seeds ×
+  80 min (roll 81, tip 28), held-out **74.5**. The best verified result of version 2.
+- **Size promotion** (12-20 02:06, the 73.7 setup: the same plus critic 1024-512-256 and TF32): 73.6 ± 0.2 (roll 81,
+  tip 25), held-out 73.6. The bigger critic and TF32 add nothing over the critic lane's setup at 80 min.
+- **FastSAC promotion** (12-20 02:48, the 65.3 setup): 64.8 ± 4.0 (roll 61, tip 13), held-out 65.0. No gain from
+  80 min, and seeds vary widely.
+
+All lanes were stopped on 2026-12-20 at about 03:00, after these runs. The best version-2 policy is the critic
+lane's commit `0e5b814b` on `ar/so101-reactive/critic`.
 
 ## Findings
 
