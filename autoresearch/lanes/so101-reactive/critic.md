@@ -50,17 +50,36 @@ above are v1 and not comparable. Waiting for the new v2 baseline bar.
 - 83bf387 discard 72.32 +- 0.07: actor aux also predicts the standardised return (value distillation into the actor trunk). roll 73.7, tip 28.2, wobble 90.1, still 97.3. No gain.
 - a87de6f discard 69.43 +- 0.19: separate actor per object group (lying = roll; standing = tip/wobble/still), each 512-512-256 with its own aux head and std; routed in training by the scenario label, at eval by a classifier on the episode's first observation (accuracy 99.98%). roll 65.7 (76.7; fell 10.1, so more reached-but-not-stopped), tip 27.0, wobble 89.5, still 95.4. Each actor learns slower on its share of the data (std 0.085 at 40 min vs 0.056; 349 iterations). Splitting the actor doesn't free rolls: the roll/tip trade isn't interference inside one network.
 - NOTE (2026-12-20): merging origin/main at 21844b9 makes tampered() report ['package:elbows_sim/src/elbows_sim']: main's elbows_sim has moved past the so101-reactive lock (commits 15357b9, c78e6c2, b394e7b, 8eb321a touch it). I undid the unpushed merge and keep running on the locked package (tampered() == []); I'm not merging main again until the lock and package agree.
+- 8b8c127 promote 74.10 +- 0.67 (80 min x 3; train.py = 0e5b814): roll 81.3 +- 1.7 (fell 7.9), tip 27.5 +- 0.7 (fell 71.3), wobble 89.9, still 97.7, fi 1.0. Curves (3 seeds) reach ~73-74 by 50-60 min and are flat from there (80 min: 73.5/74.5/72.2 on the curve starts). The extra time goes to roll (76.7 at 40 min -> 81.3); tip doesn't move.
+- STOPPED (2026-12-20) on Nick's instruction: no further runs or claims.
 
-## Current beliefs
-(2026-12-20, after 34 v2 runs) Kept: 72.91 = 0e5b814: asym critic + per-scenario heads + actor MLP aux (current +
-future object state), 512-512-256, per-scenario discount roll .99 / tip .97 / wobble, still .98, training fall penalty 8.
-What moved the score: the actor's aux state prediction (tips 5 -> 11), the discount and fall penalty (tips -> 23-28; a
-fall's cost vs per-step costs), per-scenario discount (keeps roll's horizon). Tip ~27-28 is at the scripted expert's
-any-strategy level; wobble (~90) and still (~97.5) are at their ceilings (untouched objects that don't settle). Roll
-(74-78 here, 80 before tips were pushed) is the headroom: reached but not stopped, or fell anyway.
-No gain at the proxy budget (all 71.7-73.3, noise ~0.5-1): separate critic per scenario (73.25, faster early, level by
-40 min), critic epochs, critic capacity (the size lane's 1024-512-256 + TF32: 73.7), PopArt, per-scenario advantage
-scaling (hurts roll), roll discount .995 (hurts roll), entropy 0 (faster middle, same end), return-prediction aux,
-separate actors per object group (worse: each learns slower). Training success under exploration noise is 0 until
-std < 0.1 (~30 min); curves plateau ~45-55 for 10-20 min then climb. History's promote of a sibling recipe scored the
-same at 80 min as at 40 (72.7), so the plateau is ~73 for this family, not a budget effect.
+## Final beliefs
+(2026-12-20, 35 v2 runs + 2 promotes) Lane best: 0e5b814, 72.91 +- 0.19 at the proxy (40 min x 2), 74.10 +- 0.67
+promoted (80 min x 3). Recipe: PPO, 512-512-256 actor and critic; critic on the "critic" observation with its own
+normaliser and one value head per scenario (picked by the true label); the actor's last hidden layer also predicts,
+through a one-hidden-layer head, the exact object state now and 10 steps ahead (coef 0.1); discount per scenario
+(roll .99, tip .97, wobble/still .98); training fall penalty 8 (evaluated task: 5).
+What moved the score, in order found: per-scenario value heads + bigger nets (64 -> 67); asymmetric critic + actor aux
+state prediction (-> 69.4; tips 5 -> 11); discount 0.98 (history lane; tips -> 23, rolls 80 -> 74); per-scenario
+discount + fall penalty 8 (-> 72.9; tips 28, rolls 77).
+Ceilings: tip ~27-28 matches the scripted expert's any-strategy rate and didn't move with time; wobble ~90 and still
+~97.5 are untouched objects that don't settle or fall on their own. Roll is the only headroom (81 promoted; catch-roll
+alone 83-89): failures are reached-but-not-stopped or fell anyway.
+No gain (all within ~1 of the base at the proxy budget): separate critic network per scenario (73.25, faster early,
+level at 40 min), critic capacity alone, extra critic epochs, PopArt, per-scenario advantage normalisation or scaling
+(both cost roll), lambda 0.98, roll discount .995, entropy 0 (faster middle, same end), return-prediction aux,
+scenario-classification aux, larger aux weight, changed training shares (less tip share -> tips collapse), separate
+actors per object group (69.4: each learns slower, and rolls aren't freed, so the roll/tip trade is not interference
+inside one network). Learning is noise-limited early (training success 0 until action std < 0.1, ~30 min) and the
+curve is flat by ~60 min.
+Open issue: main's elbows_sim is past the task lock (tampered() fails after merging 21844b9); this branch stays on
+the locked package and has not merged main since.
+
+## What I would try next
+- Roll, directly: log the roll failure split (reached-not-stopped vs fell) per object kind and speed, then shape
+  training for it: a roll-only stop bonus or a roll-only smaller fall penalty (5) alongside tip's 8+.
+- Separate critics per scenario + the size lane's 1024-512-256 critic and TF32 at the promote budget: both were small
+  positives at 40 min, and promote separates +1 effects better than the proxy's noise.
+- Entropy 0 (or a std schedule tied to the budget) with the promote budget: it reached the 40-min level ~8 min sooner.
+- Tips beyond 28%: the expert says catchable tips are those falling toward the arm; a ready pose or larger start
+  distance range is a task change, not a train.py one.
