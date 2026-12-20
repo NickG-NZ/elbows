@@ -42,7 +42,7 @@ class Config:
     vf_coef: float = 0.5
     max_grad_norm: float = 1.0
     hidden: tuple[int, ...] = (512, 512, 256)
-    init_log_std: float = -1.9
+    init_log_std: float = -1.0
     aux_coef: float = 0.1  # weight of the actor's auxiliary prediction of the exact object state
 
 
@@ -169,7 +169,27 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     observation, critic_observation = observation_dict["policy"], observation_dict["critic"]
     start = time.perf_counter()
     iteration = 0
+
+    def save(path: str) -> None:
+        checkpoint = {
+            "state_dict": model.state_dict(),
+            "config": asdict(config),
+            "obs_dim": obs_dim,
+            "critic_dim": critic_dim,
+            "act_dim": task_env.ACTION_DIM,
+        }
+        torch.save(checkpoint, path)
+
+    # A checkpoint every $AR_CHECKPOINT_MIN minutes of training, for the harness's learning curve.
+    checkpoint_dir = os.path.join(out_dir, "checkpoints")
+    os.makedirs(checkpoint_dir, exist_ok=True)
+    checkpoint_s = 60 * float(os.environ.get("AR_CHECKPOINT_MIN", "10"))
+    next_checkpoint_s = checkpoint_s
     while time.perf_counter() - start < budget_s:
+        elapsed = time.perf_counter() - start
+        if elapsed >= next_checkpoint_s:
+            save(os.path.join(checkpoint_dir, f"policy_t{round(next_checkpoint_s / 60):03d}.pt"))
+            next_checkpoint_s += checkpoint_s
         iteration += 1
         episode_success: list[Tensor] = []
         with torch.no_grad():
@@ -255,16 +275,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 flush=True,
             )
     env.close()
-    torch.save(
-        {
-            "state_dict": model.state_dict(),
-            "config": asdict(config),
-            "obs_dim": obs_dim,
-            "critic_dim": critic_dim,
-            "act_dim": task_env.ACTION_DIM,
-        },
-        os.path.join(out_dir, "policy.pt"),
-    )
+    save(os.path.join(out_dir, "policy.pt"))
     print(f"trained {iteration} iterations in {(time.perf_counter() - start) / 60:.1f} min", flush=True)
 
 

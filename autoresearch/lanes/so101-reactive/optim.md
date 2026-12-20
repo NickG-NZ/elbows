@@ -92,6 +92,9 @@
 - 35960ff1 ar-keep, no gain 70.85+-1.6 (base 71.0, bar 72.5): LR cap 2e-3 on gamma 0.98. Tip 20.9+-4.3 (base 24.2),
   roll 75.0 (73.4): the cap's tip effect doesn't stack with gamma 0.98.
 
+- 142d8ee0 discard 65.7+-0.2: initial action std 0.15 on gamma 0.98 base. Roll 66.8, tip 10.8: worse.
+- Plumbing: checkpoint every $AR_CHECKPOINT_MIN min for learning curves (program.md rule), on the gamma 0.98 base.
+
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
 1 seed) are not comparable. Bar for my first new-setting run: 61.4, else revert train.py to main's baseline.
