@@ -1,0 +1,216 @@
+# Catch-roll teacher on privileged state, `so101_catch_roll` (2026-12-10 to 12-17)
+
+The arm must leave a rolling cylinder (radius 2–4 cm, half-length 3–7 cm, 30–300 g) on the table and at rest. It
+moves as robotd drives it (`actuators_robotd.toml`). Recipe `so101_catch_roll_ppo`; local CPU, about 6k steps/s.
+
+Run 1 (2026-12-09) plateaued at 11.5M steps. Best checkpoint (8.4M), 256 episodes on fixed initial conditions:
+
+| Policy | At rest | Fell off | On the table, still moving |
+|---|---|---|---|
+| Arm held still | 15% | 80% | 5% |
+| PPO run 1 | 30% | 34% | 36% (median 0.06 m/s) |
+
+- It learned to swing round, reach down and pin the cylinder against the table with the gripper.
+- Roll speed dominates: 38% success and 22% falls when an untouched roll takes over 1.4 s to reach the edge; 16% and
+  59% under 1 s, which may be near what the servo model allows. Mass barely matters.
+- Evaluations over 128 episodes swing about ±5 points; compare checkpoints on fixed initial conditions.
+- One gap: saved objects left moving just above the 0.03 m/s rest threshold. Recipe `so101_catch_roll_ppo_v2`
+  (smooth rest reward, 4 s episodes) targets it.
+- The other is exploration. Replaying 256 episodes against a held-still arm, in 48 of 94 falls the arm never
+  touched the object. These misses concentrate on rolls toward the base (27% fall untouched vs 11% rolling away)
+  and on the arm's left (26% vs 15% on the right, though the task is symmetric). Action std had collapsed from 0.37
+  to 0.17 with no entropy bonus, and the proximity term (`0.1·exp(-gap/0.1)`) gives almost no signal beyond ~15 cm.
+  The motion is also violent: big sweeps that sometimes knock slow, easy rolls off the table.
+- Example videos (local, `runs/` is not committed): [grid of 9 episodes](../../../runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo-s0/examples/grid.mp4), [stills](../../../runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo-s0/examples/contact_sheet.png), one clip per episode in `runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo-s0/examples/`.
+
+v3 (`so101_catch_roll_ppo_v3`) is v2 plus an entropy bonus (0.005) and potential-based approach shaping: each step
+pays the change in `-w·max(d - 5 cm, 0)`, where `d` is the gripper's distance from a lead point 0.25 s ahead of the
+object and `w` fades from 1 to 0 as the object comes to rest. It telescopes, so it can't be farmed and leaves the
+best policy unchanged; it switches off near the object and once the object rests. It is a teacher-only scaffold; a
+generalist distilled from teachers never sees it. Run in parallel with v2 to separate the two changes. Later
+candidates: mirror augmentation (the task is left-right symmetric), a curriculum from slow rolls, and penalties for
+hitting the table or for impact speed.
+
+## v2 and v3 (2026-12-10)
+
+Both plateau-stopped (v2 at 11.7M steps, v3 at 13.7M; v3's best checkpoint at 10.6M). Same 256 starts (seed 11)
+for every policy; "untouched" means the object's path matched the held-still arm's to within 2 mm.
+
+| 3 s episodes | At rest | Still moving | Fell | Fell, never touched | Fell: toward base / away | Fell: left / right |
+|---|---|---|---|---|---|---|
+| Arm held still | 12% | 5% | 82% | 82% | 63% / 100% | 84% / 80% |
+| Run 1 | 29% | 34% | 37% | 19% | 34% / 39% | 53% / 32% |
+| v2 (smooth rest reward, 4 s) | 42% | 27% | 30% | 18% | 34% / 28% | 47% / 28% |
+| v3 (v2 + approach shaping + entropy) | **54%** | 27% | **19%** | **12%** | 20% / 18% | 12% / 30% |
+
+In 4 s episodes the ranking is the same (v3 58% at rest, 23% fell).
+
+- v2's smooth rest reward did what it was for: more saved objects fully stop. It did not touch exploration
+  (untouched falls unchanged at 18%). Its noise-free evaluations dropped every object until ~5M steps while its noisy
+  training episodes already saved ~20%; it caught up later.
+- v3's approach shaping cut untouched falls by a third and fixed the left side (53% -> 12% fell); the right side is
+  now its weakest (30%), so the asymmetry flipped rather than vanished. Mirror augmentation remains a candidate.
+- v3's successes stop the object almost dead (0.001-0.010 m/s in the examples) rather than just under threshold.
+- The entropy bonus (0.005) was too strong: action std rose steadily from 0.37 to 0.78 and evaluations declined
+  after ~11M steps. Next: 0.001-0.002, or a std floor instead of a bonus.
+- Remaining failures in the examples: fast rolls reached too late and pushed off the edge, an arm that rears up and
+  never goes for a fast roll, and a slow roll knocked off by the arm.
+- Example videos (local, `runs/` is not committed): [grid of 9 episodes](../../../runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo_v3-s0/examples/grid.mp4), [stills](../../../runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo_v3-s0/examples/contact_sheet.png), one clip per episode in `runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo_v3-s0/examples/`.
+
+## v4 (2026-12-10)
+
+v3 plus mirror augmentation (PPO trains on each sample's left-right mirror image too; `PPOConfig.mirror`), the
+entropy bonus cut to 0.001, and a contact penalty (0.2 per step per 10 N of the robot's contact force with anything
+but the object, capped at 50 N; `Sim.robot_contact_force`). Plateau-stopped at 16.4M steps; best checkpoint 13.3M.
+Same 256 starts as above:
+
+| 3 s episodes | At rest | Still moving | Fell | Fell, never touched | Fell: toward / away | Fell: left / right | Non-object contact (steps; median, max force) |
+|---|---|---|---|---|---|---|---|
+| Run 1 | 29% | 34% | 37% | 19% | 34% / 39% | 53% / 32% | 22%; 9 N, 187 N |
+| v2 | 42% | 27% | 30% | 18% | 34% / 28% | 47% / 28% | 49%; 12 N, 153 N |
+| v3 | 54% | 27% | 19% | 12% | 20% / 18% | 12% / 30% | 43%; 11 N, 168 N |
+| **v4** | **89%** | 4% | **7%** | 3% | 11% / 4% | 7% / 10% | **1%; 9 N, 67 N** |
+
+4 s episodes: v4 91% at rest, 9% fell.
+
+- The jump from v3 is much larger than any earlier change, and learning was ~3x faster (v3's best evaluation by 4M
+  steps). Mirroring doubles the data per update and removes the left/right imbalance; three changes landed at once,
+  so their shares are not separated.
+- Table contact nearly gone: 1% of steps, against 22-49% before, and the worst hit fell from ~190 N to 67 N.
+- Strategy changed: the arm reaches out level, gripper just above the table, and lays itself across the object's
+  path as a barrier, then holds; objects stop almost dead (0.003-0.011 m/s). Holding the arm out horizontally loads
+  the shoulder; check servo torque before trying it on hardware.
+- Remaining "still moving" episodes end just over the 0.03 m/s threshold (0.031-0.044); remaining falls are fast
+  rolls (0.7-0.9 s to the edge at up to 0.5 m/s) that reach the edge as or before the arm arrives.
+- Example videos (local, `runs/` is not committed): [grid of 9 episodes](../../../runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo_v4-s0/examples/grid.mp4), [stills](../../../runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo_v4-s0/examples/contact_sheet.png), one clip per episode in `runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo_v4-s0/examples/`.
+
+## v5 (2026-12-10): settle penalty
+
+v4 kept moving after stopping the object: with the object at rest its joints averaged 1.93 rad/s (65% of those steps
+over 1 rad/s), and it set a resting object moving again in 17% of episodes. v5 is v4 plus a settle penalty,
+`0.1 * rest * sum(joint_vel**2)`, where `rest` is the existing rest term (~0 while the object moves, ~1 once still).
+Plateau-stopped at 8M steps; best checkpoint 4.9M. Same 256 starts:
+
+| 3 s episodes | At rest | Still moving | Fell | Fell, never touched | Fell: toward / away | Fell: left / right | Non-object contact (steps; median, max force) |
+|---|---|---|---|---|---|---|---|
+| v4 | 89% | 4% | 7% | 3% | 11% / 4% | 7% / 10% | 1%; 9 N, 67 N |
+| v5 | 80% | 9% | 11% | 8% | 11% / 10% | 13% / 12% | 52%; 10 N, 107 N |
+
+4 s episodes: v5 82% at rest, 12% fell. Arm with the object at rest: mean 0.72 rad/s (v4 1.93), 18% of steps over
+1 rad/s (v4 65%); while the object moves, 2.28 rad/s (v4 4.23).
+
+- The penalty did what it says: the arm is much calmer once the object stops, and also slower while catching.
+- But v5 is worse overall, and the strategy changed: instead of v4's level barrier just above the table, the arm
+  reaches down and presses the gripper onto the table next to or onto the object. Leaning on the table is a cheap
+  way to be still (contact costs ~0.2 per step at 10 N), so table contact is back to 52% of steps.
+- "Objects rested then set moving again" rose to 55% of episodes (v4 17%). This counts any rise above 0.05 m/s after
+  first dropping below 0.03 m/s; the pinned objects jitter under the gripper (the "still moving" episodes end at
+  0.07-0.14 m/s with the gripper on them), so it mostly measures that, not kicks.
+- It plateaued early (best at 4.9M, against v4 at 13.3M). One seed each, so part of the gap may be seed noise.
+- v4 remains the best policy. Likely next: a much smaller settle penalty (~0.02), or penalize action changes rather
+  than joint speed, and/or a larger contact penalty so leaning on the table stops paying.
+- Example videos (local): [grid of 9 episodes](../../../runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo_v5-s0/examples/grid.mp4), [stills](../../../runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo_v5-s0/examples/contact_sheet.png), one clip per episode in `runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo_v5-s0/examples/`.
+
+## v6 (2026-12-15): rig randomisation, three seeds
+
+v5 plus a larger contact penalty (0.5 instead of 0.2, so leaning on the table stops paying) and domain randomisation
+for the SO-101 rig (`SO101_RIG_RANDOMISATION` in the recipe module), drawn per episode. Kept selective: only what we
+have measured or can bound, with a small margin.
+
+| Parameter | Range | Source |
+|---|---|---|
+| Command delay (`action_delay`) | 5-30 ms | Joint state up to 10 ms old (robotd publishes at 100 Hz; elbows-deploy is event-driven, ~1 ms), the plan applied at robotd's next 100 Hz cycle (0-10 ms), USB ~1 ms: ~2-22 ms (`.notes/lessons.md`, 2026-12-01). The 40 Hz velocity filter's ~10 ms lag is not modelled separately. |
+| Object observation delay (`object_delay`) | 20-80 ms | A 30 FPS camera tracker: frame age 0-33 ms plus ~5 ms delivery to a subscriber (rig notes, 2026-12-03/04). Exposure and USB latency are **not measured**; webcams often add 30-60 ms. Measure before the hardware test. |
+| Servo response (`servo_response_scale`) | frequency and damping each x0.8-1.2, per joint | Per-joint fits (`actuators_robotd.toml`) span 6.7-9.7 rad/s and damping 0.40-0.80, from one 10 s free-motion recording (RMSE 0.35-1.3 deg). |
+| Joint angle bias (`joint_offset`) | +-0.025 rad (1.4 deg) per joint | Backlash and printed-part flex shift readings by about a degree with load direction (rig notes, 2026-11-30). The gripper position in the observation stays exact. |
+| Object sliding friction | 0.2-0.5 | Smooth cylinders (plastic cup, glass, aluminium rod) on a desk: textbook dry values, not measured. |
+| Object rolling friction | 1e-4 to 4e-4 m | Around the scene's 3e-4 (a free roll slows ~0.1 m/s per second at 3 cm radius). Not measured; timing a free roll on the desk would pin it down. |
+| Robot friction | 0.25-0.5 | Printed PLA against smooth plastic, metal or wood. Not measured. |
+| Gripper contact softness (`gripper_timeconst`) | 20-50 ms | The printed gripper's designed-in compliance; MuJoCo's default is 20 ms. A placeholder until characterised. |
+
+With friction randomised, the table's own friction is set to 0.1 sliding and 0 rolling, because MuJoCo takes the
+larger of two geoms' values. The object's values then govern its contact with the table, and the robot's govern its
+contact with both. Mass (30-300 g) and size were already randomised.
+
+Not randomised: noise on the object's observed state (a tracker's would depend on the tracker), joint velocity noise,
+table tilt, servo torque limits and kp. Code: `Sim.set_action_delay`, `set_servo_response_scale` and
+`set_contact_properties` (MuJoCo CPU backend: `backends/mujoco_geoms.py`, `core/setpoint.py`); the task's
+`_randomise`. Evaluation scripts: `elbows_learn/scripts/so101_catch_roll/` (`evaluate.py`, `examples.py`; `--rig`
+evaluates under the same randomisation).
+
+Under this randomisation, with the arm held still, 30% of rolls end at rest (12% nominal). The cause is lower sliding
+friction alone (0.2-0.5: 33%; 0.8 with the table lowered: 13%; rolling friction alone: 13%). In MuJoCo the
+rolling resistance couples to the sliding coefficient: an untouched roll keeps 87% of its speed after 0.5 s at
+sliding 0.2, against 95% at 0.8, and slips ~3%. Real rolling resistance barely depends on sliding friction, so the
+object-friction draw in effect also widens the roll's deceleration, and on average makes episodes easier. Fix once
+a free roll on the desk is timed: draw the measured deceleration and set the rolling coefficient to match it at each
+sliding draw (or test whether elliptic friction cones decouple them).
+
+v4 and v5 under the same randomisation (`evaluate.py --rig`, 256 starts, 3 s; nominal in brackets): v4 83% at rest
+(89%), 12% fell (7%); v5 47% (80%), 39% fell (11%). v4's barrier is robust; v5's pinning depends on the exact
+friction and contact softness it trained with. With the object at rest, v4's arm moves at 2.25 rad/s (1.95 nominal).
+
+Results (2026-12-15). Each seed plateau-stopped at 7-11M steps. 256 starts, 3 s episodes:
+
+| Policy | Rig: at rest | Rig: fell (untouched) | Nominal: at rest | Nominal: fell (untouched) | Non-object contact (rig) | Arm with object at rest (rig, 4 s) |
+|---|---|---|---|---|---|---|
+| v4 | **83%** | 12% (4%) | **89%** | 7% (3%) | 1% of steps | 2.25 rad/s; 29% set moving again |
+| v6 seed 0 | 71% | 14% (8%) | 53% | 19% (14%) | 8% | 1.36 rad/s; 30% |
+| v6 seed 1 | 75% | 11% (6%) | 64% | 14% (10%) | 5% | 0.77 rad/s; 36% |
+| v6 seed 2 | 69% | 16% (6%) | 51% | 26% (7%) | 4% | 0.94 rad/s; 23% |
+
+- v6 is worse than v4 under the randomisation it trained on, and much worse in nominal sim. v4, trained without
+  randomisation, remains the best policy in both.
+- v6 does worse in nominal sim than under the randomisation. Nominal friction (object 0.8, table 1.0) lies outside
+  v6's training range, and there rolls slow down less (the coupling above), so v6 meets faster, longer rolls than it
+  trained on. Most of its extra nominal falls are misses (untouched).
+- The larger contact penalty kept table contact low (4-8% of steps, against v5's 56%), and the settle penalty still
+  calms the arm (0.8-1.4 rad/s against v4's 2.25), but a resting object is set moving again about as often as v4.
+- Seed spread is large: 69-75% under the randomisation, 51-64% nominal. Single-seed differences of ~10 points
+  (v4 against v5) need more seeds before they count.
+- Confounded: v6 changed three things from v4 (settle penalty, contact penalty 0.5, randomisation). v5 already
+  showed the settle penalty costing ~9 points nominally.
+- Example videos (seed 1, under the randomisation): [grid](../../../runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo_v6-s1/examples/grid.mp4), [stills](../../../runs/catch_roll/cpu_v1-v7/so101_catch_roll_ppo_v6-s1/examples/contact_sheet.png).
+
+## v7 (2026-12-17): v4's reward under the randomisation, three seeds
+
+v4's reward (no settle penalty, contact penalty 0.2) under v6's randomisation, with object sliding friction widened to
+0.2-1.0 so the nominal 0.8 is inside it. Tests whether v6's losses came from its reward or from the randomisation.
+Trained on Modal (`elbows_learn/scripts/rl_modal_train.py`, one CPU container per seed); each seed plateau-stopped at
+7.8-9.4M steps. Evaluated as v6 (`--rig` keeps v6's 0.2-0.5 friction range). 256 starts, 3 s episodes:
+
+| Policy | Rig: at rest | Rig: fell (untouched) | Nominal: at rest | Nominal: still moving | Non-object contact (rig) | Arm with object at rest (rig, 4 s) |
+|---|---|---|---|---|---|---|
+| v4 | **83%** | 12% (4%) | **89%** | 4% | 1% of steps | 2.25 rad/s; 29% set moving again |
+| v6 seed 1 | 75% | 11% (6%) | 64% | 22% | 5% | 0.77 rad/s; 36% |
+| v7 seed 0 | 60% | 20% (8%) | 46% | 34% | 2% | 4.25 rad/s; 52% |
+| v7 seed 1 | 75% | 12% (5%) | 57% | 31% | 4% | 3.45 rad/s; 33% |
+| v7 seed 2 | 55% | 30% (9%) | 41% | 26% | 18% | 2.15 rad/s; 30% |
+
+- v7 is no better than v6, and worse than v4 in both conditions. Going back to v4's reward did not recover v4's
+  success, so v6's losses were not mainly its reward.
+- Widening the friction range did not help nominally: v7 does worse there than v6. Many nominal episodes end with the
+  object still moving (26-34%), because the arm keeps knocking it; without the settle penalty v7's arm is restless
+  once the object rests (2.2-4.3 rad/s).
+- Likely main confound: early stopping. v4 ran 4,000 iterations (16M steps) and was still improving at 2,000 (training
+  success 65%, then 80% by 4,000). Every randomised run stopped at 1,800-2,650 iterations with training success still
+  rising (v7: 0.54, 0.60, 0.45 at the stop). Evaluation under randomisation is noisier (128 episodes, random draws),
+  so one lucky early evaluation can hold the best score for the 15-evaluation patience.
+- Next: train under the randomisation without the plateau stop (or with a much longer patience and more evaluation
+  episodes), and fine-tune v4 under the randomisation instead of starting from scratch.
+
+## v8 (2026-12-17): stillness as the objective (not yet trained)
+
+v7 kept swinging its arm once the object rested (2.2-4.3 rad/s), and v5's settle penalty, which only charged for
+motion, taught the arm to lean on the table instead. We considered rewarding a return to a raised home pose (as
+legged-robot work does with a default pose when there is no command; the alternatives are ending the episode on
+success and scripting the rest, or making stillness part of success as ManiSkill and in-hand manipulation work do).
+Decision (Nick): make stillness the objective, with no target pose, so the policy is not trained to move to an
+arbitrary state after the task. With `still_arm_speed=0.2` the per-step rest reward pays only as much as the arm is
+also still (exp(-(joint speed / 0.2 rad/s)^2)) and touching nothing but the object, and success needs the object at
+rest, the arm under 0.2 rad/s and no other contact. Leaning on the table earns nothing; holding the object is
+allowed. `object_rest` keeps the old success measure for comparison. v8 is v7 plus this, run to its full budget
+with no plateau stop.
+
+Caveat for comparisons: another session switched the simulated SO-101 to the desk's soft-fin jaws (`5bd09f6`,
+2026-12-17). v4-v7 were trained and evaluated with the old jaws; re-evaluate them before comparing with v8.

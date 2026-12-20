@@ -192,7 +192,7 @@ Steps (Nick approved training on Modal for 1-4):
 2. Harmless-motion episodes: `wobble` (a pole below its tipping angle that settles) and `still` (an object at rest).
 3. The falling pole, after a feasibility check (`elbows_learn/scripts/so101_reactive/pole_feasibility.py`).
 4. A pole-only teacher, a roll-only teacher and one policy for both, compared per scenario
-   (`elbows_learn/scripts/so101_reactive/evaluate.py`). Results in [rl-policies.md](rl-policies.md).
+   (`elbows_learn/scripts/so101_reactive/evaluate.py`). Results in [rl-policies/reactive-teacher.md](rl-policies/reactive-teacher.md) and [rl-policies/reactive-autoresearch-v2.md](rl-policies/reactive-autoresearch-v2.md).
 5. Next: picking up and righting a tipped or fallen cylinder, even after a missed catch. A separate teacher first,
    with episodes starting from the states missed catches leave (object lying still on the table, a tipped glass),
    merged into the multi-task policy later. Check the gripper's opening against the widest cylinders (10 cm).
@@ -223,7 +223,7 @@ new baseline from the then-best `train.py`).
 
 ### Open questions before version 3 (2026-12-19)
 
-- **Speed against configuration space** (`rl-policies.md`, "Tip ceiling"). SO-101 at 3x speed lifts the scripted
+- **Speed against configuration space** ([rl-policies/tip-ceiling.md](rl-policies/tip-ceiling.md)). SO-101 at 3x speed lifts the scripted
   expert's ceiling from 35% to 59%, ideal actuators to 70%; past 3x what's left is configuration space, mostly
   sideways falls (a straight joint path sweeps through the object; the 5-DoF wrist can't face the jaw gap to a
   sideways fall). The YAM did worse than the SO-101 (23% tip-only RL, sideways 12%), but under the SO-101's
