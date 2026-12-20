@@ -14,7 +14,7 @@ from __future__ import annotations
 import math
 import os
 import time
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass
 
 import env as task_env
 import torch
@@ -43,11 +43,11 @@ class Config:
     max_grad_norm: float = 1.0
     hidden: tuple[int, ...] = (512, 512, 256)
     init_log_std: float = -1.0
-    # Training scenario shares (evaluation weighs them equally). With gamma 0.98 tips are learnable and have the most
-    # headroom; still objects are nearly solved.
-    scenario_weights: dict[str, float] = field(
-        default_factory=lambda: {"roll": 0.35, "tip": 0.5, "wobble": 0.1, "still": 0.05}
-    )
+    # Mixed noise levels: this fraction of worlds explores with the policy's std scaled by quiet_noise_scale, so some
+    # worlds can hold the arm still (and earn the rest reward) while the std is still large. Each world's likelihoods
+    # use its own scaled std, so PPO stays on-policy for every world.
+    quiet_fraction: float = 0.25
+    quiet_noise_scale: float = 0.25
     aux_coef: float = 0.1  # weight of the actor's auxiliary prediction of the exact object state
 
 
@@ -103,13 +103,14 @@ class ActorCritic(nn.Module):
         self.aux_head = nn.Linear(config.hidden[-1], PRIVILEGED_STATE)
         self.state_norm = RunningNorm(PRIVILEGED_STATE)
 
-    def dist(self, x: Tensor) -> torch.distributions.Normal:
-        return torch.distributions.Normal(self.actor(x), self.log_std.exp().expand(x.shape[0], -1))
+    def dist(self, x: Tensor, noise_scale: Tensor) -> torch.distributions.Normal:
+        return torch.distributions.Normal(self.actor(x), self.log_std.exp() * noise_scale[:, None])
 
-    def dist_and_aux(self, x: Tensor) -> tuple[torch.distributions.Normal, Tensor]:
+    def dist_and_aux(self, x: Tensor, noise_scale: Tensor) -> tuple[torch.distributions.Normal, Tensor]:
         features = self.actor[:-1](x)
         mean = self.actor[-1](features)
-        return torch.distributions.Normal(mean, self.log_std.exp().expand(x.shape[0], -1)), self.aux_head(features)
+        std = self.log_std.exp() * noise_scale[:, None]
+        return torch.distributions.Normal(mean, std), self.aux_head(features)
 
     def value(self, x: Tensor, scenario: Tensor) -> Tensor:
         return self.critic(x).gather(-1, scenario[:, None]).squeeze(-1)
@@ -157,8 +158,7 @@ def adapt_learning_rate(optimizer: torch.optim.Optimizer, kl: float, config: Con
 def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     torch.manual_seed(seed)
     device = task_env.device()
-    scenarios = replace(task_env.TASK_KWARGS["scenarios"], weights=config.scenario_weights)
-    env = task_env.make_env(config.num_envs, seed, {**task_env.TASK_KWARGS, "scenarios": scenarios})
+    env = task_env.make_env(config.num_envs, seed)
     obs_dim = env.spec.observations["policy"].shape[0]
     critic_dim = env.spec.observations["critic"].shape[0]
     model = ActorCritic(obs_dim, critic_dim, task_env.ACTION_DIM, config).to(device)
@@ -170,6 +170,8 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     log_probs, rewards, dones, values = (torch.zeros(steps, n, device=device) for _ in range(4))
     scenarios = torch.zeros(steps, n, dtype=torch.long, device=device)
     states = torch.zeros(steps, n, PRIVILEGED_STATE, device=device)
+    noise_scale = torch.ones(n, device=device)
+    noise_scale[: int(config.quiet_fraction * n)] = config.quiet_noise_scale
 
     observation_dict = env.reset(seed=seed)
     observation, critic_observation = observation_dict["policy"], observation_dict["critic"]
@@ -207,7 +209,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 model.critic_norm.update(critic_observation)
                 normalised = model.norm(observation)
                 critic_normalised = model.critic_norm(critic_observation)
-                dist = model.dist(normalised)
+                dist = model.dist(normalised, noise_scale)
                 action = dist.sample()
                 scenario = scenario_index(critic_observation)
                 value = model.value(critic_normalised, scenario)
@@ -242,6 +244,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             log_probs.reshape(batch),
             advantages.reshape(batch),
             returns.reshape(batch),
+            noise_scale.expand(steps, n).reshape(batch),
         )
         minibatch = batch // config.minibatches
         kl_sum, updates = 0.0, 0
@@ -249,8 +252,10 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             permutation = torch.randperm(batch, device=device)
             for i in range(config.minibatches):
                 index = permutation[i * minibatch : (i + 1) * minibatch]
-                scenario_b, state_b, obs_b, critic_obs_b, act_b, old_log_prob, adv_b, ret_b = (x[index] for x in flat)
-                dist, aux = model.dist_and_aux(obs_b)
+                scenario_b, state_b, obs_b, critic_obs_b, act_b, old_log_prob, adv_b, ret_b, scale_b = (
+                    x[index] for x in flat
+                )
+                dist, aux = model.dist_and_aux(obs_b, scale_b)
                 aux_loss = (aux - state_b).pow(2).mean()
                 log_ratio = dist.log_prob(act_b).sum(-1) - old_log_prob
                 ratio = log_ratio.exp()
