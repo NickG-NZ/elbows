@@ -99,6 +99,11 @@ separate optimisers worse.
   50.4/46.3/66.1/72.4: still rising steeply at 40 min. Failure diagnostic (final policy, training mix): the arm is
   never the cause (moving 0-0.4%, contact 0%); roll fails by fell 11-13% / object still moving 11-12%; wobble fell
   2.5-3% / 'object moving' 5-7% (suspect: sim-failed episodes have zeroed metrics; check sim_failed); still 1-1.3%.
+- 36bd0bc keep 72.7 +- 0.2 (lane 71.0; best in any lane): gamma 0.98 + extra training penalty 10 when a tipping object
+  falls (15 total; other scenarios keep 5). roll 70.3, tip 33.6 +- 0.8 (fell 65.1; beyond the scripted expert's 27%),
+  wobble 89.6, still 97.3. Curves 49.8/58.4/66.5/71.7 and 53.1/54.4/62.9/71.7: still rising. Diagnostic: sim_failed
+  0% everywhere, so wobble's 6% 'object moving' (not at rest or not up at the end) is real; roll fell 15-16%, still
+  moving 11-15%. Roll is now the scenario to recover (catch-roll alone: 83-89%).
 
 ## Current beliefs
 (2026-12-19, after 19 v2 runs) Observation history is a dead end for this task as posed: 7 forms (frame stacks,
