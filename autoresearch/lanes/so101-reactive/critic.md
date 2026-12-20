@@ -40,10 +40,14 @@ above are v1 and not comparable. Waiting for the new v2 baseline bar.
 - fde7964 discard 67.3 +- 0.2: training mix roll .45 / tip .25 / wobble .2 / still .1. tip 3.1 (the policy does lift tip above the floor), wobble 90.1 (unchanged at double weight: wobble failures aren't for lack of samples).
 - a8b14fe KEEP 71.28 +- 0.13: gamma 0.98 (history lane's find, 71.0 on 12f34e2) + MLP aux head on current + future object state. roll 73.7, tip 23.4, wobble 90.2, still 97.8. gamma 0.98 trades roll (80 -> 74) for tip (10 -> 23).
 - 41ee9aa discard 71.89 +- 1.37 (+0.6): per-scenario discount roll 0.99, others 0.98, on a8b14fe. roll 79.5, tip 20.9, wobble 89.6, still 97.6. Most of roll comes back and most of tip stays; noisy (one seed higher).
+- e63d061 discard 72.25 +- 0.47 (+1.0): per-scenario discount roll 0.99, tip 0.97, others 0.98. roll 78.6, tip 22.0, wobble 90.8, still 97.7. Curve (seed 0/1): 10m 51.6/46.5, 20m 58.5/44.6, 30m 67.2/60.6, 40m 72.1/70.5, still rising.
+- 3f2bc79 discard 71.74 +- 0.47: + 3 extra critic-only epochs (own Adam, lr 5e-4). 332 vs ~385 iterations; roll 78.1, tip 22.0, wobble 89.3. No gain from fitting the critic harder. Curve: 10m 45.6/45.1, 20m 45.9/44.1, 30m 65.4/58.9, 40m 72.0/71.9.
 
 ## Current beliefs
-Kept: 69.4 = asym critic (critic obs) + per-scenario heads + actor aux exact-object-state regression (coef 0.1, linear
-head) on 512-512-256. Variants on the aux (future state, MLP head, coef 0.2, size/mass) all score 68.9-70.0: tip now
-sits at ~11-13 (was ~5), roll ~75-80 depending on how much aux pressure the trunk takes; the MLP aux head + future
-state (70.0) is the best balance found but within noise. Critic-only changes are exhausted. Plateau ~69-70 across
-lanes (size lane ported this recipe + LayerNorm: 69.7). Promoting 69.4 to see whether it holds at 80 min x 3.
+(after the gamma runs) Kept: 71.28 = a8b14fe: asym critic + per-scenario heads + actor MLP aux (current + future object
+state) on 512-512-256, gamma 0.98 (from the history lane). The discount sets tips: 0.99 -> ~10, 0.98 -> ~23 (a fall's
+one-off penalty vs per-step costs). Per-scenario discount (roll 0.99, others 0.97-0.98) gets most of both (71.9, 72.25
+here; 71.5-71.8 in history): a real ~+0.7-1.0, under the 1.5 bar on its own. Wobble ~90 is untouched by everything
+(double training share included); the history lane's failure diagnostics should say why. Critic capacity, PopArt,
+critic epochs: no gain. Learning curves plateau ~45 from 10 to 20 min, then climb steeply to 40 min, still rising:
+getting through that plateau sooner is the obvious lever.
