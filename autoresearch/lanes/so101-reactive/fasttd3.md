@@ -49,6 +49,14 @@ run in this lane: main's is in the ledger (50.9) and the lane's bar is the globa
   57.4/55.2 at 40: a plateau from ~20 min, so it is not short of time. Kept as the base for the next run anyway
   (same score, a tenth of the seed spread on roll).
 
+- 99c46ab discard 55.7 (+-1.5): output penalty annealed 1.0 -> 0.1 over 5-15 min (on noise 0.1). roll 37.9, tip 2.1,
+  wobble 88.3, still 94.4. Curves 53.3/54.8/55.1/54.5 and 51.9/55.3/57.1/55.7. With the weaker penalty one seed's
+  targets drift from the ready pose (|output| 0.24) and roll success falls from 0.40 to 0.33: the penalty is not
+  what holds back interception. train.py restored to the kept behaviour (noise 0.2, penalty 1.0) + checkpoints.
+- Sideways (global best 72.9, critic lane): FastSAC is at 63.6 with delta actions, 3-step returns, a dead zone on
+  the output and an actor auxiliary regression of the exact object state (+4.2, tip 2 -> 8.8). It also found
+  batch 8192 x 4 updates better than 32768 x 2.
+
 ## Current beliefs
 What makes FastTD3 work here at all (roll 30 -> 41-50, the arm staying at its start pose) is delta actions plus a
 penalty on the actor's squared output: without them an untrained critic's gradient pins every joint target at its

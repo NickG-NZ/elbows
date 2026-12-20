@@ -38,6 +38,9 @@ SCENARIO_NAMES = ("roll", "tip", "wobble", "still")
 # The previous joint targets within the "policy" observation (after joint positions and velocities).
 PREVIOUS_ACTION = slice(2 * task_env.ACTION_DIM, 3 * task_env.ACTION_DIM)
 GRIPPER_POSITION = slice(3 * task_env.ACTION_DIM, 3 * task_env.ACTION_DIM + 3)
+# The exact object state opens the privileged part of the critic observation: position, velocity, angular velocity,
+# z and x axes.
+EXACT_OBJECT_STATE = 15
 QUIET_NOISE = 0.02  # worlds exploring with less noise than this show how the actor itself is doing
 
 
@@ -59,7 +62,7 @@ class Config:
     policy_noise: float = 0.001  # target policy smoothing
     noise_clip: float = 0.5
     std_min: float = 0.001  # exploration noise scale, drawn per world from U(std_min, std_max)
-    std_max: float = 0.1
+    std_max: float = 0.2
     delta_scale: float = 0.2  # joint target change per step for an actor output of 1 (targets span [-1, 1])
     num_atoms: int = 151
     v_min: float = -50.0
@@ -75,10 +78,8 @@ class Config:
     # untrained critic's gradient otherwise runs every target into its bound within a few hundred updates, where
     # clamping absorbs the exploration noise and nothing more is learned.
     output_penalty: float = 1.0
-    # The penalty also holds back deliberate moves, so once the critic has learned something it is annealed to this,
-    # linearly between these fractions of the time budget.
-    output_penalty_final: float = 0.1
-    output_penalty_anneal: tuple[float, float] = (0.125, 0.375)
+    # Weight of the actor's auxiliary prediction of the exact object state (it observes a delayed one); 0: off.
+    aux_coef: float = 1.0
     amp: bool = True
 
 
@@ -126,9 +127,14 @@ class Actor(nn.Module):
         self.mu = nn.Linear(config.actor_hidden // 4, act_dim)
         nn.init.normal_(self.mu.weight, 0.0, config.actor_init_scale)
         nn.init.zeros_(self.mu.bias)
+        self.aux_head = nn.Linear(config.actor_hidden // 4, EXACT_OBJECT_STATE)
 
     def forward(self, normalised_observation: Tensor) -> Tensor:
         return torch.tanh(self.mu(self.trunk(normalised_observation)))
+
+    def forward_with_aux(self, normalised_observation: Tensor) -> tuple[Tensor, Tensor]:
+        features = self.trunk(normalised_observation)
+        return torch.tanh(self.mu(features)), self.aux_head(features)
 
 
 class Critic(nn.Module):
@@ -312,14 +318,18 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
         critic_optimizer.step()
         return loss.detach()
 
-    def update_actor(batch: Batch, output_penalty: float) -> Tensor:
+    def update_actor(batch: Batch) -> Tensor:
+        inputs = critic_inputs(batch.observation, batch.privileged)
         with autocast():
-            action = actor(actor.norm(batch.observation))
-            logits_1, logits_2 = critic(critic_inputs(batch.observation, batch.privileged), action)
+            action, aux_prediction = actor.forward_with_aux(actor.norm(batch.observation))
+            logits_1, logits_2 = critic(inputs, action)
         value_1 = critic.value(F.softmax(logits_1.float(), dim=-1))
         value_2 = critic.value(F.softmax(logits_2.float(), dim=-1))
         value = torch.minimum(value_1, value_2) if config.clipped_double_q else (value_1 + value_2) / 2
-        loss = -value.mean() + output_penalty * action.float().pow(2).mean()
+        loss = -value.mean() + config.output_penalty * action.float().pow(2).mean()
+        if config.aux_coef > 0:
+            exact_state = inputs[:, obs_dim : obs_dim + EXACT_OBJECT_STATE]
+            loss = loss + config.aux_coef * (aux_prediction.float() - exact_state).pow(2).mean()
         actor_optimizer.zero_grad(set_to_none=True)
         loss.backward()
         actor_optimizer.step()
@@ -377,15 +387,12 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             observation, privileged = result.obs["policy"], result.obs["critic"][:, obs_dim:]
 
         update_start = time.perf_counter()
-        anneal_start, anneal_end = config.output_penalty_anneal
-        annealed = min(max(((update_start - start) / budget_s - anneal_start) / (anneal_end - anneal_start), 0.0), 1.0)
-        output_penalty = config.output_penalty + annealed * (config.output_penalty_final - config.output_penalty)
         if step > config.learning_starts:
             for i in range(config.updates_per_step):
                 batch = buffer.sample(config.batch_size)
                 critic_loss = update_critic(batch)
                 if i % config.policy_frequency == config.policy_frequency - 1:
-                    mean_value = update_actor(batch, output_penalty)
+                    mean_value = update_actor(batch)
                 soft_update()
                 updates += 1
             if not torch.isfinite(critic_loss):
