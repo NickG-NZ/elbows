@@ -221,7 +221,16 @@ iterations for free on plain PPO).
   1024-512-256; more costs iterations.
 - Next: promote the lane best 1558fffa (80 min x 3 seeds), since it is the global best and its margin is small.
 
-## Planned experiments
+- PROMOTE 1558fffa (run 20261220-020650-bfc907, 80 min x 3 seeds): 73.58 +- 0.21. roll 81.3, tip 25.4 (fell 73.5),
+  wobble 90.0, still 97.6, false int. 1.0; ~815 iterations. Curves: 40m 71.5/73.6/73.4, 50m 73.0/73.4/71.7,
+  80m 72.5/74.0/71.2 (checkpoint evals). Doubling the budget adds nothing: 73.72 at 40 min, 73.58 at 80. Rolls
+  gain (+2.8) and tips lose (-3.1), so the policy plateaus near 73.5 from ~45 min on. The arch lane's 74.40 for the
+  history best at 80 min x 2 is within a point. This recipe is not update-limited after 40 min, contrary to what I
+  believed from the 40-min curves.
+- STOPPED: autoresearch on this task was stopped by the launcher after this run. No further runs or claims.
+
+
+## Planned experiments (early, superseded by the log above)
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
 2. SiLU vs ELU at 256x256 (free: no throughput cost).
@@ -233,3 +242,36 @@ iterations for free on plain PPO).
 ## Current beliefs
 Too noisy to conclude anything. Tips are the hard part (2% score, ~86% fall) whatever the size; rolls ~40%,
 still ~90%. The 512-512-256 net trained 28% fewer iterations, so size experiments must account for throughput.
+
+## Final beliefs (lane stopped 2026-12-20)
+Lane best and promoted result: 1558fffa = critic lane's 0e5b814b + critic 1024-512-256 + TF32; 73.72 +- 0.00 at
+40 min x 2, 73.58 +- 0.21 at 80 min x 3. train.py on this branch is that commit's.
+
+- Network size is not what limits this task. From 256x256 (64.1) the only size change that clearly paid was a
+  third hidden layer (+3.0, 512-512-256 or 256-256-256 alike). Everything after that is inside the 1.5 noise bar.
+- Actor: 512-512-256 ELU is enough. Wider (768, 1024) loses iterations and scores the same or worse; 2 layers are
+  worse; 4+ layers without LayerNorm collapse (51) and with LayerNorm only match 3 layers.
+- Critic: 1024-512-256 on the privileged observation was +0.6 to +0.8 three times over, never significant alone.
+  1024-1024-512 is worse at 40 min. A critic smaller than the actor hurts (-4).
+- SiLU: no gain over ELU, less stable on rolls without LayerNorm. LayerNorm: neutral at 3 layers, required at 4+.
+- Lower KL target / lower LR for bigger nets: no help (desired KL 0.005: -1). I never ran a separate actor LR
+  scale; the bigger nets failed on throughput, not instability, so I expect little from it.
+- TF32 matmuls: +15-18% iterations, score-neutral (+1.3, 0.0, +0.2). Free; adopt as plumbing.
+- A bigger aux head (512-512, 256-256) is noise; my one "keep" of it (94f6ca43) did not replicate on two bases.
+- The 80-min promotion shows a plateau near 73.5 from ~45 min. More training time, and so more capacity, will not
+  move this recipe. The score is capped by tips: 25-30 with ~70% falling, against 80-97 on the other scenarios.
+  Tips moved with gamma, fall penalties and the aux target (other lanes), never with capacity.
+- Method note: at 2 seeds the std is often tiny while repeats on different bases differ by 1-2 points; only
+  effects seen on two or more bases deserve belief.
+
+## What I would try next
+1. Merge candidate: 1558fffa (or 0e5b814b plus TF32 only; the wider critic is optional at +0.7).
+2. Tips, not size: the tip-only fall penalty from the history lane (36bd0bc7) on top of 1558fffa; these two bests
+   were never combined. Then reward/curriculum for the propping behaviour NOTES describes.
+3. Since the plateau arrives at ~45 min, trade speed for sample quality: longer rollouts (64 steps) or more
+   minibatches with the wider critic, and an entropy/noise floor late in training (tips regress from 40 to 80 min
+   while rolls improve, which looks like forgetting, so also try a per-scenario sampling weight favouring tips).
+4. Size only where it could matter: a larger actor together with observation history (the history lane's input is
+   bigger than what 512-512-256 was sized for), at the 80-min long profile, with TF32.
+5. Not worth repeating: SiLU, LayerNorm at 3 layers, actors wider than 512, critics above 1024-512-256, bigger
+   aux heads.
