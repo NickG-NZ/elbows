@@ -29,7 +29,7 @@ tell us how much keeping it upright matters.
   A useful extension to test is when the arm must leave the path to **initiate contact with a second object**,
   stabilize it and still complete the original task.
 
-### Proposed first experiment on the SO-101
+### First experiment on the SO-101
 
 Keep the existing unconditioned `so101_reactive` benchmark intact. In a separate experiment, start with rolling
 cylinders because we already have a capable interceptor. Other candidates are righting a tipping bottle,
@@ -50,6 +50,42 @@ deadline. Report clean tracking error, unnecessary interventions, sustained save
 to measured arm response separately. Compare against nominal playback, bounded corrections and an actor without goals.
 If a constant tracking reward discourages saves, branch from identical simulator states and compare continuing,
 intervening now and delaying intervention. Test whether predicting the cost of waiting improves decisions.
+
+### First simulation baselines (2026-12-19)
+
+`so101_reactive_execution` now implements a five-second overhead reach with an initial pause, a curved
+joint-space sweep and a final hold. The actor sees catch-roll state, the next joint command, a 200 ms preview,
+the endpoint and a keep/pass bit. The two side trays catch intended rolls. Success needs the final 300 ms
+with the object released and settled in the right place, every joint within 0.12 rad of the endpoint, joint
+speed norm below 0.3 rad/s and no other robot contact. Early object contact or touching a harmless or intended
+roll disqualifies the episode. Tracking error is reported separately so a late sprint to the endpoint is visible.
+
+MuJoCo CPU, 64 matched starts per scenario, seed 31. The switch checks observed speed above 0.2 m/s and the
+keep goal, runs the existing catch-roll v9 policy for two seconds, then resumes the current reference. The
+bounded variant clips that policy's corrections to ±0.1 normalized units per joint. Goal-blind ignores the
+keep/pass bit. These are scripted baselines. The single always-running actor remains to be trained.
+
+| Controller | Save and finish, exact | Save and finish, delayed | Pass and finish, delayed | Both on the same roll, delayed |
+| --- | ---: | ---: | ---: | ---: |
+| Nominal playback | 0/64 | 0/64 | 64/64 | 0/64 |
+| Bounded switch | 0/64 | 0/64 | 64/64 | 0/64 |
+| Goal-blind switch | 60/64 | 57/64 | 0/64 | 0/64 |
+| Goal-aware switch | 60/64 | 57/64 | 64/64 | 57/64 |
+
+All four finished every still and self-settling reach without touching the cylinder. With object observations
+20–80 ms old and action delay 5–30 ms, median time from launch to a measured joint divergence over 0.02 rad
+from the matched clean reach rose from 120 to 200 ms for the goal-aware switch. Slow and fast rolls are
+well separated by speed in this first feasibility test. A fixed threshold works here. Test overlapping speeds
+and variable travel distances before drawing conclusions about learned intervention timing.
+
+Run the evaluator from the repo root. Omit `--delayed` for exact state or append `NAME=CHECKPOINT` for a
+trained `so101_reactive_execution_ppo` policy. The recipe defaults to mixed cases. Set `--task-arg scenario=still`
+to isolate motion following.
+
+```sh
+uv run python elbows_learn/scripts/so101_reactive_execution/evaluate.py --episodes 64 --seed 31 \
+    --catch runs/catch_roll/warp_v9/v9-16k-s0/policy.pt --delayed
+```
 
 ### From state to learned perception
 

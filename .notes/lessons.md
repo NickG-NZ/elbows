@@ -2,6 +2,13 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-19: Check the actual starts in paired delay evaluations
+
+The first reactive execution delay comparison held the seed fixed but sampled delays before the reach and
+launch. Those extra random draws changed the trials. Draw optional delays last for a single batch and test
+that reference, object, scenario and launch match. For multiple batches, use separate random streams or
+save the starts, since the next reset would still see a different generator state.
+
 ## 2026-12-17: Verify the entire transfer after changing a contact mesh
 
 The SO-101 soft fins changed which part of the jaw loaded the brick. Our previous LEGO expert still established a lift on 15 of 20 known scenes, but only 12 ended in a verified placement. Track bilateral support through the opening command and check the final resting surface. Also inspect the lowest corner of the box during the approach and landing. A successful placement can still contain visible table penetration in MuJoCo.

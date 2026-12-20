@@ -1,0 +1,19 @@
+<mujoco model="arm_tabletop_execution">
+  <include file="arm_tabletop_roll.xml"/>
+  <!-- Collection trays just below the two side edges. Interior x = 0.06..0.40,
+       |y| = 0.32..0.56, bottom z = -0.10. The table forms the inner wall. -->
+  <worldbody>
+    <body name="left_tray" pos="0.23 0.44 -0.10">
+      <geom type="box" size="0.18 0.12 0.01" condim="6" friction="0.8 0.005 0.003" pos="0 0 -0.01" rgba="0.18 0.4 0.7 1"/>
+      <geom type="box" size="0.18 0.01 0.05" pos="0 0.13 0.05" rgba="0.18 0.4 0.7 1"/>
+      <geom type="box" size="0.005 0.12 0.05" pos="0.175 0 0.05" rgba="0.18 0.4 0.7 1"/>
+      <geom type="box" size="0.005 0.12 0.05" pos="-0.175 0 0.05" rgba="0.18 0.4 0.7 1"/>
+    </body>
+    <body name="right_tray" pos="0.23 -0.44 -0.10" quat="0 0 0 1">
+      <geom type="box" size="0.18 0.12 0.01" condim="6" friction="0.8 0.005 0.003" pos="0 0 -0.01" rgba="0.18 0.4 0.7 1"/>
+      <geom type="box" size="0.18 0.01 0.05" pos="0 0.13 0.05" rgba="0.18 0.4 0.7 1"/>
+      <geom type="box" size="0.005 0.12 0.05" pos="0.175 0 0.05" rgba="0.18 0.4 0.7 1"/>
+      <geom type="box" size="0.005 0.12 0.05" pos="-0.175 0 0.05" rgba="0.18 0.4 0.7 1"/>
+    </body>
+  </worldbody>
+</mujoco>
