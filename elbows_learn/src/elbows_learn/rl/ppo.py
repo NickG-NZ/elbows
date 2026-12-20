@@ -57,6 +57,10 @@ class PPOConfig:
     imitation_fade_iterations: int = 0
     # Optional separate critic rate for fine-tuning a pretrained actor.
     critic_lr: float | None = None
+    # Clip critic gradients separately, keeping max_grad_norm for the actor and its log std.
+    critic_max_grad_norm: float | None = None
+    # Adapt just the actor within these bounds, leaving the separate critic rate fixed.
+    actor_lr_bounds: tuple[float, float] | None = None
 
     def imitation_weight(self, iteration: int) -> float:
         """One-based PPO iteration. The first update after the fade uses no expert labels."""

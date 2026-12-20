@@ -1,7 +1,7 @@
 [task]
 description = "SO-101 nominal tracking from a continuous plan token after expert supervision fades out"
 editable = ["train.py"]
-frozen = ["env.py", "eval.py"]
+frozen = ["env.py", "eval.py", "motions.py"]
 
 [run]
 train = "python train.py"

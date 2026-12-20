@@ -211,12 +211,16 @@ def update(
                 return None
             optimizer.zero_grad()
             loss.backward()
-            nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
+            if cfg.critic_max_grad_norm is None:
+                nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
+            else:
+                nn.utils.clip_grad_norm_([*model.actor.parameters(), model.log_std], cfg.max_grad_norm)
+                nn.utils.clip_grad_norm_(model.critic.parameters(), cfg.critic_max_grad_norm)
             optimizer.step()
             with torch.no_grad():
                 approx_kl = ((ratio - 1) - log_ratio).mean().item()
             if cfg.desired_kl is not None:
-                adapt_learning_rate(optimizer, approx_kl, cfg.desired_kl)
+                adapt_learning_rate(optimizer, approx_kl, cfg.desired_kl, cfg.actor_lr_bounds)
             totals["approx_kl"] += approx_kl
             totals["clip_frac"] += ((ratio - 1).abs() > cfg.clip).float().mean().item()
             totals["pg_loss"] += pg_loss.item()
@@ -226,18 +230,25 @@ def update(
             updates += 1
         if cfg.target_kl is not None and epoch_kl / cfg.minibatches > cfg.target_kl:
             break
-    diagnostics = {key: round(total / updates, 4) for key, total in totals.items()}
+    diagnostics = {key: round(total / updates, 8 if key == "approx_kl" else 4) for key, total in totals.items()}
     diagnostics["epochs"] = epochs
     return diagnostics
 
 
-def adapt_learning_rate(optimizer: torch.optim.Optimizer, approx_kl: float, desired_kl: float) -> None:
+def adapt_learning_rate(
+    optimizer: torch.optim.Optimizer,
+    approx_kl: float,
+    desired_kl: float,
+    actor_bounds: tuple[float, float] | None = None,
+) -> None:
     """Raise the learning rate by 1.5x when the KL is under half the desired value, lower it when over twice."""
-    for group in optimizer.param_groups:
+    lower, upper = actor_bounds or (1e-5, 1e-2)
+    groups = optimizer.param_groups[:1] if actor_bounds else optimizer.param_groups
+    for group in groups:
         if approx_kl > 2 * desired_kl:
-            group["lr"] = max(group["lr"] / 1.5, 1e-5)
+            group["lr"] = max(group["lr"] / 1.5, lower)
         elif approx_kl < desired_kl / 2:
-            group["lr"] = min(group["lr"] * 1.5, 1e-2)
+            group["lr"] = min(group["lr"] * 1.5, upper)
 
 
 def explained_variance(values: Float[Tensor, "*batch"], returns: Float[Tensor, "*batch"]) -> float:
@@ -285,6 +296,10 @@ def train_ppo(
 ) -> TrainResult:
     """Train for up to `cfg.total_steps` (see the module docstring for evaluation, checkpoints and stopping)."""
     device = env.device
+    if cfg.actor_lr_bounds is not None:
+        low, high = cfg.actor_lr_bounds
+        if not 0 < low <= cfg.lr <= high or cfg.critic_lr is None or cfg.desired_kl is None or cfg.desired_kl <= 0:
+            raise ValueError("actor_lr_bounds requires a bounded initial lr, desired_kl and a separate critic_lr")
     obs_dim = env.spec.observations[cfg.obs_key].shape[0]
     act_dim = env.spec.action_dim
     if cfg.imitation_updates or cfg.imitation_coef:

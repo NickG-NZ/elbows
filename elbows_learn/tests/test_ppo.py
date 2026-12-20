@@ -73,6 +73,26 @@ def test_learning_rate_adapts_to_the_kl():
     assert math.isclose(optimizer.param_groups[0]["lr"], 1e-5)
 
 
+def test_bounded_actor_rate_leaves_critic_fixed():
+    cfg = dataclasses.replace(
+        SMALL,
+        total_steps=256,
+        lr=1e-7,
+        critic_lr=2e-5,
+        actor_lr_bounds=(5e-8, 2e-7),
+        desired_kl=0.01,
+        critic_max_grad_norm=0.1,
+    )
+    rows = []
+    train_ppo(small_reach(), cfg, rows.append)
+    assert rows[-1]["lr"] == 2e-7
+    assert rows[-1]["critic_lr"] == 2e-5
+    optimizer = torch.optim.Adam([torch.nn.Parameter(torch.zeros(1))], lr=1e-7)
+    for _ in range(4):
+        adapt_learning_rate(optimizer, 1.0, 0.01, cfg.actor_lr_bounds)
+    assert optimizer.param_groups[0]["lr"] == 5e-8
+
+
 def test_stops_at_the_time_limit():
     rows = []
     result = train_ppo(small_reach(), dataclasses.replace(SMALL, max_minutes=0.0), rows.append)
