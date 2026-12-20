@@ -32,9 +32,7 @@ class Config:
     rollout_steps: int = 32
     epochs: int = 5
     minibatches: int = 4
-    # Discount per scenario (roll, tip, wobble, still). 0.98 everywhere lifted tip 10 -> 23 but cost roll 80 -> 74, so
-    # rolls, which take longer to bring to rest, keep 0.99's horizon; per-scenario 0.99/0.98 gave 71.9, tip 20.9: try 0.97 for tip.
-    gammas: tuple[float, ...] = (0.99, 0.97, 0.98, 0.98)
+    gamma: float = 0.98  # ~50-step horizon (history lane: 71.0 on 12f34e2)
     gae_lambda: float = 0.95
     clip: float = 0.2
     lr: float = 1e-3
@@ -42,10 +40,6 @@ class Config:
     lr_bounds: tuple[float, float] = (1e-5, 1e-2)
     ent_coef: float = 0.001
     vf_coef: float = 0.5
-    # Extra critic-only epochs per iteration, on their own Adam at a fixed rate: the asymmetric critic sees the exact
-    # state, so fitting its targets more should sharpen the actor's advantages at little cost (sim time dominates).
-    critic_epochs: int = 3
-    critic_lr: float = 5e-4
     max_grad_norm: float = 1.0
     hidden: tuple[int, ...] = (512, 512, 256)
     init_log_std: float = -1.0
@@ -165,7 +159,6 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     critic_dim = env.spec.observations["critic"].shape[0]
     model = ActorCritic(obs_dim, critic_dim, task_env.ACTION_DIM, config).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=config.lr)
-    critic_optimizer = torch.optim.Adam(model.critic.parameters(), lr=config.critic_lr)
     steps, n = config.rollout_steps, config.num_envs
     observations = torch.zeros(steps, n, obs_dim, device=device)
     critic_observations = torch.zeros(steps, n, critic_dim, device=device)
@@ -173,7 +166,6 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     log_probs, rewards, dones, values = (torch.zeros(steps, n, device=device) for _ in range(4))
     scenarios = torch.zeros(steps, n, dtype=torch.long, device=device)
     states = torch.zeros(steps, n, PRIVILEGED_STATE, device=device)
-    gammas = torch.tensor(config.gammas, device=device)
 
     observation_dict = env.reset(seed=seed)
     observation, critic_observation = observation_dict["policy"], observation_dict["critic"]
@@ -216,7 +208,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 observations[t], actions[t], values[t], scenarios[t] = normalised, action, value, scenario
                 log_probs[t] = dist.log_prob(action).sum(-1)
                 # Time limits are bootstrapped with the value of the pre-step state.
-                rewards[t] = result.reward + gammas[scenario] * value * result.truncated.float()
+                rewards[t] = result.reward + config.gamma * value * result.truncated.float()
                 dones[t] = (result.terminated | result.truncated).float()
                 if "episode" in result.info:
                     episode_success.append(result.info["episode"]["success"])
@@ -226,9 +218,8 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             running = torch.zeros_like(next_value)
             for t in reversed(range(steps)):
                 nonterminal = 1.0 - dones[t]
-                gamma = gammas[scenarios[t]]
-                delta = rewards[t] + gamma * next_value * nonterminal - values[t]
-                running = delta + gamma * config.gae_lambda * nonterminal * running
+                delta = rewards[t] + config.gamma * next_value * nonterminal - values[t]
+                running = delta + config.gamma * config.gae_lambda * nonterminal * running
                 advantages[t] = running
                 next_value = values[t]
             returns = advantages + values
@@ -296,17 +287,6 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 adapt_learning_rate(optimizer, kl, config)
                 kl_sum += kl
                 updates += 1
-        scenarios_flat, critic_observations_flat, returns_flat = flat[0], flat[5], flat[9]
-        for _ in range(config.critic_epochs):
-            permutation = torch.randperm(batch, device=device)
-            for i in range(config.minibatches):
-                index = permutation[i * minibatch : (i + 1) * minibatch]
-                prediction = model.value(critic_observations_flat[index], scenarios_flat[index])
-                critic_loss = (prediction - returns_flat[index]).pow(2).mean()
-                critic_optimizer.zero_grad()
-                critic_loss.backward()
-                nn.utils.clip_grad_norm_(model.critic.parameters(), config.max_grad_norm)
-                critic_optimizer.step()
         elapsed_min = (time.perf_counter() - start) / 60
         if elapsed_min >= next_checkpoint * checkpoint_min:
             next_checkpoint = int(elapsed_min // checkpoint_min) + 1
