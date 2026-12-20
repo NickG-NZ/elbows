@@ -3,19 +3,74 @@
 import json
 import os
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
 import torch
 from curriculum import Learner, collect_episode, expert, learn, optimizer_for
-from elbows_learn.rl import PPOConfig
-from intervention import CACHE, DEVICE, make_worlds
+from elbows_learn.rl import MLPPolicy, PPOConfig
+from intervention import CACHE, DEVICE, Actor, make_worlds
+from probe import Handoff, HandoffSimulationError, replay_handoff
 
-METHOD = "plain"
+from elbows_sim import TaskEnv
+
+METHOD = "competence"
 FOCUSED = False
+INITIAL_STD = 0.08
 BATCHES = 40
 WORLDS = 2048
 FADE = 28
+
+
+@dataclass
+class ReverseCurriculum:
+    """Move from 200 ms of interception to launch, then to a fully independent start."""
+
+    ticks: int | None = 10
+    streak: int = 0
+
+    @property
+    def strength(self) -> float:
+        # Invert Schedule.make's map from reverse strength to post-launch ticks.
+        return 0.0 if self.ticks is None else 0.25 + 0.75 * self.ticks / 100
+
+    def check(self, env: TaskEnv, tracker: MLPPolicy, catcher: MLPPolicy, actor: Actor, seed: int) -> dict:
+        if self.ticks is None:
+            raise ValueError("Already training from reset")
+        try:
+            baseline = replay_handoff(env, tracker, catcher, None, seed, self.ticks)
+            candidate = replay_handoff(env, tracker, catcher, actor, seed, self.ticks)
+        except HandoffSimulationError as error:
+            # Discard the entire paired check. Never advance on a partial batch.
+            self.streak = 0
+            return {"ticks": self.ticks, "simulation_failure": str(error), "streak": 0, "next_ticks": self.ticks}
+        return self.assess(candidate, baseline)
+
+    def assess(self, candidate: Handoff, tracker: Handoff) -> dict:
+        # Only credit the policy for a first contact followed by a sustained full success.
+        if self.ticks is None:
+            raise ValueError("Already training from reset")
+        eligible = ~(candidate.prior | tracker.prior)
+        n = int(eligible.sum())
+        saves = int((candidate.new_saves & eligible).sum())
+        baseline = int((tracker.new_saves & eligible).sum())
+        passed = n >= 128 and 2 * saves >= n and 10 * (saves - baseline) >= n
+        self.streak = self.streak + 1 if passed else 0
+        stats = {
+            "ticks": self.ticks,
+            "eligible": n,
+            "prior_contacts": int((~eligible).sum()),
+            "new_contacts": int((candidate.touched & eligible).sum()),
+            "saves": saves,
+            "tracker_saves": baseline,
+            "streak": self.streak,
+        }
+        if self.streak == 2:
+            self.ticks = self.ticks - 2 if self.ticks else None
+            self.streak = 0
+        stats["next_ticks"] = self.ticks
+        return stats
 
 
 def strength_at(method: str, batch: int, focused: bool) -> float:
@@ -31,13 +86,10 @@ def strength_at(method: str, batch: int, focused: bool) -> float:
     return knee * max(0.0, (FADE - batch) / (FADE - 21))
 
 
-def train(seed: int, out: Path, budget_s: float) -> None:
-    torch.manual_seed(seed)
-    torch.set_num_threads(1)
-    tracker, catcher = expert("tracker"), expert("catcher")
-    env = make_worlds(WORLDS)
-    model = Learner(tracker, std=0.08).to(DEVICE)
-    cfg = PPOConfig(
+def ppo_config(horizon: int) -> PPOConfig:
+    # GAE iterates over cfg.rollout_steps, even for full synchronous episodes.
+    return PPOConfig(
+        rollout_steps=horizon,
         epochs=3,
         minibatches=48,
         lr=1e-4,
@@ -47,7 +99,18 @@ def train(seed: int, out: Path, budget_s: float) -> None:
         gae_lambda=0.97,
         target_kl=0.015,
     )
+
+
+def train(seed: int, out: Path, budget_s: float) -> None:
+    torch.manual_seed(seed)
+    torch.set_num_threads(1)
+    tracker, catcher = expert("tracker"), expert("catcher")
+    env = make_worlds(WORLDS)
+    model = Learner(tracker, std=INITIAL_STD).to(DEVICE)
+    cfg = ppo_config(env.task.max_episode_steps)
     opt = optimizer_for(model, cfg, tracker_lr=1e-7)
+    gate = ReverseCurriculum() if METHOD == "competence" else None
+    rollout_method = "reverse" if gate else METHOD
     try:
         # Compile kernels before timing the matched training batches.
         env.reset(seed=seed)
@@ -56,13 +119,19 @@ def train(seed: int, out: Path, budget_s: float) -> None:
         start = time.monotonic()
         learner_steps = 0
         for i in range(BATCHES):
-            strength = strength_at(METHOD, i, FOCUSED)
+            strength = gate.strength if gate else strength_at(METHOD, i, FOCUSED)
             data, valid, stats = collect_episode(
-                env, model, tracker, catcher, METHOD, strength, seed * 10000 + 1000 + i
+                env, model, tracker, catcher, rollout_method, strength, seed * 10000 + 1000 + i
             )
+            if cfg.rollout_steps != len(data.rewards):
+                raise RuntimeError("GAE must cover every tick of the collected episode")
             stats.update(learn(model, opt, data, valid, cfg))
             learner_steps += stats["learner_steps"]
             del data, valid
+            if gate and gate.ticks is not None and ((i + 1) % 3 == 0 or i + 1 == BATCHES):
+                # Fresh matched starts outside training and scoring. No probe sample enters PPO.
+                check_seed = 1000000 + seed * 10000 + i
+                stats["handoff"] = gate.check(env, tracker, catcher, model.actor, check_seed)
             elapsed = time.monotonic() - start
             print(
                 json.dumps(dict(batch=i + 1, method=METHOD, strength=strength, seconds=round(elapsed, 1), **stats)),
@@ -70,7 +139,9 @@ def train(seed: int, out: Path, budget_s: float) -> None:
             )
             if elapsed > budget_s and i + 1 < BATCHES:
                 raise RuntimeError("Incomplete fixed-update trial")
-        if strength != 0 or FADE > BATCHES - 10:
+        # A failed competence check must never force an earlier handoff to meet a deadline.
+        # All methods export only the actor, evaluated unaided from reset.
+        if gate is None and (strength != 0 or FADE > BATCHES - 10):
             raise ValueError("Require at least ten final batches without assistance")
         state = model.actor.state_dict()
         torch.save(state, out / "policy.pt")

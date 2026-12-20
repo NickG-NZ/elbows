@@ -1,11 +1,14 @@
 """CPU checks for actor initialization, paired tasks and the two rollout distributions."""
 
+import curriculum
 import pytest
 import torch
+import train
 from curriculum import Learner, Schedule, collect_episode, expert, learn, optimizer_for
-from elbows_learn.rl import PPOConfig
+from elbows_learn.rl.ppo_training import Rollout
 from intervention import DEVICE, OBS_DIM, TRACK_DIM, Actor, Inputs, make_worlds
-from train import BATCHES, strength_at
+from probe import Handoff, HandoffSimulationError, replay_handoff
+from train import BATCHES, ReverseCurriculum, ppo_config, strength_at
 
 
 @pytest.fixture
@@ -45,6 +48,73 @@ def test_curriculum_returns_to_start():
     selected = torch.tensor([True, False])
     cuts = [Schedule.make("reverse", a, launch, selected).prefix.tolist() for a in (1, 0.25, 0)]
     assert cuts == [[140, 0], [40, 0], [0, 0]]
+
+
+def test_competence_requires_new_contacts_and_sustained_saves():
+    gate = ReverseCurriculum()
+    ids = torch.arange(240)
+    # 40 already touched, 100 successful first contacts, 20 more touches, 80 passive successes.
+    candidate = Handoff(ids >= 200, (ids < 120) | (ids >= 200), (ids < 100) | (ids >= 120))
+    tracker = Handoff(ids >= 200, ids < 80, ids < 80)
+    check = gate.assess(candidate, tracker)
+    assert (check["eligible"], check["new_contacts"], check["saves"]) == (200, 120, 100)
+    assert gate.streak == 1 and gate.ticks == 10
+    # Exactly 50% alone cannot advance if the tracker is within 10 points.
+    near = Handoff(ids >= 200, ids < 81, ids < 81)
+    assert gate.assess(candidate, near)["streak"] == 0
+    low = Handoff(ids >= 200, ids < 99, ids < 99)
+    assert gate.assess(low, Handoff(ids >= 200, ids < 1, ids < 1))["streak"] == 0
+    assert gate.assess(candidate, Handoff(ids >= 100, ids < 1, ids < 1))["streak"] == 0
+    for ticks in (10, 8, 6, 4, 2, 0):
+        launch = torch.tensor([42, 51])
+        prefix = Schedule.make("reverse", gate.strength, launch, torch.tensor([True, False])).prefix
+        assert prefix.tolist() == [42 + ticks, 0]
+        assert gate.assess(candidate, tracker)["next_ticks"] == ticks
+        assert gate.assess(candidate, tracker)["streak"] == 2
+    assert gate.ticks is None and gate.strength == 0
+
+
+def test_handoff_replay_matches_tracker_and_restores_mixed_training(worlds):
+    tracker, catcher = expert("tracker"), expert("catcher")
+    actor = Learner(tracker, 0.08).to(DEVICE).actor
+    baseline = replay_handoff(worlds, tracker, catcher, None, 31, 10)
+    candidate = replay_handoff(worlds, tracker, catcher, actor, 31, 10)
+    assert worlds.task.scenario == "mixed"
+    for key in ("prior", "touched", "success"):
+        torch.testing.assert_close(getattr(candidate, key), getattr(baseline, key))
+
+
+def test_only_intent_differs_at_a_paired_handoff(worlds):
+    tracker, catcher = expert("tracker"), expert("catcher")
+    actor = Learner(tracker, 0.08).to(DEVICE).actor
+    handoffs = []
+
+    def record_handoff(module, args):
+        ready = worlds.task.tick == worlds.task.launch + 10
+        if ready.any():
+            handoffs.append(args[0][ready])
+
+    with actor.register_forward_pre_hook(record_handoff):
+        for scenario in ("save", "pass"):
+            replay_handoff(worlds, tracker, catcher, actor, 405, 10, scenario=scenario)
+    keep, allow = torch.cat(handoffs).chunk(2)
+    assert keep.shape == (worlds.num_envs, OBS_DIM)
+    torch.testing.assert_close(keep[:, :-1], allow[:, :-1])
+    assert (allow[:, -1] - keep[:, -1] == 1).all()
+
+
+def test_failed_check_clears_streak_and_preserves_handoff(worlds, monkeypatch):
+    gate = ReverseCurriculum(streak=1)
+    tracker, catcher = expert("tracker"), expert("catcher")
+    actor = Learner(tracker, 0.08).to(DEVICE).actor
+
+    def failed_check(*args):
+        raise HandoffSimulationError("one invalid world")
+
+    monkeypatch.setattr(train, "replay_handoff", failed_check)
+    stats = gate.check(worlds, tracker, catcher, actor, 405)
+    assert stats["simulation_failure"] == "one invalid world"
+    assert gate.streak == 0 and gate.ticks == 10
 
 
 @pytest.mark.parametrize("method", ["reverse", "residual"])
@@ -87,7 +157,30 @@ def test_probability_ratio_and_teacher_exclusion(worlds, method):
         data.rewards[~valid] = float("nan")
     else:
         assert valid.all() and delta.abs().max() > 0.1
-    cfg = PPOConfig(epochs=1, minibatches=2, critic_lr=5e-4, critic_max_grad_norm=1.0)
+    cfg = ppo_config(worlds.task.max_episode_steps)
+    cfg.epochs, cfg.minibatches = 1, 2
     stats = learn(model, optimizer_for(model, cfg, 1e-7), data, valid, cfg)
     assert torch.isfinite(torch.tensor(stats["pg_loss"]))
     assert not any(p.grad is not None for policy in (tracker, catcher) for p in policy.model.parameters())
+
+
+def test_terminal_reward_trains_the_whole_learner_suffix(worlds, monkeypatch):
+    horizon = worlds.task.max_episode_steps
+    cfg = ppo_config(horizon)
+    model = Learner(expert("tracker"), 0.08).to(DEVICE)
+    data = Rollout.allocate(horizon, 1, OBS_DIM + curriculum.CONTEXT, 6, DEVICE)
+    data.dones[-1] = 1
+    data.rewards[-1] = 10
+    valid = torch.arange(horizon, device=DEVICE)[:, None] >= 60
+    data.rewards[~valid] = float("nan")
+
+    def check_update(model, optimizer, batch, advantages, returns, cfg, imitation_weight):
+        distance = torch.arange(len(advantages) - 1, -1, -1, device=DEVICE)
+        assert len(advantages) == horizon - 60
+        expected = 10 * (cfg.gamma * cfg.gae_lambda) ** distance
+        torch.testing.assert_close(advantages, expected)
+        torch.testing.assert_close(returns, expected)
+        return {"checked": True}
+
+    monkeypatch.setattr(curriculum, "update", check_update)
+    assert learn(model, optimizer_for(model, cfg, 1e-7), data, valid, cfg)["checked"]

@@ -22,18 +22,29 @@ the actor alone. See the [research log](../../../.notes/research/system-1.md) fo
   and speed penalties. Reward measured gripper pose and opening on ordinary reaches. From launch
   on save trials, suppress this tracking term and reward endpoint recovery only once the cylinder
   is released and at rest on the table. No action imitation loss.
-- Each proxy uses 40 fresh synchronous batches of 2,048 five-second episodes (20,480,000 simulator
-  steps) with a 600 s training cap after warm-up. Stop and reject an incomplete run. Seeds,
-  total simulated steps and PPO batch count are matched. The reverse curriculum has fewer learner
-  steps because it excludes expert prefixes. PPO can stop epochs early on KL.
+- Each proxy uses 40 fresh synchronous training batches of 2,048 five-second episodes (20,480,000
+  simulated training steps) with a 600 s cap after warm-up. Stop and reject an incomplete run.
+  Seeds, training steps and PPO batch count are matched. Reverse curricula have fewer learner
+  steps because they exclude expert prefixes. PPO can stop epochs early on KL. Set the GAE
+  horizon to all 250 ticks so the final reward can influence decisions after launch.
 
 ## Training methods
 
-Edit only `train.py`. The default is unassisted PPO. Use a separate commit per candidate. In both
-curricula select 80% of save trials for assistance and leave the others entirely unassisted.
-The initial linear schedule fades across 28 batches and leaves 12 fully autonomous batches.
+Edit only `train.py`. Use a separate commit per candidate. During assistance select 80% of save
+trials for help. Other saves and all still, settle and pass trials run from reset unaided.
 
 - **plain** runs unassisted from reset.
+- **competence** (default) uses the reverse curriculum with an initial handoff ten ticks
+  (200 ms) after launch. After every three updates and at the end, compare the deterministic
+  actor and the initial tracker on 2,048 fresh matched save starts using the same prefix.
+  Exclude pairs where the prefix has already touched the object on either replay. Require at
+  least 128 eligible pairs, a first contact and full save on at least half of them, and a
+  ten percentage point gain over the tracker. After two consecutive passes, shorten the
+  prefix by two ticks. After passing at launch, remove the entire prefix. A failed check clears
+  the streak. A truncated simulation during a check discards that check and clears the streak.
+  Training rollouts and the final evaluation still fail on truncation. No deadline forces
+  progress. Checks use extra simulation time within the cap, and their samples never enter PPO.
+  The exported actor always runs from reset without help.
 - **reverse** simulates the frozen tracker until launch and the catcher for up to 100 ticks, ending
   the prefix progressively earlier until the actor starts at reset. This preserves servo state,
   contact, history and the advancing plan. A prefix may fail. Keep every resulting start. The actor
@@ -46,7 +57,9 @@ The initial linear schedule fades across 28 batches and leaves 12 fully autonomo
   the strength changes. This optimizes the assisted policy during the fade.
 
 To reproduce a trial, set `METHOD` to the quoted method name in `train.py` and use seed 0.
-With `FOCUSED = False` assistance decreases linearly. With `FOCUSED = True` the reverse prefix
+`INITIAL_STD` controls exploration at initialization. PPO learns the six log standard deviations.
+For `reverse` and `residual` the default fade is linear and the last 12 batches have no help.
+With `FOCUSED = True` the reverse prefix
 ends 45 ticks after launch at batch index 0 and at launch at index 21. The residual fraction
 falls from 0.82 to 0.45 over those same updates. Both schedules reach zero by index 28.
 
@@ -74,3 +87,11 @@ For the assisted handoff diagnostic use `--seed 31 --actors path/to/actor.pt --h
 or `--handoff 25`. The tracker runs until launch and the catcher takes 10 or 25 steps before
 the selected actors take over. The probe compares the initial tracker on the same starts and
 reports prior contacts separately from those made after handoff.
+
+For the 200 ms check, use `--episodes 128 --seed 405 --handoff 10`. Add `--noise 0.08 0.04 0.02 0.01`
+to test the initial actor with Gaussian command noise after takeover. Add `--paired --actors
+path/to/actor.pt` to replay the same prefix on pass trials too. Only the goal changes at
+handoff. Count first contacts, full saves, and pairs with a full save plus a successful
+untouched delivery. The probe also counts how often the original tracker could deliver
+without contact on those same saves. This tests whether both outcomes were possible.
+Ordinary pass trials during training and official evaluation always run from reset.
