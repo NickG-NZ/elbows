@@ -33,16 +33,21 @@ HEIGHT = 480
 
 
 class OracleSegmenter:
-    """MuJoCo's segmentation of the world's object: a perfect segmenter."""
+    """MuJoCo's segmentation of the world's object: a perfect segmenter. `capture` renders the mask when a frame is
+    taken, since the frame reaches `probability` only after the latency, when the scene has moved on."""
 
     def __init__(self, sim, camera: str):
         self.sim = sim
         self.camera = camera
         self.object_geoms = sim._contacts.geoms_named(OBJECT)
+        self.masks: dict[int, np.ndarray] = {}
+
+    def capture(self, frame: np.ndarray) -> None:
+        ids = self.sim.render_geom_ids(self.camera, WIDTH, HEIGHT)
+        self.masks[id(frame)] = np.isin(ids, self.object_geoms).astype(np.float32)
 
     def probability(self, image: np.ndarray) -> np.ndarray:
-        ids = self.sim.render_geom_ids(self.camera, WIDTH, HEIGHT)
-        return np.isin(ids, self.object_geoms).astype(np.float32)
+        return self.masks.pop(id(image))
 
 
 def main() -> None:
@@ -87,6 +92,8 @@ def main() -> None:
             now = step * control_dt
             if now + 1e-9 >= next_frame:
                 frame = world.render(args.camera, width=WIDTH, height=HEIGHT)[0].cpu().numpy()
+                if isinstance(segmenter, OracleSegmenter):
+                    segmenter.capture(frame)
                 pending.append((now + args.latency, now, frame))
                 next_frame += 1 / args.fps
             for item in [p for p in pending if p[0] <= now + 1e-9]:

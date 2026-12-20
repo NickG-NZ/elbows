@@ -35,7 +35,7 @@ def run(task: Task, profile: Profile, payload: bytes) -> Outcome:
     @app.function(
         image=image,
         gpu=task.compute.gpu,
-        timeout=profile.timeout_s + 600 + 300,
+        timeout=profile.timeout_s + 600 + 900 + 300,  # train, eval, learning curve, slack
         volumes={"/cache": volume},
         secrets=secrets,
         serialized=True,
