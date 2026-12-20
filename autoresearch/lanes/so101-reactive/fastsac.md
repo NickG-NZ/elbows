@@ -47,6 +47,12 @@ per step, actor every 2nd, ...). Deliberate differences:
   seeds differ by +-3 at this level.
 - f9492a6 keep 57.9 (+-1.9): 3-step returns (on delta scale 0.05). roll 52 (fell 24), tip 2.2, wobble 86, still 91.
   Deterministic roll success still rising at the end (0.50), fell 0.23-0.27.
+- 1015f8b keep 59.4 (+-1.5): dead zone 0.1 on the delta output. roll 52, tip 2.0, wobble 88, still 95, false
+  interventions 1.7% (was 5.8%). New readout, deterministic rolls at the end: touched 0.94, object at rest
+  0.58-0.59, success 0.52-0.56, fell 0.22. The arm reaches nearly every roll and fails to stop ~40% of them; arm
+  stillness costs only ~4%.
+- 66dc7a9 discard 58.7: 8-step returns without the dead zone (3-step: 57.9). No gain past 3 steps.
+- Merged main (learning-curve checkpoints); train.py saves checkpoints from the next run on.
 
 ## Current beliefs
 After 13 runs: best 57.9 vs the 71.3 bar; a held arm is ~61 (its tip 6% and near-perfect wobble/still are what
