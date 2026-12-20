@@ -32,9 +32,9 @@ class Config:
     rollout_steps: int = 32
     epochs: int = 5
     minibatches: int = 4
-    gamma: float = 0.99
+    gamma: float = 0.98  # ~50-step horizon: 0.995 made a fall's one-off penalty look cheap and lost every tip
     gae_lambda: float = 0.95
-    clip: float = 0.1
+    clip: float = 0.3
     lr: float = 1e-3
     desired_kl: float = 0.01
     lr_bounds: tuple[float, float] = (1e-5, 1e-2)
