@@ -6,8 +6,7 @@ normalisation), a learning rate adapted to hold the approximate KL near 0.01, en
 
 Contract with eval.py: write `$AR_OUT_DIR/policy.pt`, and define `load_policy(path, device)` returning an object with
 `act(observation)` (the "policy" observation, [n, 54] -> actions [n, 6]) and `reset(env_ids)`. Train within
-`$AR_TIME_BUDGET` seconds of training-loop time; the harness kills the step at the task's timeout. Every
-`$AR_CHECKPOINT_MIN` minutes the policy is also saved under `$AR_OUT_DIR/checkpoints/`, for the harness's learning curve.
+`$AR_TIME_BUDGET` seconds of training-loop time; the harness kills the step at the task's timeout.
 """
 
 from __future__ import annotations
@@ -22,6 +21,7 @@ import torch
 from torch import Tensor, nn
 
 NUM_SCENARIOS = 4
+TIP = task_env.SCENARIOS.index("tip")  # the tipping scenario's index in the critic observation's label
 # The exact object state at the start of the critic observation's privileged part: position, velocity, angular
 # velocity, z and x axes.
 PRIVILEGED_STATE = 15
@@ -33,7 +33,11 @@ class Config:
     rollout_steps: int = 32
     epochs: int = 5
     minibatches: int = 4
-    gamma: float = 0.99
+    gamma: float = 0.98  # ~50-step horizon: 0.995 made a fall's one-off penalty look cheap and lost every tip
+    # Extra training penalty when a tipping object falls (scenario label from the critic observation; the evaluated
+    # task's fall penalty is 5 for every scenario). A fall penalty of 15 for every scenario lifted tips to 28% but made
+    # the policy grab rolling, wobbling and resting objects too.
+    tip_fall_penalty: float = 10.0
     gae_lambda: float = 0.95
     clip: float = 0.2
     lr: float = 1e-3
@@ -150,17 +154,52 @@ def adapt_learning_rate(optimizer: torch.optim.Optimizer, kl: float, config: Con
             group["lr"] = min(group["lr"] * 1.5, config.lr_bounds[1])
 
 
-def save_policy(model: ActorCritic, config: Config, path: str) -> None:
-    torch.save(
-        {
-            "state_dict": model.state_dict(),
-            "config": asdict(config),
-            "obs_dim": model.norm.mean.shape[0],
-            "critic_dim": model.critic_norm.mean.shape[0],
-            "act_dim": model.log_std.shape[0],
-        },
-        path,
-    )
+@torch.no_grad()
+def diagnose_failures(env, model: ActorCritic, seed: int) -> None:
+    """Print why the deterministic policy's episodes fail, per scenario, for the training log (not a metric): the
+    object fell, wasn't at rest (or up), or the arm moved or touched something besides the object near the end
+    (measured one control step before the episode ended, as the reset follows at once)."""
+    from elbows_sim.tasks.so101_reactive import BODIES
+
+    n = env.num_envs
+    observation = env.reset(seed=seed + 1)["policy"]
+    finished = torch.zeros(n, dtype=torch.bool, device=env.device)
+    causes = ("success", "sim_failed", "fell", "object_moving", "arm_moving", "arm_contact", "other")
+    counts = torch.zeros(NUM_SCENARIOS, len(causes), device=env.device)
+    for _ in range(env.task.max_episode_steps + 1):
+        arm_moving = env.sim.joint_vel().norm(dim=-1) >= env.task.reward_config.still_arm_speed
+        arm_contact = env.sim.robot_contact_force(allowed_bodies=BODIES) > 0
+        result = env.step(model.actor(model.norm(observation)).clamp(-1, 1))
+        observation = result.obs["policy"]
+        if "episode" not in result.info:
+            continue
+        ended = (result.terminated | result.truncated).nonzero().squeeze(-1)
+        first = ~finished[ended]
+        ids, episode = ended[first], {k: v[first] for k, v in result.info["episode"].items()}
+        finished[ids] = True
+        cause = torch.full((len(ids),), len(causes) - 1, device=env.device)
+        for index, condition in reversed(
+            list(
+                enumerate(
+                    [
+                        episode["success"] > 0,
+                        episode["sim_failed"] > 0,
+                        episode["fell"] > 0,
+                        episode["object_rest"] == 0,
+                        arm_moving[ids],
+                        arm_contact[ids],
+                    ]
+                )
+            )
+        ):
+            cause = torch.where(condition.to(env.device), index, cause)
+        scenario = episode["scenario"].long().to(env.device)
+        counts.index_put_((scenario, cause), torch.ones_like(cause, dtype=torch.float), accumulate=True)
+    for index, name in enumerate(task_env.SCENARIOS):
+        shares = counts[index] / counts[index].sum().clamp(min=1)
+        print(
+            f"diagnose {name}: " + " ".join(f"{c} {100 * v:.1f}" for c, v in zip(causes, shares.tolist(), strict=True))
+        )
 
 
 def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
@@ -181,12 +220,23 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
 
     observation_dict = env.reset(seed=seed)
     observation, critic_observation = observation_dict["policy"], observation_dict["critic"]
-    checkpoint_interval_s = 60 * float(os.environ.get("AR_CHECKPOINT_MIN", "10"))
-    checkpoint_dir = os.path.join(out_dir, "checkpoints")
-    os.makedirs(checkpoint_dir, exist_ok=True)
-    checkpoints_saved = 0
     start = time.perf_counter()
     iteration = 0
+
+    def save(name: str = "policy.pt") -> None:
+        checkpoint = {
+            "state_dict": model.state_dict(),
+            "config": asdict(config),
+            "obs_dim": obs_dim,
+            "critic_dim": critic_dim,
+            "act_dim": task_env.ACTION_DIM,
+        }
+        torch.save(checkpoint, os.path.join(out_dir, name))
+
+    # Checkpoints for the harness's learning curve: every `checkpoint_min` minutes of training, as policy.pt's format.
+    checkpoint_min = float(os.environ.get("AR_CHECKPOINT_MIN", "10"))
+    os.makedirs(os.path.join(out_dir, "checkpoints"), exist_ok=True)
+    next_checkpoint = checkpoint_min
     while time.perf_counter() - start < budget_s:
         iteration += 1
         episode_success: list[Tensor] = []
@@ -208,7 +258,13 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 observations[t], actions[t], values[t], scenarios[t] = normalised, action, value, scenario
                 log_probs[t] = dist.log_prob(action).sum(-1)
                 # Time limits are bootstrapped with the value of the pre-step state.
-                rewards[t] = result.reward + config.gamma * value * result.truncated.float()
+                # Only a fall terminates an episode (time limits truncate it).
+                tip_fell = result.terminated & (scenario == TIP)
+                rewards[t] = (
+                    result.reward
+                    - config.tip_fall_penalty * tip_fell.float()
+                    + config.gamma * value * result.truncated.float()
+                )
                 dones[t] = (result.terminated | result.truncated).float()
                 if "episode" in result.info:
                     episode_success.append(result.info["episode"]["success"])
@@ -264,10 +320,6 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 adapt_learning_rate(optimizer, kl, config)
                 kl_sum += kl
                 updates += 1
-        if time.perf_counter() - start >= (checkpoints_saved + 1) * checkpoint_interval_s:
-            checkpoints_saved += 1
-            minutes = round(checkpoints_saved * checkpoint_interval_s / 60)
-            save_policy(model, config, os.path.join(checkpoint_dir, f"policy_t{minutes:03d}.pt"))
         if iteration % 20 == 0:
             success = torch.cat(episode_success).mean().item() if episode_success else float("nan")
             print(
@@ -276,8 +328,13 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 f"std {model.log_std.exp().mean().item():.3f}",
                 flush=True,
             )
+        minutes = (time.perf_counter() - start) / 60
+        if checkpoint_min > 0 and minutes >= next_checkpoint:
+            save(os.path.join("checkpoints", f"policy_t{int(next_checkpoint):03d}.pt"))
+            next_checkpoint += checkpoint_min
+    diagnose_failures(env, model, seed)
     env.close()
-    save_policy(model, config, os.path.join(out_dir, "policy.pt"))
+    save()
     print(f"trained {iteration} iterations in {(time.perf_counter() - start) / 60:.1f} min", flush=True)
 
 
