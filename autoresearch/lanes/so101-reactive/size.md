@@ -181,6 +181,11 @@ top if it holds.
   30m ~66, 40m 71.6: slower start than the LN variant (~61 at 10m), steep rise at the end, so it may gain more
   with a longer budget.
 
+- f7e50947 discard 67.92 +- 3.37: aux head 512-512 MLP on the history lane's best 36bd0bc7 (72.7: gamma 0.98, tip
+  fall penalty, linear aux). tip 31.3 (best of any run, fell 66) but roll 63.2 +- 5.6, wobble 83.2, still 93.9.
+  Curve 10m ~54, 20m ~51, 30m ~58, 40m ~68: rising steeply, undertrained. The big aux head trades early learning of
+  rolls/wobbles for tips; a long-budget (arch lane) question. Next: intermediate aux head (256-256).
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
