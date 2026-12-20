@@ -676,6 +676,83 @@ and the wrist can't face the jaw gap to a sideways fall. A 6-DoF arm (the YAM te
 Meanwhile the stock arm is far from exhausted: a tip-only teacher gets 31%, three times the multi-task policy's tip
 score. Spend: 24 L4 runs of ~1.5 h, about $30-35.
 
+### Tip ceiling: YAM (2026-12-19)
+
+The same tip test on a 6-DoF arm, the I2RT YAM, with (a) its real motors and (b) near-ideal actuators, to set beside
+the SO-101's levels above. Code: `elbows_learn/scripts/so101_reactive/ceiling/yam/` (`yam_tip/` the robot and task,
+`run/` the Modal train and eval, `launch.py`, `analyze.py`, `reachability.py`, `ready_pose.py`,
+`check_actuators.py`). Results and logs: `runs/ceiling/yam/` (local).
+
+**Model**: mujoco_menagerie `i2rt_yam/yam.xml` (MIT, I2RT Robotics; derived from I2RT's URDF), with the linear_3507
+parallel gripper, stripped to its collision primitives (no meshes, 9 KB) with its own actuators removed and a
+`gripper_frame_link` site at its grasp point. Joints 1-3 DM-J4340 (40:1, 27 N m peak, 52 rpm = 5.45 rad/s at 24 V),
+joints 4-6 DM-J4310 (10:1, 7 N m, 200 rpm = 20.9 rad/s); links 0.264 and 0.245 m, ~0.25 m from wrist to fingertips,
+4 kg; fingers are triangular plates that open 0-7.5 cm along the arm's vertical plane and reach 4.4 cm to one side
+of the grasp point. Bodies are gravity-compensated (as I2RT's driver does).
+
+**Matching the scenario**: `YamReactive` is `So101Reactive` with only the robot swapped (and the robot reads its
+links from the MJCF): same table, objects, tip starts (base edge 8-14 cm from the ready gripper, never within 45 deg
+of falling straight away from the base at the origin), reward, success (axis within 70 deg of vertical, at rest, arm
+under 0.2 rad/s), 200-step episodes, rig randomisation (but `servo_response_scale` = 0: no response stage). Ready
+pose: the gripper frame at the SO-101's ready gripper position (0.226, 0, 0.125), tilted 26 deg forward of down like
+the SO-101's, fingers ~4.5 cm apart. Start noise halved on the three big joints (links twice as long). A held YAM
+saves 8.6% (toward 16%, sideways 5%), close to the held SO-101's 5-6%.
+
+**Actuators** (`yam_tip/actuators_*.toml`; DC-motor model with the back-EMF line, no setpoint limit or response
+stage in either): real = the DM torque and speed limits, kp 300 / kv 5 (big joints) and 50 / 0.5 (wrist), within the
+driver's MIT range (I2RT's own kp 80 would lag ~0.12 s with the back-EMF damping); ideal = the SO-101 ideal's
+definition scaled to the YAM: stall 10x each joint's real peak (270 / 70 N m), no-load 20 rad/s, kp 3000 / 500. No
+joint force caps (checked). 0.4 rad steps reach 90% in 100-120 ms (real, big joints; wrist 40-80 ms) and 40 ms
+(ideal). The real YAM is already in the SO-101 fast3-to-ideal regime: stiff and unfiltered.
+
+**Tip-only RL** (the critic lane's train.py, 12f34e2f, 80 min on one L4, 2 seeds, 4,096 starts: 33% toward, 67%
+sideways). As is, it learns nothing on either YAM, for the reasons the SO-101 ideal run found: action 0 targets
+mid-range, and white action noise moves a stiff arm far above the 0.2 rad/s that the rest reward needs. Variants
+(training only; evaluation unchanged): `nogate` trains without the stillness gate on the rest reward, `ready`
+starts the actor's mean at the ready pose, `std 0.03` starts the action noise at exp(-3.5). Success / fell (%):
+
+| YAM | Held arm | as is | nogate | nogate + ready | nogate + ready + std 0.03 |
+|---|---|---|---|---|---|
+| real | 8.7 / 90.8 | 0.0 / 100 | 0.0 / 97.3 (saved 2.0) | 0.0 / 98.0 | **23.1 / 75.6** (seeds 23.3, 22.9) |
+| ideal | 8.6 / 91.1 | 0.0 / 100 | 0.0 / 100 | 0.0 / 100 | 1.6 / 97.5 (0.5, 2.8) |
+
+| Best RL, success % | toward | sideways | 12-24 cm | 24-36 | 36-48 | 48-61 |
+|---|---|---|---|---|---|---|
+| YAM real (nogate + ready + std 0.03) | 44.6 | 12.4 | 19.4 | 19.0 | 25.9 | 28.2 |
+| SO-101 stock (above, as is) | 44 | 25 | 9 | 31 | 42 | 43 |
+| SO-101 fast3 (above, ready) | 55 | 25 | 22 | 36 | 42 | 38 |
+
+- **The real YAM's RL teacher reaches 23%, below the SO-101's 31-35%, and its sideways catches are half the
+  SO-101's (12% against 25%)**; toward the base it matches stock SO-101 (45%). Training success was still rising at
+  80 min (to 6-9% under noise), so this is not its ceiling; the comparison is across different exploration
+  settings, chosen per arm to make RL work at all.
+- **RL cannot train the ideal YAM** in any of four variants (best 1.6%), as for the ideal SO-101: exploration noise of
+  std 0.03 still shakes a 270 N m arm. It says nothing about the ideal YAM's ceiling.
+- **Failures** (real, best variant; first contact by the fingers or by another link, from per-episode records): no
+  contact 43%, a non-finger link first 25%, fingers first 32% (of failures; 98% of failures fell). Successes are
+  often arm-first (50% of arm-first episodes succeed against 13% of finger-first): the YAM props objects on its
+  forearm or wrist rather than in its fingers.
+- **Reachability** (`reachability.py`, 512 starts, optimistic: rigid-pivot fall prediction, local IK from the ready
+  pose with 5 restarts, no path collision): a point 0.5-0.9 up the object's fall-side face at 20-50 deg tilt that the
+  gripper reaches facing the object (within 60 deg), clear of the table, exists for only 48% of starts (72% without
+  the facing condition), and in time for 43% (real speeds) / 46% (ideal). Speed hardly matters to it; distance from
+  the base does (first 192 starts): 24% of starts whose object is 15-20 cm from the base, 16-39% at 20-30 cm, 74%
+  beyond 30 cm; the YAM's fingers and wrist can't get low and close to its own base without touching the table.
+  But it is a weak bound: the RL teacher catches 31% of the starts with an in-time intercept and 17% of the rest
+  (propping on the forearm or wrist, which the check doesn't consider). It is cruder than the SO-101 expert's and
+  not comparable to that one's "no start lacks an intercept".
+
+Judgement: this does not cleanly separate configuration space from speed. The YAM is faster than the stock SO-101
+(and its real motors put it near the SO-101's fast3-ideal levels) and has 6 DoF, yet its tip-only teacher catches
+fewer tips (23% against 31-35%), sideways falls especially. Under this task's geometry, set by the SO-101, the
+bigger arm's configuration space looks worse, not better: the objects start 15-35 cm from its base, where its long
+links and wide fingers reach low and turn to face a fall less easily (the reachability check, by distance). Part of
+the gap may be the RL setup (smaller exploration noise, still improving at 80 min) rather than the arm. So 6 DoF alone doesn't buy sideways catches; the reach envelope
+around where objects start matters as much. A fair 6-DoF test needs either a YAM placement scaled to its size (base
+further back) or a smaller 6-DoF arm (the SO-101 6-DoF variant), and an expert (`tip_expert.py` ported to the YAM)
+rather than RL for the ideal level, since RL's exploration fails on stiff unfiltered arms. Spend: 4 rounds of 4 L4
+runs (~1.6 h each, one preempted and rerun) and a smoke run, ~27 L4 hours, about $25-30.
+
 ## Perception for the real-robot test (2026-12-18)
 
 Pipeline (`elbows_learn/src/elbows_learn/perception/`): a calibrated `CameraModel` (calibration file format in
