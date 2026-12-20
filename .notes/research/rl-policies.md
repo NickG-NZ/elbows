@@ -660,6 +660,13 @@ segmentation, latency, pixel noise and dropped frames. Findings:
   Its exact-state failure is the missing tracker, and its 33% end to end with the oracle segmenter comes from
   something the noise model lacks (to trace). End to end, 30 starts: segmenter v1 70% (fell 20%), oracle 47%
   (v9 53/73%, v10 57/33%); 30 starts is about +-9 points.
+- Why v10/v11 fail on exact state (traced): not the noise. The tracker gives exactly zero vertical velocity, vertical
+  spin and axis tilt, so the observation normaliser's variance for those inputs is ~1e-17 and its floor (eps 1e-8)
+  scales them by ~1e4: the exact state's small vertical parts (bounces, spin about z, 99th percentile axis tilt 0.005)
+  saturate them at the +-10 clamp. Exact state with only those three zeroed: v10 83%, v11 75%, as through the tracker.
+  Swapping exact components into clean tracked observations one at a time showed it: horizontal velocity, spin,
+  position and axis direction each change nothing. No effect on the arm (`RollTracker` also gives zeros), but any
+  input constant in training is a trap for a later observation source: floor the normaliser variance or drop them.
 - Robot node (`deploy/so101_catch_roll/robotd.py`, `elbows-so101-catch-roll`): robotd's scene-camera frames and
   states in, plans out. Each episode the arm must start near the trained ready pose (`--go-ready` moves it there
   slowly); the policy starts once the tracked object rolls faster than 0.1 m/s, runs 4 s (training's episode) or

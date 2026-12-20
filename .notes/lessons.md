@@ -461,3 +461,6 @@ actual preview window when testing the capture path.
 - Anything the training CLI imports (recipes, wrappers and what they import) must not import MuJoCo at module level:
   on Modal's Linux CUDA image, MuJoCo loaded before Triton segfaults the Warp run at its first optimizer. The registry
   loads Triton first only if MuJoCo isn't loaded yet. `perception/camera.py` imports it inside `from_mujoco`.
+- An observation that is constant in training (the tracker's zero vertical velocity) gets a normaliser variance of
+  ~0, so at eval any nonzero value is scaled by ~1e4 and saturates: catch-roll v10 dropped from 83% to 30% on exact
+  state for this alone. Before blaming a distribution shift, check the normaliser's variance for the inputs that differ.
