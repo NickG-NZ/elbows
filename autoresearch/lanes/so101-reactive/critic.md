@@ -44,6 +44,7 @@ above are v1 and not comparable. Waiting for the new v2 baseline bar.
 - 3f2bc79 discard 71.74 +- 0.47: + 3 extra critic-only epochs (own Adam, lr 5e-4). 332 vs ~385 iterations; roll 78.1, tip 22.0, wobble 89.3. No gain from fitting the critic harder. Curve: 10m 45.6/45.1, 20m 45.9/44.1, 30m 65.4/58.9, 40m 72.0/71.9.
 - 0e5b814 KEEP 72.91 +- 0.19 (+1.63): per-scenario discount roll .99 / tip .97 / others .98 + training fall penalty 8 (history lane's 72.4 at 0.98). roll 76.7, tip 27.7, wobble 89.9, still 97.3, fi 1.0. Curve: 10m 45.5/49.8, 20m 50.4/46.3, 30m 64.8/62.0, 40m 74.1/71.8.
 - 3f5b608 discard 71.74 +- 0.37: roll discount 0.995 on 0e5b814. roll 74.4 (76.7), tip 26.4, wobble 90.2, still 96.0. A longer roll horizon hurts roll; 0.99 stays.
+- c4413d7 discard 73.25 +- 0.25 (+0.34, under the 1.5 bar; highest score so far): Nick's request, a separate critic network per scenario (4 x 512-512-256 on the critic observation, shared normaliser, routed by the scenario label) instead of one trunk with 4 heads; joint advantage normalisation. roll 78.1 (76.7), tip 28.7 (27.7), wobble 88.6 (89.9), still 97.6, fi 1.7 (1.0). ~370 iterations (routing costs a few %). Curve: 10m 55.7/52.9, 20m 53.6/53.1, 30m 68.7/61.6, 40m 72.1/72.4: ahead of the shared trunk early (10-20 min: ~53-56 vs ~46-50), level by 40. Within noise of the base at the proxy budget; the shared trunk wasn't holding the critic back much.
 
 ## Current beliefs
 (after the gamma runs) Kept: 71.28 = a8b14fe: asym critic + per-scenario heads + actor MLP aux (current + future object
