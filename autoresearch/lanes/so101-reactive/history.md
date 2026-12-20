@@ -86,6 +86,9 @@ separate optimisers worse.
   tips: 0.995 -> 0.3, 0.99 -> 10.7, 0.98 -> 24.2 (near the scripted expert's 27% with any of 123 strategies). Roll pays
   ~6 (it needs a longer horizon). Next: get the tip effect without the short horizon (bigger fall penalty at 0.99),
   or tune between 0.98 and 0.99.
+- 9ca4f9d discard 68.1 +- 2.6 (lane 71.0): gamma 0.99 + training fall penalty 15. roll 66.5 (fell 7.6), tip 27.9 +- 4.1
+  (fell 69.9), wobble 83.9, still 94.2. Confirms the mechanism (a fall's penalty vs per-step costs sets tips: 27.9 =
+  the expert's any-strategy 27%), but overcorrects: the policy grabs things to stop falls, costing roll, wobble, still.
 
 ## Current beliefs
 (2026-12-19, after 19 v2 runs) Observation history is a dead end for this task as posed: 7 forms (frame stacks,
