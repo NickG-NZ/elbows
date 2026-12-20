@@ -21,7 +21,7 @@ from elbows_sim import TaskEnv, make_sim
 
 from ...deploy.joints import JointObservation
 from ...perception import CameraModel, RollTracker, TrackerConfig, locate_cylinder
-from ...perception.measurement import Detection
+from ...perception.measurement import Detection, silhouette_area
 from ...perception.segmenter import detect
 from ...rl import MLPPolicy
 
@@ -62,6 +62,8 @@ class CatchRollController:
         cylinder: Cylinder,
         tracker_config: TrackerConfig | None = None,
         threshold: float = 0.5,
+        occlusion_std: float = 0.12,
+        min_visible: float = 0.2,
     ):
         self.policy = policy
         self.camera = camera
@@ -69,6 +71,10 @@ class CatchRollController:
         self.cylinder = cylinder
         self.tracker_config = tracker_config or TrackerConfig()
         self.threshold = threshold
+        self.occlusion_std = occlusion_std  # m of position error per unit of the silhouette hidden; 0: off
+        self.min_visible = min_visible  # drop detections showing less of the silhouette than this
+        self.last_visible: float | None = None
+        self.last_measurement: np.ndarray | None = None  # the last detection's position on the table (m)
         # The task without randomisation (the real robot brings its own), and without the object's mass.
         kwargs = {**task_kwargs, "randomisation": RandomisationConfig(observe_mass=False)}
         self.task = So101CatchRoll(**kwargs)
@@ -107,11 +113,40 @@ class CatchRollController:
         """Segment a camera frame taken at `time` (s, the clock `act` is called on) and update the tracker."""
         detection = detect(self.segmenter.probability(frame), self.threshold)
         self.last_detection = detection
+        self.last_visible = None
+        self.last_measurement = None
         if detection is not None:
             measurement = locate_cylinder(detection, self.camera, self.cylinder.radius)
+            self.last_measurement = measurement.position
             if np.isfinite(measurement.position).all():
-                self.tracker.update(measurement.position, time, measurement.axis)
+                std_scale = self._occlusion_scale(detection, measurement.position, measurement.axis, time)
+                if std_scale is not None:
+                    self.tracker.update(measurement.position, time, measurement.axis, std_scale)
         return detection
+
+    def _occlusion_scale(self, detection: Detection, position: np.ndarray, axis: np.ndarray | None, time: float):
+        """How much to widen a detection's uncertainty for the part of the object something (the arm) hides, or
+        None to drop it and let the tracker carry on from its estimate. The centroid of a partly hidden mask is off
+        by roughly the hidden fraction times `occlusion_std` (traced in simulation: 12 mm at 90% visible, 50 mm at
+        half). The visible fraction is the mask's area over the silhouette's at the tracker's prediction."""
+        if self.occlusion_std <= 0 or detection.mask is None:
+            return 1.0
+        if self.tracker.tracking:
+            expected_at = self.tracker.state(time)[:2]
+            expected_axis = self.tracker.axis
+        elif axis is not None:
+            expected_at = position
+            expected_axis = axis
+        else:
+            return 1.0
+        area = silhouette_area(self.camera, expected_at, expected_axis, self.cylinder.radius, self.cylinder.half_length)
+        if area <= 0:
+            return 1.0
+        self.last_visible = min(float(detection.mask.sum()) / area, 1.0)
+        if self.last_visible < self.min_visible:
+            return None
+        sigma = self.occlusion_std * (1.0 - self.last_visible)
+        return max(1.0, sigma / self.tracker_config.measurement_std)
 
     def act(self, positions: np.ndarray, velocities: np.ndarray) -> np.ndarray | None:
         """Joint targets (rad, in `joints` order) for the measured joints, or None before the object is seen."""

@@ -23,6 +23,13 @@ class FakeController:
         self.speed = None
         self.begun = 0
         self.seen = True
+        self.last_visible = 0.7
+        self.last_measurement = np.array([0.2, -0.1])
+        self.cylinder = SimpleNamespace(diameter=0.05, length=0.1)
+        self.occlusion_std = 0.12
+        self.camera = SimpleNamespace(
+            width=4, height=3, K=np.eye(3), dist=np.zeros(5), rotation=np.eye(3), position=np.zeros(3)
+        )
 
     def forget(self):
         self.speed = None
@@ -95,3 +102,19 @@ def test_ends_when_the_object_is_lost():
             break
     assert episode.end_reason == "object lost"
     assert cycle == pytest.approx(21, abs=1)
+
+
+def test_records_what_the_episode_saw_and_did(tmp_path):
+    controller = FakeController()
+    episode = make_episode(controller, episode_seconds=1.0, record=tmp_path)
+    controller.speed = 0.5
+    episode.see(np.zeros((3, 4, 3), np.uint8), 0)
+    episode.step(state(0.01))
+    episode.step(state(0.03))
+    path = tmp_path / "episode_000.npz"
+    episode.record.save(path, controller, "runs/x", episode.start_time, "time")
+    data = np.load(path)
+    np.testing.assert_allclose(data["detections"][0, 6:], [0.7, 0.2, -0.1])
+    assert data["frames"].shape == (1, 3, 4, 3)
+    assert float(data["object_diameter"]) == 0.05
+    assert str(data["policy"]) == "runs/x"

@@ -845,6 +845,14 @@ segmentation, latency, pixel noise and dropped frames. Findings:
   (45% missed far from the gripper), so the tracker coasts instead of following a wrong position. Training's
   occlusion model (15 mm shift near the gripper) is far too mild, and the occluder is the whole arm along the line
   of sight, not only the gripper. On the real rig this depends on where the camera sits.
+- Occlusion weighting in the controller (`occlusion_std`, default 0.12 m): a detection's visible fraction is its mask
+  area over the cylinder's projected silhouette at the tracker's prediction (unhidden frames read 0.84-1.0; 1 -
+  visible correlates 0.8 with position error); its measurement std widens to 0.12 m x the hidden fraction, and under
+  20% visible it is dropped and the tracker coasts. Not dropped outright, since a caught object stays hidden under
+  the gripper. 200 starts, same seeds, success before -> after: segmenter v1 v9 47 -> 57%, v10 56 -> 63%, v11 57 ->
+  60%; oracle v9 76 -> 74%, v10 48 -> 50%, v11 50 -> 52% (`runs/perception/e2e_200_occlusion/`). It helps the real
+  segmenter but leaves most of v10's oracle gap (50% vs 83% through the simulated tracker): still to explain.
+  Recordings now save each detection's visible fraction and measured position, the object's size and the policy.
 - Robot node (`deploy/so101_catch_roll/robotd.py`, `elbows-so101-catch-roll`): robotd's scene-camera frames and
   states in, plans out. Each episode the arm must start near the trained ready pose (`--go-ready` moves it there
   slowly); the policy starts once the tracked object rolls faster than 0.1 m/s, runs 4 s (training's episode) or

@@ -64,6 +64,7 @@ class CatchRollOptions:
     go_ready: bool = False  # move to the ready pose slowly before each episode
     ready_speed: float = 0.5  # rad/s for that move
     record: Path | None = None
+    policy: str = ""  # the run it came from, saved with recordings
     run: RunOptions = field(default_factory=lambda: RunOptions(max_step=0.08, hold_steps=5))
 
 
@@ -73,19 +74,23 @@ class EpisodeRecord:
 
     frames: list[np.ndarray] = field(default_factory=list)
     frame_times: list[float] = field(default_factory=list)
-    detections: list[np.ndarray] = field(default_factory=list)  # box (4), score, mask pixels; NaN if none
+    # box (4), score, mask pixels, visible fraction of the silhouette, measured position (2); NaN if none
+    detections: list[np.ndarray] = field(default_factory=list)
     tracker_states: list[np.ndarray] = field(default_factory=list)  # 13, NaN before the first detection
     step_times: list[float] = field(default_factory=list)
     joint_positions: list[np.ndarray] = field(default_factory=list)
     targets: list[np.ndarray] = field(default_factory=list)  # the policy's, before step limiting
 
-    def save(self, path: Path, camera: CameraModel, start_time: float | None, end_reason: str) -> None:
+    def save(
+        self, path: Path, controller: CatchRollController, policy: str, start_time: float | None, end_reason: str
+    ) -> None:
+        camera = controller.camera
         path.parent.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(
             path,
             frames=np.stack(self.frames) if self.frames else np.zeros((0, camera.height, camera.width, 3), np.uint8),
             frame_times=np.array(self.frame_times),
-            detections=np.array(self.detections).reshape(-1, 6),
+            detections=np.array(self.detections).reshape(-1, 9),
             tracker_states=np.array(self.tracker_states).reshape(-1, 13),
             step_times=np.array(self.step_times),
             joint_positions=np.array(self.joint_positions),
@@ -96,6 +101,10 @@ class EpisodeRecord:
             dist=camera.dist,
             rotation=camera.rotation,
             position=camera.position,
+            object_diameter=controller.cylinder.diameter,
+            object_length=controller.cylinder.length,
+            policy=policy,
+            occlusion_std=controller.occlusion_std,
         )
 
 
@@ -136,9 +145,19 @@ class Episode:
         if self.record is not None:
             self.record.frames.append(rgb)
             self.record.frame_times.append(now)
-            row = np.full(6, np.nan)
+            row = np.full(9, np.nan)
             if detection is not None:
-                row = np.array([*detection.box, detection.score, detection.mask.sum()])
+                visible = self.controller.last_visible
+                measured = self.controller.last_measurement
+                row = np.array(
+                    [
+                        *detection.box,
+                        detection.score,
+                        detection.mask.sum(),
+                        np.nan if visible is None else visible,
+                        *(measured if measured is not None else (np.nan, np.nan)),
+                    ]
+                )
             self.record.detections.append(row)
             state = self.controller.object_state()
             self.record.tracker_states.append(np.full(13, np.nan) if state is None else state)
@@ -189,7 +208,9 @@ class Episode:
         }
 
 
-def load_controller(run: str, calibration: str, segmenter: str, cylinder: Cylinder) -> CatchRollController:
+def load_controller(
+    run: str, calibration: str, segmenter: str, cylinder: Cylinder, occlusion_std: float = 0.12
+) -> CatchRollController:
     path = Path(run)
     policy, checkpoint = MLPPolicy.load(path / "policy.pt" if path.is_dir() else path)
     task_kwargs = dict(checkpoint["recipe"]["task_kwargs"])
@@ -200,6 +221,7 @@ def load_controller(run: str, calibration: str, segmenter: str, cylinder: Cylind
         CoreMLSegmenter(segmenter),
         cylinder,
         trained_tracker_config(checkpoint),
+        occlusion_std=occlusion_std,
     )
 
 
@@ -371,7 +393,7 @@ def _run(controller: CatchRollController, options: CatchRollOptions, node: Node,
         )
         if episode.record is not None:
             path = options.record / f"episode_{number:03d}.npz"
-            episode.record.save(path, controller.camera, episode.start_time, summary["reason"])
+            episode.record.save(path, controller, options.policy, episode.start_time, summary["reason"])
             logger.info("Saved %s", path, extra={"fields": {"event": "episode_saved", "path": str(path)}})
 
 
@@ -397,12 +419,18 @@ def main() -> None:
     parser.add_argument("--max-step", type=float, default=0.08, help="rad per 20 ms step (0.08 = 4 rad/s)")
     parser.add_argument("--hold-steps", type=int, default=5)
     parser.add_argument("--record", type=Path, default=None, help="save each episode here")
+    parser.add_argument(
+        "--occlusion-std",
+        type=float,
+        default=0.12,
+        help="m of position error per hidden fraction of the object's silhouette (0: trust every detection)",
+    )
     parser.add_argument("--dry-run", action="store_true", help="log plans, command nothing")
     parser.add_argument("--enable", action="store_true", help="enable robotd if it is disabled")
     parser.add_argument("--yes", action="store_true", help="don't ask for Enter before each episode")
     args = parser.parse_args()
 
-    controller = load_controller(args.run, args.calibration, args.segmenter, args.object)
+    controller = load_controller(args.run, args.calibration, args.segmenter, args.object, args.occlusion_std)
     options = CatchRollOptions(
         camera=args.camera,
         episodes=args.episodes,
@@ -411,6 +439,7 @@ def main() -> None:
         lost_seconds=args.lost_seconds,
         go_ready=args.go_ready,
         record=args.record,
+        policy=args.run,
         run=RunOptions(
             robot=args.robot,
             remote=args.remote,
