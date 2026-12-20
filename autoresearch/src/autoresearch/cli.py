@@ -108,12 +108,23 @@ def cmd_run(a: argparse.Namespace) -> int:
     else:
         status = "keep" if task.better(value, prev_v) else "discard"
     rec = ledger.append(
-        {**base, "status": status, "metrics": out.metrics, "hidden": out.hidden, "seconds": round(out.seconds, 1)}
+        {
+            **base,
+            "status": status,
+            "metrics": out.metrics,
+            "hidden": out.hidden,
+            "curve": out.curve,
+            "seconds": round(out.seconds, 1),
+        }
     )
 
     glob = ledger.best(task.metric, task.goal, setting=setting)
     print(f"run {rec['id']}  task={task.name} lane={lane} commit={commit} profile={a.profile} backend={backend}")
     print("  " + "  ".join(f"{k}={fmt(v)}" for k, v in out.metrics.items()) or "  (no metrics)")
+    for seed, points in enumerate(out.curve):
+        if points:
+            curve = "  ".join(f"{p['minute']:.0f}m {fmt(p.get(task.metric))}" for p in points)
+            print(f"  curve seed {seed} ({task.metric} on checkpoints): {curve}")
     print(
         f"  lane best before: {fmt(prev_v)}   global best: {fmt(glob['metrics'][task.metric]) if glob else '-'}"
         + (f" (lane {glob['lane']} @ {glob['commit']})" if glob else "")

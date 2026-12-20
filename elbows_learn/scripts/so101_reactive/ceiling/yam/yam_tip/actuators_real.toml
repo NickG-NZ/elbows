@@ -1,0 +1,49 @@
+# I2RT YAM's motors as best we can model them: joints 1-3 DM-J4340 (40:1), joints 4-6 DM-J4310 (10:1), MIT-mode
+# position control at the motor driver. Format: elbows_sim.formats.actuators; equations: elbows_sim.core.actuators.
+# The DC-motor model's torque-speed line (full torque at rest, none at no_load_speed) stands for the 24 V supply's
+# limit. No setpoint speed limit and no fitted response: the driver's PD loop tracks the command directly.
+
+[default]  # DM-J4340, 24 V
+type = "position_servo"
+stall_torque = 27.0    # N·m peak (DM datasheet; I2RT's driver encodes +-28)
+no_load_speed = 5.45   # rad/s = 52 rpm at 24 V (DM datasheet)
+# Stiffer than I2RT's teleoperation gains (kp 80, kd 5, yam_v1.yml), within the driver's MIT range (kp <= 500,
+# kd <= 5): with the back-EMF line as damping, kp 80 would lag ~0.12 s, which the motors don't force on a policy.
+kp = 300.0
+kv = 5.0
+armature = 0.032       # menagerie i2rt_yam (manufacturer's reflected inertia)
+frictionloss = 0.1     # menagerie i2rt_yam (not identified)
+
+[joints.joint4]
+stall_torque = 7.0     # DM-J4310 peak, 24 V
+no_load_speed = 20.9   # 200 rpm
+kp = 50.0
+kv = 0.5
+armature = 0.0018
+
+[joints.joint5]
+stall_torque = 7.0
+no_load_speed = 20.9
+kp = 50.0
+kv = 0.5
+armature = 0.0018
+
+[joints.joint6]
+stall_torque = 7.0
+no_load_speed = 20.9
+kp = 50.0
+kv = 0.5
+armature = 0.0018
+
+# Linear gripper (DM3507 through a rack): per finger, in N and m. Force, speed and gains assumed (menagerie's kp 100
+# N/m can't move the finger past its friction here); the gripper's speed hardly matters for propping.
+[joints.left_finger]
+stall_torque = 50.0    # N
+no_load_speed = 0.25   # m/s: full travel in ~0.15 s
+kp = 2000.0
+kv = 10.0
+armature = 0.1
+frictionloss = 0.1
+
+source = """DM-J4340 / DM-J4310 datasheet torque and speed (24 V); armature and friction from mujoco_menagerie
+i2rt_yam (MIT); gains chosen within the DM driver's MIT-mode range."""

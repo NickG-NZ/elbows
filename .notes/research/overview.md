@@ -189,6 +189,41 @@ Steps (Nick approved training on Modal for 1-4):
    with episodes starting from the states missed catches leave (object lying still on the table, a tipped glass),
    merged into the multi-task policy later. Check the gripper's opening against the widest cylinders (10 cm).
 
+### Planned: task version 3, more general starts (2026-12-19, not implemented yet)
+
+Nick: the task is too narrow. Every episode starts with the arm at the same ready pose (small noise), and every
+tipping object is already past its tipping angle at step 0. Version 3 generalises the starts; implement it once
+the speed and configuration-space questions below are understood. It resets the autoresearch bars (new task version,
+new baseline from the then-best `train.py`).
+- **Arm start, every scenario:** a random collision-free pose (not intersecting the object, the table or itself), at
+  rest or still moving from a previous motion, gripper opening random. Keep some share near the ready pose. In
+  `so101_reactive.py` only: catch-roll's own `_start_arm` (the real-robot session's task) stays as is.
+- **Tips and wobbles:** the object starts standing and at rest, then gets a push at a random time (0-1.5 s), at a
+  random height and direction. Its size sets the outcome: past the tipping barrier (tip) or below it (wobble), labelled
+  from the energy at the push. The policy must wait without reacting (false interventions) and can respond as soon as
+  the push lands. The window from the tipping point to impact is unchanged; what it gains is reacting to the push.
+- **Rolls:** a random delay before the roll starts, and the random arm start.
+- Expect scores to drop; the starts that were easy (arm already beside the object) become a minority.
+
+### Open questions before version 3 (2026-12-19)
+
+- **Speed against configuration space** (`rl-policies.md`, "Tip ceiling"). SO-101 at 3x speed lifts the scripted
+  expert's ceiling from 35% to 59%, ideal actuators to 70%; past 3x what's left is configuration space, mostly
+  sideways falls (a straight joint path sweeps through the object; the 5-DoF wrist can't face the jaw gap to a
+  sideways fall). The YAM did worse than the SO-101 (23% tip-only RL, sideways 12%), but under the SO-101's
+  geometry: objects 15-35 cm from its base, where its long links can't get low. A fair 6-DoF test: the YAM with
+  placement scaled to its size, or the SO-101 6-DoF variant (forearm roll, `~/Documents/so101-6dof`), and an expert
+  rather than RL on stiff arms.
+- **Exploration on fast, stiff arms fails**: RL learned nothing on ideal actuators (both arms) and on the real YAM
+  until the actor started at the ready pose with tiny action noise. White Gaussian noise on position targets moves
+  a stiff arm at ~12 rad/s, so no exploring episode ends still, and success needs a still arm.
+- **Warm start by behaviour cloning** (Nick: "learn the base skill so it has some successes to learn from"): clone
+  the scripted tip expert, keeping for each start the strategy that catches it (35% of starts at stock, 59% at 3x;
+  13% and 30% for its best single strategy), into the actor; warm up the critic on those rollouts; then fine-tune
+  with PPO while a BC loss on the demonstrations anneals away (DAPG-style), so RL starts with successes instead of
+  needing to find them. Also gives stiff arms sensible motion. Alternatives: residual RL on the expert; a
+  goal-conditioned reach-and-hold skill with hindsight relabelling; smooth exploration (low-pass or delta actions).
+
 ### Workstreams that can run in parallel
 
 1. The shared conditioning and observation layout, and the per-task feasibility check.
