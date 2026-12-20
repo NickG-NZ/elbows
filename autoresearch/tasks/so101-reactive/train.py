@@ -50,6 +50,7 @@ class Config:
     updates_per_step: int = 4
     policy_frequency: int = 2  # critic updates per actor update
     gamma: float = 0.99
+    n_step: int = 3  # rewards summed before bootstrapping (the reference's `num_steps`, 1 there)
     tau: float = 0.05
     lr: float = 3e-4
     weight_decay: float = 0.001
@@ -167,10 +168,10 @@ class Critic(nn.Module):
     def value(self, probabilities: Tensor) -> Tensor:
         return (probabilities * self.support).sum(-1)
 
-    def projection(self, next_logits: Tensor, reward: Tensor, bootstrap: Tensor, discount: float) -> Tensor:
+    def projection(self, next_logits: Tensor, reward: Tensor, bootstrap: Tensor, discount: Tensor) -> Tensor:
         """Each network's next-state distribution, shifted by the reward and discount and put back on the support."""
         delta_z = (self.v_max - self.v_min) / (self.num_atoms - 1)
-        target_z = reward[:, None] + bootstrap[:, None] * discount * self.support
+        target_z = reward[:, None] + (bootstrap * discount)[:, None] * self.support
         position = (target_z.clamp(self.v_min, self.v_max) - self.v_min) / delta_z
         lower, upper = position.floor().long(), position.ceil().long()
         on_atom = upper == lower
@@ -197,6 +198,7 @@ class ReplayBuffer:
             "action": torch.zeros(num_envs, steps, act_dim, device=device),
             "reward": torch.zeros(num_envs, steps, device=device),
             "bootstrap": torch.zeros(num_envs, steps, device=device),
+            "done": torch.zeros(num_envs, steps, device=device),
         }
 
     def add(self, **transition: Tensor) -> None:
@@ -205,11 +207,37 @@ class ReplayBuffer:
             self.fields[name][:, index] = value
         self.count += 1
 
-    def sample(self, batch_size: int) -> dict[str, Tensor]:
+    def sample(self, batch_size: int, n_step: int, gamma: float) -> dict[str, Tensor]:
+        """Transitions with n-step returns: rewards summed until the episode ends, the newest stored step or
+        `n_step` steps, with the next observations and bootstrap flag of the last step summed and the `discount` to
+        apply to its value."""
         device = self.fields["reward"].device
+        size = min(self.count, self.steps)
+        oldest = self.count % self.steps if self.count > self.steps else 0
         env_index = torch.randint(0, self.num_envs, (batch_size,), device=device)
-        step_index = torch.randint(0, min(self.count, self.steps), (batch_size,), device=device)
-        return {name: values[env_index, step_index] for name, values in self.fields.items()}
+        age = torch.randint(0, size, (batch_size,), device=device)
+        first = (oldest + age) % self.steps
+        last = first.clone()
+        reward = torch.zeros(batch_size, device=device)
+        discount = torch.ones(batch_size, device=device)
+        running = torch.ones(batch_size, dtype=torch.bool, device=device)
+        for offset in range(n_step):
+            index = (first + offset) % self.steps
+            running = running & (age + offset < size)
+            reward = reward + torch.where(running, discount * self.fields["reward"][env_index, index], 0.0)
+            discount = torch.where(running, discount * gamma, discount)
+            last = torch.where(running, index, last)
+            running = running & (self.fields["done"][env_index, index] == 0)
+        return {
+            "observation": self.fields["observation"][env_index, first],
+            "critic_observation": self.fields["critic_observation"][env_index, first],
+            "action": self.fields["action"][env_index, first],
+            "next_observation": self.fields["next_observation"][env_index, last],
+            "next_critic_observation": self.fields["next_critic_observation"][env_index, last],
+            "bootstrap": self.fields["bootstrap"][env_index, last],
+            "reward": reward,
+            "discount": discount,
+        }
 
 
 def environment_action(observation: Tensor, output: Tensor, delta_scale: float) -> Tensor:
@@ -287,8 +315,8 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             next_logits = critic_target(next_observation, next_action)
         with torch.no_grad():
             bootstrap = batch["bootstrap"]
-            soft_reward = batch["reward"] - config.gamma * bootstrap * alpha * next_log_prob
-            target = critic_target.projection(next_logits, soft_reward, bootstrap, config.gamma)
+            soft_reward = batch["reward"] - batch["discount"] * bootstrap * alpha * next_log_prob
+            target = critic_target.projection(next_logits, soft_reward, bootstrap, batch["discount"])
         with autocast():
             logits = critic(observation, batch["action"])
         critic_loss = -(target * F.log_softmax(logits, dim=-1)).sum(-1).mean(1).sum(0)
@@ -371,6 +399,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 action=action,
                 reward=result.reward,
                 bootstrap=(~result.terminated).float(),
+                done=(result.terminated | result.truncated).float(),
             )
             if "episode" in result.info:
                 ended = (result.terminated | result.truncated).nonzero().squeeze(-1)
@@ -383,7 +412,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
 
         if step > config.learning_starts:
             for update in range(config.updates_per_step):
-                batch = buffer.sample(config.batch_size)
+                batch = buffer.sample(config.batch_size, config.n_step, config.gamma)
                 stats = update_critic(batch)
                 if update % config.policy_frequency == 1 or config.updates_per_step == 1:
                     stats["actor_loss"] = update_actor(batch)
