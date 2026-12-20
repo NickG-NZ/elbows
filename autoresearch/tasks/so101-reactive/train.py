@@ -149,6 +149,53 @@ def adapt_learning_rate(optimizer: torch.optim.Optimizer, kl: float, config: Con
             group["lr"] = min(group["lr"] * 1.5, config.lr_bounds[1])
 
 
+@torch.no_grad()
+def diagnose_failures(env, model: ActorCritic, seed: int) -> None:
+    """Print why the deterministic policy's episodes fail, per scenario, for the training log (not a metric): the
+    object fell, wasn't at rest (or up), or the arm moved or touched something besides the object near the end
+    (measured one control step before the episode ended, as the reset follows at once)."""
+    from elbows_sim.tasks.so101_reactive import BODIES
+
+    n = env.num_envs
+    observation = env.reset(seed=seed + 1)["policy"]
+    finished = torch.zeros(n, dtype=torch.bool, device=env.device)
+    causes = ("success", "fell", "object_moving", "arm_moving", "arm_contact", "other")
+    counts = torch.zeros(NUM_SCENARIOS, len(causes), device=env.device)
+    for _ in range(env.task.max_episode_steps + 1):
+        arm_moving = env.sim.joint_vel().norm(dim=-1) >= env.task.reward_config.still_arm_speed
+        arm_contact = env.sim.robot_contact_force(allowed_bodies=BODIES) > 0
+        result = env.step(model.actor(model.norm(observation)).clamp(-1, 1))
+        observation = result.obs["policy"]
+        if "episode" not in result.info:
+            continue
+        ended = (result.terminated | result.truncated).nonzero().squeeze(-1)
+        first = ~finished[ended]
+        ids, episode = ended[first], {k: v[first] for k, v in result.info["episode"].items()}
+        finished[ids] = True
+        cause = torch.full((len(ids),), len(causes) - 1, device=env.device)
+        for index, condition in reversed(
+            list(
+                enumerate(
+                    [
+                        episode["success"] > 0,
+                        episode["fell"] > 0,
+                        episode["object_rest"] == 0,
+                        arm_moving[ids],
+                        arm_contact[ids],
+                    ]
+                )
+            )
+        ):
+            cause = torch.where(condition.to(env.device), index, cause)
+        scenario = episode["scenario"].long().to(env.device)
+        counts.index_put_((scenario, cause), torch.ones_like(cause, dtype=torch.float), accumulate=True)
+    for index, name in enumerate(task_env.SCENARIOS):
+        shares = counts[index] / counts[index].sum().clamp(min=1)
+        print(
+            f"diagnose {name}: " + " ".join(f"{c} {100 * v:.1f}" for c, v in zip(causes, shares.tolist(), strict=True))
+        )
+
+
 def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     torch.manual_seed(seed)
     device = task_env.device()
@@ -273,6 +320,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
         if checkpoint_min > 0 and minutes >= next_checkpoint:
             save(os.path.join("checkpoints", f"policy_t{int(next_checkpoint):03d}.pt"))
             next_checkpoint += checkpoint_min
+    diagnose_failures(env, model, seed)
     env.close()
     save()
     print(f"trained {iteration} iterations in {(time.perf_counter() - start) / 60:.1f} min", flush=True)
