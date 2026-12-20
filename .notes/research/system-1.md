@@ -264,6 +264,52 @@ independent single-seed run with 180 seconds of PPO and at least 440 iterations 
 The harness kept the first result as its baseline. No autonomous lanes have been launched.
 Measure seed variance before treating the provisional 0.5-point improvement threshold as reliable.
 
+### Variable plans for tracking autoresearch (2026-12-20)
+
+The original 768-clip task remains reproducible. The [tracking benchmark](../../autoresearch/tasks/so101-tracking/NOTES.md)
+on `fcb6a09` uses separate procedural libraries for imitation and PPO. It keeps the token MLP, the
+120-iteration fade and the physical reward. The benchmark version is `dccb57730e66`.
+
+**Seed 0 audit.** The PPO bank contains 6,144 general motions and 2,048 of each manipulation
+family. All starts were distinct within each family. Duration ranged from 1.04 to 10.40 seconds
+including settling (mean 6.43). In 3,155 clips the request initially stops at a waypoint and a
+continuation arrives at that stop. No in-flight rerouting or external disturbance yet. The largest
+reference speed was 4.00 rad/s rounded and maximum feedforward slew was 3.85 rad/s.
+
+| Tool height when the gripper starts closing | Clips reaching closure | Range (mm) | SD (mm) |
+| --- | ---: | ---: | ---: |
+| Pick and place | 2,011 | 49–80 | 8.0 |
+| Door | 2,012 | 88–178 | 22.2 |
+| Drawer | 1,994 | 84–177 | 22.6 |
+
+Each visible and hidden suite uses 32 standard and 32 stress clips per family. Stress combines
+shorter segments, late continuations and independent frequency and damping deviations of 15–20%
+from the fitted servo model. Training uses up to 10%. These are experimental ranges, without a
+claim that they match the distribution of real servos. Compare warm and final actors on the same
+visible clips. The old slow experiment replayed on the new visible CPU suite scored 80.08 warm
+and 82.10 final (85.38 standard, 78.81 stress). General motions passed 43/64, pick and place 60/64,
+door 61/64 and drawer 64/64. Scores across benchmark versions are not directly comparable.
+
+**[Four-seed calibration](https://modal.com/apps/nick-3/main/ap-XmMNBclIZrwQtMeZhIk4UM).**
+Local ledger `20261220-020206-3e09de`, 180 s of PPO per L4 with 4,096 worlds. The iteration counts
+vary with throughput. All four runs logged at least 420 outcome-only iterations. The actor rate
+was 1e-7 and the critic rate 2e-5. The standard deviation of the final visible score was 0.625,
+so use a 1.25-point keep threshold for the one-seed search as a heuristic. Four runs provide
+a rough estimate. They do not establish that PPO reliably beats the warm start.
+
+| Seed | Warm | Final | Change | Standard | Stress |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 82.29 | 82.62 | +0.33 | 85.64 | 79.61 |
+| 1 | 81.91 | 82.66 | +0.75 | 85.78 | 79.54 |
+| 2 | 81.82 | 81.32 | −0.51 | 84.15 | 78.49 |
+| 3 | 82.01 | 82.11 | +0.10 | 84.81 | 79.41 |
+| Mean | 82.01 | 82.18 | +0.17 | 85.10 | 79.26 |
+
+**Isolation.** Tracking and reactive use separate task locks, ledgers, Warp cache subdirectories,
+Modal apps and run logs. Both freeze all tracked simulator sources. Keep the tracking motion
+generator task-local while the reactive worktrees run on their pinned simulator. Launches share
+the Modal account's GPU capacity.
+
 **Next reactive test.** Start from the outcome-only checkpoint, add fresh cylinder state and keep/pass
 intent to the decoder, and pair rolls using the existing sustained object-and-reach score. Keep the
 plan available while testing whether the controller can leave it to save the cylinder and finish.

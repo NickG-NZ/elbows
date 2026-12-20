@@ -27,8 +27,8 @@ under `$AR_OUT_DIR/policy.pt`. Use the token interface in `MLPPolicy`. The score
 labels. Keep deployment independent of the simulator, teacher, motion index and evaluation seed.
 
 The proxy uses one L4 for 180 seconds of PPO, after the warm start. The noise profile uses four seeds.
-The provisional 0.5-point keep threshold needs calibration with the noise profile before launching
-lanes. Promotion checks longer training with three seeds. The short proxy can reward a model that
+The keep threshold is 1.25 points, twice the observed standard deviation across the four seeds
+on `fcb6a09`. Promotion checks longer training with three seeds. The short proxy can reward a model that
 barely changes from imitation. Compare with the imitation-only controls in the research notes.
 
 The score is 100 times the mean per-step outcome reward, averaged equally over the four families.

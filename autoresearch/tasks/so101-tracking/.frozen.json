@@ -3,7 +3,7 @@
   "eval.py": "9495cfefed6e1dfbce2cf39ec07c0e9c7cc8f974a69aed464302749ae31c7af1",
   "motions.py": "d9c2b9de774e03830b0629817805850fc89490f71a739a7f49870dfe9095a4b5",
   "pyproject.toml": "b8bf6e65eb37c713ac419bf310977ed30163c7e0bb9a67a51e6f6dfd6da8d05a",
-  "task.toml": "10e9b009c57699de58dcebf97d79ebe2eef487501bf36c2b7f8fcf9ac6b45725",
+  "task.toml": "90edadd97e2b76c0dd08a36584b418aedff4209b8d730a3b8af55eeeb92cc629",
   "uv.lock": "e282f4af502a61b13b67ee699a756ead68a283ba09382f26fe6ebd74b924bc27",
   "package:elbows_sim/src/elbows_sim": "dfbcbc71dec5ed4f3c5b5238d8081820f5991d73a8dc3e7eb0e77ba75a6f5f56",
   "package:elbows_learn/src/elbows_learn": "1fc5adc5575990e28de4b1cd4dfe6d13b3876d039edfee4cfe590156b4304d7a"

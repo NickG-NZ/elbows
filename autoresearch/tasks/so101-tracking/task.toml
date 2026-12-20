@@ -10,8 +10,8 @@ eval = "python eval.py"
 [metric]
 name = "tracking_score"
 goal = "max"
-# Provisional until the noise profile has been measured.
-min_improvement = 0.5
+# Four 180 s seeds on fcb6a09 measured 82.177 +/- 0.625. Use twice the sample SD.
+min_improvement = 1.25
 
 [profiles.proxy]
 budget_s = 180
