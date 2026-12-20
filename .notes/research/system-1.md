@@ -2,9 +2,67 @@
 
 The goal is a policy that makes progress on a task while retaining control over the parts of the environment that matter. Consider picking up a mug beside a bottle. The reach clips the bottle and it starts to tip. A person might leave the mug, steady the bottle, then finish picking up the mug. The goal held throughout. What changed was which object needed attention and how little time was left to act.
 
-Object stabilization is the first skill to study on the SO-101. Can a lightweight policy learn it at 30 Hz and acquire other skills with additional training data? [Adaptive control](system-1-adaptive-control.md) explores learning from contact during a maneuver. [Earlier research](reactive-control.md) covers prior work, prototypes and rig timing.
+## Reactive execution (2026-12-19)
 
-The [research overview](overview.md) sets out Nick’s five hypotheses and the rationale for simulation RL. For stabilization, keep both RL post-training of an existing behavior model and full-policy RL in simulation open.
+**Nick’s direction.** One fast policy executes the nominal plan and can depart from it substantially to achieve
+or maintain a desired state of the environment. It controls the whole arm and gripper on every tick. Start with
+one reactive RL task and aim for three or four. Start with object state in simulation. Eventually train perception
+as part of the policy itself.
+
+### What the slow model communicates
+
+Keep the proposed robot motion separate from the conditions that should hold in the world. A slow WAM or VLA
+can propose a reach toward the mug. The bottle should stay upright throughout. Both inputs can remain unchanged
+while fresh observations of the bottle cause the arm to reverse direction. The controller chooses when to make
+contact, when to release and when to continue. A small detour may let it rejoin the plan. After a large departure,
+the slow model may need to replan from the recovered state. How to detect that boundary is open.
+
+Start with an explicit adapter for a short motion reference and object goals. A future learned adapter could
+translate model outputs into the same interface. A predicted video showing a stationary bottle alone cannot
+tell us how much keeping it upright matters.
+
+- **SuperSONIC** (December 18 report, §§4–5 and Appendices D.3 and F) learns a shared command space. Its
+  50 Hz controller decodes motion and intention tokens with proprioception. Visual manipulation replans at 1 Hz.
+  Our fast policy needs fresh information about objects that move independently of the robot.
+- **[VLA-Stem](https://arxiv.org/abs/2610.37378)** (§III and Appendix A) already generates the entire action
+  from a VLA reference, proprioception and obstacle features. Its trajectory reward permits waiting and detours.
+  A useful extension to test is when the arm must leave the path to **initiate contact with a second object**,
+  stabilize it and still complete the original task.
+
+### Proposed first experiment on the SO-101
+
+Keep the existing unconditioned `so101_reactive` benchmark intact. In a separate experiment, start with rolling
+cylinders because we already have a capable interceptor. Other candidates are righting a tipping bottle,
+carrying coffee without spilling and placing onto a moving target. See [task families](reactive-tasks.md).
+
+1. Generate feasible nominal reaches with varied paths, speeds and pauses. Train a 50 Hz PPO actor to execute
+   them from proprioception, motion reference, recent object state and object goals. Begin with scripted
+   references so a WAM needn't run during training. Test real model outputs later.
+2. Randomize roll onset mid-reach, including while the arm is moving away. Mix in undisturbed trials and rolls
+   that settle safely. Give the actor no takeover signal. It must be able to stop the cylinder, disengage and
+   finish the reach. Check feasibility under servo and observation delays before interpreting misses.
+3. Pair identical rolls and reaches with different goals. In one trial keep the cylinder on the table. In the
+   other let it roll into the collection bin. Also vary the reference path with the goal fixed to check that
+   the policy actually uses the plan.
+
+**Primary measure.** Count success only when the object goal holds and the original reach finishes by the
+deadline. Report clean tracking error, unnecessary interventions, sustained saves and time from disturbance
+to measured arm response separately. Compare against nominal playback, bounded corrections and an actor without goals.
+If a constant tracking reward discourages saves, branch from identical simulator states and compare continuing,
+intervening now and delaying intervention. Test whether predicting the cost of waiting improves decisions.
+
+### From state to learned perception
+
+1. **Now.** Establish an exact-state reference, then measure the effect of delayed and noisy object pose,
+   velocity and size estimates. Keep the scene encoder separate from motion, goal and proprioception inputs.
+2. **Later.** Replace the object-state encoder with a temporal vision encoder. Distill the state policy into a
+   student using simulated camera sequences. Test auxiliary prediction of object state and future motion.
+3. **End to end.** Fine-tune perception and control jointly with RL. Compare with a separate tracker feeding
+   the state policy under matched latency and occlusion, then evaluate transfer to hardware.
+
+The [research overview](overview.md) records the current benchmark and its planned changes.
+[Adaptive control](system-1-adaptive-control.md) explores learning from contact during a maneuver.
+[Earlier research](reactive-control.md) covers prior work, prototypes and rig timing.
 
 ## Research directions under consideration
 

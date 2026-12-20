@@ -81,7 +81,15 @@ Open question: how the fine-tuned model outputs actions.
 
 Discussed 2026-12-18. Task picks are in [reactive-tasks.md](reactive-tasks.md).
 
-### Now: one reactive policy across several tasks
+### Reactive execution (2026-12-19)
+
+Nick wants the same fast policy to execute the nominal plan and depart from it as far as needed to preserve
+or achieve a desired environment state. Start with one reactive RL task and aim for three or four. Use object
+state first, then train perception into the controller. [System 1](system-1.md#reactive-execution-2026-12-19)
+describes the proposed mid-reach interception experiment and how to distinguish intended rolls from accidents.
+The existing unconditioned benchmark and its planned version 3 below measure the underlying skills separately.
+
+### Initial skill benchmark and conditioning options (2026-12-18)
 
 Nick's scope for the first stage: one policy trained by RL across a range of reactive tasks (catch-roll, the falling
 pole, rescuing a tipping glass, carrying a coffee on a saucer), without one-shot learning from a demonstration. The
