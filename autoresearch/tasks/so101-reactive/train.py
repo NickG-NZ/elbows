@@ -13,6 +13,10 @@ Where this differs from the reference code, and why:
 - The buffer stores no next observations: the next observation is the next entry of the same world, and sampled
   windows never reach the write position.
 - Stored actions are clamped to the action bounds, as the environment applies them.
+- Delta actions: the actor's output moves the joint targets, target = previous target + `delta_scale` * output (the
+  previous target is in the observation). With absolute targets, one step's action barely changes the outcome (the
+  next step's replaces it), so the critic's gradient with respect to the action was mostly error and the actor
+  parked the arm at its joint limits. The critic and the buffer see the actor's output, not the target.
 
 Contract with eval.py: write `$AR_OUT_DIR/policy.pt`, and define `load_policy(path, device)` returning an object with
 `act(observation)` (the "policy" observation, [n, 54] -> actions [n, 6]) and `reset(env_ids)`. Train within
@@ -31,6 +35,14 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 SCENARIO_NAMES = ("roll", "tip", "wobble", "still")
+# The previous joint targets within the "policy" observation (after joint positions and velocities).
+PREVIOUS_ACTION = slice(2 * task_env.ACTION_DIM, 3 * task_env.ACTION_DIM)
+GRIPPER_POSITION = slice(3 * task_env.ACTION_DIM, 3 * task_env.ACTION_DIM + 3)
+QUIET_NOISE = 0.02  # worlds exploring with less noise than this show how the actor itself is doing
+
+
+def joint_targets(observation: Tensor, delta: Tensor, delta_scale: float) -> Tensor:
+    return (observation[:, PREVIOUS_ACTION] + delta_scale * delta).clamp(-1.0, 1.0)
 
 
 @dataclass
@@ -47,7 +59,8 @@ class Config:
     policy_noise: float = 0.001  # target policy smoothing
     noise_clip: float = 0.5
     std_min: float = 0.001  # exploration noise scale, drawn per world from U(std_min, std_max)
-    std_max: float = 0.4
+    std_max: float = 0.2
+    delta_scale: float = 0.2  # joint target change per step for an actor output of 1 (targets span [-1, 1])
     num_atoms: int = 151
     v_min: float = -50.0
     v_max: float = 100.0
@@ -58,6 +71,10 @@ class Config:
     critic_lr: float = 3e-4
     weight_decay: float = 0.1
     clipped_double_q: bool = True
+    # Not in the reference: the actor loss adds this times the mean squared output (the joint targets' change). An
+    # untrained critic's gradient otherwise runs every target into its bound within a few hundred updates, where
+    # clamping absorbs the exploration noise and nothing more is learned.
+    output_penalty: float = 1.0
     amp: bool = True
 
 
@@ -151,12 +168,13 @@ class Critic(nn.Module):
 class Policy:
     """The deterministic actor, for eval.py."""
 
-    def __init__(self, actor: Actor):
+    def __init__(self, actor: Actor, delta_scale: float):
         self.actor = actor.eval()
+        self.delta_scale = delta_scale
 
     @torch.no_grad()
     def act(self, observation: Tensor) -> Tensor:
-        return self.actor(self.actor.norm(observation))
+        return joint_targets(observation, self.actor(self.actor.norm(observation)), self.delta_scale)
 
     def reset(self, env_ids: Tensor) -> None:
         pass
@@ -164,9 +182,10 @@ class Policy:
 
 def load_policy(path: str, device: torch.device) -> Policy:
     checkpoint = torch.load(path, map_location=device, weights_only=False)
-    actor = Actor(checkpoint["obs_dim"], checkpoint["act_dim"], Config(**checkpoint["config"]))
+    config = Config(**checkpoint["config"])
+    actor = Actor(checkpoint["obs_dim"], checkpoint["act_dim"], config)
     actor.load_state_dict(checkpoint["actor"])
-    return Policy(actor.to(device))
+    return Policy(actor.to(device), config.delta_scale)
 
 
 @dataclass
@@ -296,7 +315,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
         value_1 = critic.value(F.softmax(logits_1.float(), dim=-1))
         value_2 = critic.value(F.softmax(logits_2.float(), dim=-1))
         value = torch.minimum(value_1, value_2) if config.clipped_double_q else (value_1 + value_2) / 2
-        loss = -value.mean()
+        loss = -value.mean() + config.output_penalty * action.float().pow(2).mean()
         actor_optimizer.zero_grad(set_to_none=True)
         loss.backward()
         actor_optimizer.step()
@@ -315,8 +334,10 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     noise_scales = draw_noise_scales()
     episode_success: list[Tensor] = []
     episode_scenario: list[Tensor] = []
+    episode_quiet: list[Tensor] = []
     critic_loss = mean_value = torch.zeros((), device=device)
     updates = 0
+    sim_seconds = update_seconds = 0.0
     last_log = start = time.perf_counter()
     step = 0
     while time.perf_counter() - start < budget_s:
@@ -329,15 +350,19 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             action = (mean_action.float() + torch.randn_like(mean_action, dtype=torch.float32) * noise_scales).clamp(
                 -1.0, 1.0
             )
-            result = env.step(action)
+            step_start = time.perf_counter()
+            result = env.step(joint_targets(observation, action, config.delta_scale))
+            sim_seconds += time.perf_counter() - step_start
             done = result.terminated | result.truncated
             buffer.add(observation, privileged, action, result.reward, done, result.truncated)
-            noise_scales = torch.where(done[:, None], draw_noise_scales(), noise_scales)
             if "episode" in result.info:
                 episode_success.append(result.info["episode"]["success"])
                 episode_scenario.append(result.info["episode"]["scenario"])
+                episode_quiet.append(noise_scales[done, 0] < QUIET_NOISE)
+            noise_scales = torch.where(done[:, None], draw_noise_scales(), noise_scales)
             observation, privileged = result.obs["policy"], result.obs["critic"][:, obs_dim:]
 
+        update_start = time.perf_counter()
         if step > config.learning_starts:
             for i in range(config.updates_per_step):
                 batch = buffer.sample(config.batch_size)
@@ -348,22 +373,34 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 updates += 1
             if not torch.isfinite(critic_loss):
                 raise FloatingPointError("non-finite critic loss")
+        update_seconds += time.perf_counter() - update_start
 
         now = time.perf_counter()
         if now - last_log > 120 and episode_success:
             last_log = now
             success, scenario = torch.cat(episode_success), torch.cat(episode_scenario).long()
+            quiet = torch.cat(episode_quiet)
             per_scenario = " ".join(
                 f"{name} {success[scenario == index].mean().item():.3f}" for index, name in enumerate(SCENARIO_NAMES)
             )
+            quiet_per_scenario = " ".join(
+                f"{name} {success[quiet & (scenario == index)].mean().item():.3f}"
+                for index, name in enumerate(SCENARIO_NAMES)
+            )
             print(
                 f"minutes {(now - start) / 60:.1f} env_steps {step} transitions {step * config.num_envs:,} "
-                f"updates {updates} critic_loss {critic_loss.item():.3f} q {mean_value.item():.2f} "
+                f"updates {updates} sim_s {sim_seconds:.0f} update_s {update_seconds:.0f} "
+                f"critic_loss {critic_loss.item():.3f} q {mean_value.item():.2f} "
+                f"|output| {mean_action.abs().mean().item():.2f} "
+                f"targets {[round(x, 2) for x in observation[:, PREVIOUS_ACTION].mean(0).tolist()]} "
+                f"gripper {[round(x, 2) for x in observation[:, GRIPPER_POSITION].mean(0).tolist()]} "
+                f"quiet success: {quiet_per_scenario} "
                 f"noisy success: {per_scenario}",
                 flush=True,
             )
             episode_success.clear()
             episode_scenario.clear()
+            episode_quiet.clear()
     env.close()
     torch.save(
         {"actor": actor.state_dict(), "config": asdict(config), "obs_dim": obs_dim, "act_dim": act_dim},
