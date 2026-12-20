@@ -48,12 +48,18 @@ above are v1 and not comparable. Waiting for the new v2 baseline bar.
 - 1513dcb discard 71.71 +- 1.05: each scenario's advantages scaled by max(own std, joint std), joint mean. roll 72.7 (76.7), tip 27.6, wobble 89.0, still 97.4. Roll lost, tip unchanged: tip's advantages weren't drowning roll's (roll's may be the large ones). Joint normalisation stays.
 - 279262a discard 71.86 +- 0.42: entropy coef 0 on 0e5b814. roll 74.0, tip 26.7, wobble 89.2, still 97.5. Std falls faster (0.105 at 22 min vs 0.13) and the curve is ahead at 30 min (68.0/69.7 vs 62-65), but 40 min ends level (72.1/73.1 on the curve starts): noise decay speeds the middle, not the end.
 - 83bf387 discard 72.32 +- 0.07: actor aux also predicts the standardised return (value distillation into the actor trunk). roll 73.7, tip 28.2, wobble 90.1, still 97.3. No gain.
+- a87de6f discard 69.43 +- 0.19: separate actor per object group (lying = roll; standing = tip/wobble/still), each 512-512-256 with its own aux head and std; routed in training by the scenario label, at eval by a classifier on the episode's first observation (accuracy 99.98%). roll 65.7 (76.7; fell 10.1, so more reached-but-not-stopped), tip 27.0, wobble 89.5, still 95.4. Each actor learns slower on its share of the data (std 0.085 at 40 min vs 0.056; 349 iterations). Splitting the actor doesn't free rolls: the roll/tip trade isn't interference inside one network.
 
 ## Current beliefs
-(after the gamma runs) Kept: 71.28 = a8b14fe: asym critic + per-scenario heads + actor MLP aux (current + future object
-state) on 512-512-256, gamma 0.98 (from the history lane). The discount sets tips: 0.99 -> ~10, 0.98 -> ~23 (a fall's
-one-off penalty vs per-step costs). Per-scenario discount (roll 0.99, others 0.97-0.98) gets most of both (71.9, 72.25
-here; 71.5-71.8 in history): a real ~+0.7-1.0, under the 1.5 bar on its own. Wobble ~90 is untouched by everything
-(double training share included); the history lane's failure diagnostics should say why. Critic capacity, PopArt,
-critic epochs: no gain. Learning curves plateau ~45 from 10 to 20 min, then climb steeply to 40 min, still rising:
-getting through that plateau sooner is the obvious lever.
+(2026-12-20, after 34 v2 runs) Kept: 72.91 = 0e5b814: asym critic + per-scenario heads + actor MLP aux (current +
+future object state), 512-512-256, per-scenario discount roll .99 / tip .97 / wobble, still .98, training fall penalty 8.
+What moved the score: the actor's aux state prediction (tips 5 -> 11), the discount and fall penalty (tips -> 23-28; a
+fall's cost vs per-step costs), per-scenario discount (keeps roll's horizon). Tip ~27-28 is at the scripted expert's
+any-strategy level; wobble (~90) and still (~97.5) are at their ceilings (untouched objects that don't settle). Roll
+(74-78 here, 80 before tips were pushed) is the headroom: reached but not stopped, or fell anyway.
+No gain at the proxy budget (all 71.7-73.3, noise ~0.5-1): separate critic per scenario (73.25, faster early, level by
+40 min), critic epochs, critic capacity (the size lane's 1024-512-256 + TF32: 73.7), PopArt, per-scenario advantage
+scaling (hurts roll), roll discount .995 (hurts roll), entropy 0 (faster middle, same end), return-prediction aux,
+separate actors per object group (worse: each learns slower). Training success under exploration noise is 0 until
+std < 0.1 (~30 min); curves plateau ~45-55 for 10-20 min then climb. History's promote of a sibling recipe scored the
+same at 80 min as at 40 (72.7), so the plateau is ~73 for this family, not a budget effect.
