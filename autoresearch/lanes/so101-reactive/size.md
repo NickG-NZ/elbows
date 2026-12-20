@@ -139,6 +139,15 @@ bigger architectures at long budgets. This lane stays on the 40-min proxy.
 - b03c4778 discard 70.10 +- 0.64: SiLU + LN with critic 512x4, actor 256x4. tip 16.1 +- 3.8, roll 76.3 +- 2.5;
   ~318 iterations. The two near-misses don't add. On the asym-critic setup every network variant lands 69.7-70.8.
 
+- 86254be7 discard 69.75 +- 0.05: SiLU + LN, actor 512x4, critic 256x4. roll 76.6, tip 14.4; ~310 iterations.
+  Actor width doesn't help either.
+
+### Beliefs after 24 v2 runs
+On the asym-critic setup the network is no longer the bottleneck: wider actor, wider critic, SiLU, TF32 and their
+combinations all land 69.7-70.8 (best SiLU+LN 70.8, tips 16). The history lane's gamma 0.98 gave 71.0 with tips 24:
+the reward horizon matters more than capacity. Next: port gamma 0.98 onto the 256x4 LN lane best; then SiLU+LN on
+top if it holds.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).

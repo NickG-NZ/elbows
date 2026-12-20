@@ -32,7 +32,7 @@ class Config:
     rollout_steps: int = 32
     epochs: int = 5
     minibatches: int = 4
-    gamma: float = 0.99
+    gamma: float = 0.98  # ported from the history lane (b582eb5e, 71.0)
     gae_lambda: float = 0.95
     clip: float = 0.2
     lr: float = 1e-3
