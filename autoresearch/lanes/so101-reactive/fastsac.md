@@ -79,13 +79,38 @@ per step, actor every 2nd, ...). Deliberate differences:
 - 1195c28 discard 65.5 (66.3, 64.8): extra tip fall penalty 5. tip 12.7 (+3.6), roll 62 (-2).
 - ef58992 discard 65.5: value support [-10, 55] (returns at gamma 0.98 are <= 50). No change.
 - 79c621c discard 63.3 (65.6, 61.0): an actor update with every critic update. 14% fewer steps, no better.
+- b4de5c7 discard 66.1 (66.6, 65.5): delta scale 0.025 + extra tip fall penalty 5. roll 67, tip 8.7. +0.8.
+- a9c73c9 promote (dc0e648's train.py, 80 min, 3 seeds): 64.8 +- 4.0 (69.5, 62.8, 62.2). roll 61 +- 10, tip 13 +- 5,
+  wobble 89, still 96. Curves: seed 0 58/61/64/65/68/69/69/70; seed 1 56/55/54/58/59/63/63/61; seed 2
+  56/55/59/56/60/62/61/62. Twice the budget did not raise the mean: the proxy's 65.3 was a favourable seed pair,
+  and two of three seeds sit ~8 points under the third at every checkpoint.
 
 ## Current beliefs
-After 31 runs: best 65.3 (dc0e648) vs the 73.7 bar. The working recipe: FastSAC on target changes (scale
-0.025-0.05) with a dead zone, 3-step returns, gamma 0.98, the actor's auxiliary state regression, fixed alpha
-0.001. Wobble (91) and still (98) match the PPO lanes; roll is 64-68 vs their 76 and tip 9-13 vs 22-34. Nothing
-in the optimiser moves it any more (learning rate, batch/update split, actor update rate, value support, entropy)
-and every learning curve is still rising ~1-2 points per 10 min at the end: at this budget FastSAC is slower
-than PPO here, not stuck. Small positives not yet combined: delta 0.025 (+1.4), tip penalty 5 (tip +3.6). Next:
-a promotion run of dc0e648 to see where the curve goes at 80 min; combine the small positives; throughput
-(torch.compile, more worlds); tip-heavy scenario shares.
+Final (the task's autoresearch stopped on 2026-12-20, after 33 runs). FastSAC did not reach the bar: lane best
+65.3 at the proxy budget (dc0e648) and 64.8 +- 4.0 promoted, against 73.7 for the PPO lanes at 40 min.
+
+What it took to make FastSAC work at all here (41.7 -> 65):
+- Target changes instead of absolute joint targets (env action = previous action + scale * output, scale
+  0.025-0.05), with a dead zone of 0.1 on the output. In absolute targets the critic has to resolve "the same
+  targets as last step" to ~0.003 for the rest reward's still-arm term and never does: the mean policy can't hold
+  still, and every such run scored below a held arm (~61). This is the main finding.
+- Fixed alpha 0.001. Auto-tuned entropy fights the task (noise moves the arm) at every target tried.
+- 3-step returns (+3), the critic lane's auxiliary state regression in the actor (+~2), gamma 0.98 (+~4 over
+  0.99 and far tighter seeds).
+What did not matter or hurt: bf16 vs float32, mixed FastTD3 behaviour noise, 8-step returns, batch 32768 x 2 or
+4096 x 8 instead of 8192 x 4, learning rate 1e-3, an actor update per critic update, the value support's width,
+delta scale 0.2 (55) or 0.0125 (64), a tip fall penalty of 5 or 10 (tips +4 to +7, paid for in roll or stability).
+
+Where the gap is: wobble (90) and still (97) match PPO. Roll is 61-68 vs 76: the arm touches ~90% of rolls but
+only ~65% end at rest. Tip is 9-13 vs 22-34. Seed variance is large and persistent (seed 0 beats the others in
+most runs, by 2-8 points, from the first checkpoints on), so single proxy pairs within ~2 points are not evidence.
+
+What I would try next:
+- More seeds per verdict (4) before any more tuning; this lane's +-1.5 threshold is inside its seed spread.
+- Why seeds diverge early: log per-seed critic loss, Q and roll object_rest from minute 0; try a longer warm-up
+  before the first actor update and a lower initial std, since the split is there by 10 min.
+- Roll finishing: the deterministic rolls' touched-but-not-at-rest 25%. An approach-speed term in training, or
+  per-scenario gamma (0.99 for rolls) as the critic lane found.
+- Throughput: the simulator is ~48% of the time and updates are GPU-bound on the L4; torch.compile for the
+  update, a smaller critic (512), or 8192 worlds with 4 updates.
+- Tip-heavy scenario shares and a tip curriculum (history lane), now that hold-still is stable.
