@@ -32,9 +32,7 @@ class Config:
     rollout_steps: int = 32
     epochs: int = 5
     minibatches: int = 4
-    # Discount per scenario (roll, tip, wobble, still). 0.98 everywhere lifted tip 10 -> 23 but cost roll 80 -> 74, so
-    # rolls, which take longer to bring to rest, keep 0.99's horizon.
-    gammas: tuple[float, ...] = (0.99, 0.98, 0.98, 0.98)
+    gamma: float = 0.98  # ~50-step horizon (history lane: 71.0 on 12f34e2)
     gae_lambda: float = 0.95
     clip: float = 0.2
     lr: float = 1e-3
@@ -168,7 +166,6 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     log_probs, rewards, dones, values = (torch.zeros(steps, n, device=device) for _ in range(4))
     scenarios = torch.zeros(steps, n, dtype=torch.long, device=device)
     states = torch.zeros(steps, n, PRIVILEGED_STATE, device=device)
-    gammas = torch.tensor(config.gammas, device=device)
 
     observation_dict = env.reset(seed=seed)
     observation, critic_observation = observation_dict["policy"], observation_dict["critic"]
@@ -195,7 +192,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 observations[t], actions[t], values[t], scenarios[t] = normalised, action, value, scenario
                 log_probs[t] = dist.log_prob(action).sum(-1)
                 # Time limits are bootstrapped with the value of the pre-step state.
-                rewards[t] = result.reward + gammas[scenario] * value * result.truncated.float()
+                rewards[t] = result.reward + config.gamma * value * result.truncated.float()
                 dones[t] = (result.terminated | result.truncated).float()
                 if "episode" in result.info:
                     episode_success.append(result.info["episode"]["success"])
@@ -205,9 +202,8 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             running = torch.zeros_like(next_value)
             for t in reversed(range(steps)):
                 nonterminal = 1.0 - dones[t]
-                gamma = gammas[scenarios[t]]
-                delta = rewards[t] + gamma * next_value * nonterminal - values[t]
-                running = delta + gamma * config.gae_lambda * nonterminal * running
+                delta = rewards[t] + config.gamma * next_value * nonterminal - values[t]
+                running = delta + config.gamma * config.gae_lambda * nonterminal * running
                 advantages[t] = running
                 next_value = values[t]
             returns = advantages + values
