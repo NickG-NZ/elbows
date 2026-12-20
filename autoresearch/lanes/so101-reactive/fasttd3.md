@@ -43,6 +43,11 @@ run in this lane: main's is in the ledger (50.9) and the lane's bar is the globa
   with 4096 worlds (quiet-world roll 0.39 at 32 min vs 0.47; evaluated 41 vs 49.5), so updates bind for roll, not
   data; wobble/still are much steadier. Q peaks at ~16 min (26) and sags to 22; noisy-world wobble/still success
   halves over the run.
+- b63a831 discard 56.6 +- 1.4 (-0.9, within noise): noise std_max 0.2 -> 0.1. roll 45.6 +- 0.3 (41.1 +- 12.9 before),
+  tip 2.7, wobble 83.9, still 94.1. Training is healthier (Q 40 and holding, noisy-world success = quiet-world) and
+  the seeds agree, but the score is the same. Curves: 52.5/54.8 at 10 min, 55.8/55.7 at 20, 56.2/56.4 at 30,
+  57.4/55.2 at 40: a plateau from ~20 min, so it is not short of time. Kept as the base for the next run anyway
+  (same score, a tenth of the seed spread on roll).
 
 ## Current beliefs
 What makes FastTD3 work here at all (roll 30 -> 41-50, the arm staying at its start pose) is delta actions plus a
