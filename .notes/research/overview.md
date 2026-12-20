@@ -217,12 +217,12 @@ new baseline from the then-best `train.py`).
 - **Exploration on fast, stiff arms fails**: RL learned nothing on ideal actuators (both arms) and on the real YAM
   until the actor started at the ready pose with tiny action noise. White Gaussian noise on position targets moves
   a stiff arm at ~12 rad/s, so no exploring episode ends still, and success needs a still arm.
-- **Warm start with a base skill** (Nick: "learn the base skill so it has some successes to learn from"): pretrain a
-  goal-conditioned skill (move the gripper to a commanded pose, or through it at a commanded time, then hold still),
-  trained with hindsight relabelling so every episode is a success for some goal; then fine-tune it on catches,
-  or put a high-level policy that picks the intercept goal on top. Alternatives: behaviour cloning from the scripted
-  tip expert (13% single strategy stock, 30% at 3x), or residual RL on the expert. Also smooth exploration
-  (low-pass or delta actions, noise in velocity space) for stiff arms.
+- **Warm start by behaviour cloning** (Nick: "learn the base skill so it has some successes to learn from"): clone
+  the scripted tip expert, keeping for each start the strategy that catches it (35% of starts at stock, 59% at 3x;
+  13% and 30% for its best single strategy), into the actor; warm up the critic on those rollouts; then fine-tune
+  with PPO while a BC loss on the demonstrations anneals away (DAPG-style), so RL starts with successes instead of
+  needing to find them. Also gives stiff arms sensible motion. Alternatives: residual RL on the expert; a
+  goal-conditioned reach-and-hold skill with hindsight relabelling; smooth exploration (low-pass or delta actions).
 
 ### Workstreams that can run in parallel
 
