@@ -12,9 +12,23 @@ from elbows_learn.rl import PPOConfig
 from intervention import CACHE, DEVICE, make_worlds
 
 METHOD = "plain"
+FOCUSED = False
 BATCHES = 40
 WORLDS = 2048
 FADE = 28
+
+
+def strength_at(method: str, batch: int, focused: bool) -> float:
+    """Amount of training help for this zero-based batch."""
+    if method == "plain":
+        return 0.0
+    if not focused:
+        return max(0.0, 1 - batch / FADE)
+    # Concentrate the first 21 updates where the initialized actor begins missing.
+    start, knee = {"reverse": (0.5875, 0.25), "residual": (0.82, 0.45)}[method]
+    if batch < 21:
+        return start + (knee - start) * batch / 21
+    return knee * max(0.0, (FADE - batch) / (FADE - 21))
 
 
 def train(seed: int, out: Path, budget_s: float) -> None:
@@ -42,7 +56,7 @@ def train(seed: int, out: Path, budget_s: float) -> None:
         start = time.monotonic()
         learner_steps = 0
         for i in range(BATCHES):
-            strength = max(0.0, 1 - i / FADE) if METHOD != "plain" else 0.0
+            strength = strength_at(METHOD, i, FOCUSED)
             data, valid, stats = collect_episode(
                 env, model, tracker, catcher, METHOD, strength, seed * 10000 + 1000 + i
             )

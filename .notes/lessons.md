@@ -2,6 +2,15 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-20 — Separate assisted contact from a learned catch
+
+In the first SO-101 intervention batch about 80% of threatened rolls saw contact. That was
+also the fraction selected for assistance. Even when PPO excludes the expert prefix, the
+episode's contact flag can already be set at handoff. With both linear fades, contact reached
+zero before assistance ended. Score deterministic unassisted episodes from reset and compare
+the hand path with the same reach and a stationary cylinder. For reverse curricula, log whether
+contact had already occurred at handoff and count first contacts under learner control separately.
+
 ## 2026-12-20: Repeat the same seed when comparing time-limited PPO runs
 
 Two 180-second L4 runs of the same SO-101 tracker at seed 0 scored 82.2917 after imitation.

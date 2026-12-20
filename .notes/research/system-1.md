@@ -392,6 +392,103 @@ for the [sim-to-real work](sim-to-real.md). This experiment tests the decision t
    alone solves much of the original decision, so this last comparison tests whether the controller
    responds to the consequence of waiting.
 
+### Learning when and how to intervene (2026-12-20)
+
+The [intervention experiment](../../autoresearch/tasks/so101-intervention/NOTES.md) compares
+unassisted PPO, a reverse curriculum and PPO with a fading additive action bias. All three train
+the same **single policy** with a shared motion encoder and history encoder. An extra MLP reads
+their features, the latest joint sample, a single cylinder's exact state and the desired outcome.
+Its contribution to the six motor commands begins at zero and can grow across the full action
+range. Both the original tracker weights and the new weights update. The deployed actor has no
+catcher, case label, launch time, assistance flag or scripted trigger. There is no cloning loss.
+
+**Starting point.** On the original 64 CPU starts at seed 31 the initialized actor completed all
+still, settle and pass reaches. Clean tracking RMSE was 0.02365 rad. On save trials it completed
+64 reaches and made zero contacts. The policy has to learn that a diversion is useful at all.
+
+**What the two curricula do.** During training only, 80% of save episodes are eligible for help.
+The other cases and a fraction of saves always run unassisted. Both methods start from matched
+simulator resets. The initial schedules fade over 28 of 40 full batches.
+
+- Reverse curriculum executes an expert prefix in the live simulator. Hand control to the
+  learner progressively earlier, first after interception, then during the catch, then before
+  launch. Only the uninterrupted suffix contributes to the actor and critic updates. This
+  preserves servo dynamics and history. The prefix is allowed to fail.
+- Assisted PPO shifts the policy's Gaussian mean by a fraction of the difference between the
+  frozen catcher and tracker during interception. Store this offset with the sampled action.
+  The same offset enters the old and new log probabilities, and the critic sees the assistance
+  context. This gives an on-policy update for the assisted process. Once assistance is gone,
+  both the learned policy and its value function must work without the shift.
+
+**How much help is useful?** Replay the initialized deterministic actor, using the frozen catcher
+from launch for a fixed number of ticks or blending its action for two seconds. These are assisted
+diagnostics on the 64 original save trials, separate from the unassisted metric. The tracker
+finished the reach on every trial across all conditions.
+
+| Catcher duration at full strength | 0 ms | 200 ms | 500 ms | 1 s | 1.5 s | 2 s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Save and finish out of 64 | 0 | 6 | 30 | 55 | 63 | 61 |
+
+| Catcher fraction for 2 s | 0.2 | 0.4 | 0.6 | 0.8 | 0.9 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Save and finish out of 64 | 0 | 0 | 13 | 43 | 63 |
+
+Reproduce with `uv run python autoresearch/tasks/so101-intervention/probe.py --episodes 64 --seed 31`.
+
+**Five matched proxy runs.** Task `so101-intervention` version `988c100535eb`, seed 0. The
+same tracker, 40 batches of 2,048 episodes, 20.48M simulated ticks per trial. Each trial used
+an L4. PPO started with action standard deviation 0.08, learning rates 1e-7 for the tracker,
+1e-4 for the new actor weights and 5e-4 for the critic. Both schedules leave the last 12 batches
+unaided. The focused reverse schedule moves the handoff from 45 ticks of catching to launch
+over 21 updates. Focused residual reduces the fraction from 0.82 to 0.45 over those updates.
+Both then remove the remaining help over seven updates. Reverse had 19.59M and 19.84M learner
+steps respectively. Every other run used all 20.48M.
+
+Visible deterministic evaluation from reset at seed 31. Counts are out of 128 per column.
+The last column measures joint RMSE on still trials in radians. All actors made zero contacts
+on **every** case, including saves. All had a paired and four-case score of zero.
+
+| Method | Ledger run | Still | Settle | Pass | Save | Reach on save | RMSE |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Plain | `20261220-143817-fe7240` | 128 | 121 | 126 | 0 | 128 | 0.02557 |
+| Reverse | `20261220-143919-d93391` | 128 | 123 | 127 | 0 | 128 | 0.03492 |
+| Residual | `20261220-143851-2c2f81` | 128 | 127 | 128 | 0 | 128 | 0.02783 |
+| Reverse focused | `20261220-144529-724c47` | 127 | 119 | 120 | 0 | 126 | 0.03477 |
+| Residual focused | `20261220-144554-5007e9` | 128 | 124 | 128 | 0 | 128 | 0.02991 |
+
+No winner. The harness keeps the first run in each lane as a baseline. Neither focused run
+improved on it. Logs, patches and final checkpoints are local under
+`runs/reactive_execution/intervention-988c100535eb/`. The saved actor paths in the logs are
+relative to the Modal volume mounted at `/cache`.
+
+**Did they start to divert?** On 64 new CPU starts at seed 71, every actor again made zero
+contacts. Across the five actors, median peak hand displacement between matched save and still
+paths was only 4.5–7.1 mm. Flipping just keep to pass on the same launch observation changed
+the largest of the six normalized commands by 0.008–0.013 in median absolute value. This shows a
+small response. It cannot establish whether the actor recognizes the risk.
+
+**Could they finish an interception?** Replay the frozen tracker up to launch and the frozen
+catcher for 10 or 25 ticks, then hand over to each actor from identical simulated states.
+At 500 ms the catcher had already touched 37/64 cylinders. Every actor saved 30–31, and none
+contacted any of the other 27. At 200 ms there had been **zero** contacts. The next two
+columns count first contacts after that shorter handoff and full successes out of 64 (seed 31).
+
+| Actor | New contacts | Saves after 200 ms of help |
+| --- | ---: | ---: |
+| Initial tracker | 9 | 6 |
+| Plain | 14 | 10 |
+| Reverse | 8 | 6 |
+| Residual | 9 | 7 |
+| Reverse focused | 8 | 8 |
+| Residual focused | 12 | 8 |
+
+Even the original tracker benefits from the motion already underway. A single seed and these
+assisted counts do not establish that any variant learned the catch. The next test should hold
+the handoff just **before** first contact and require better unassisted completion from that
+state than the tracker achieves. Move the handoff earlier only after that improves. Keep mixing
+full starts with still, settle and pass trials throughout. The decisive test remains opposite
+goals on the same fast roll from reset, without the catcher.
+
 ### From state to learned perception
 
 The intended fast actor is a **visual System 0** in SuperSONIC's terminology for the control layer.

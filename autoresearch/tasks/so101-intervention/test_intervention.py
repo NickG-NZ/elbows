@@ -5,6 +5,7 @@ import torch
 from curriculum import Learner, Schedule, collect_episode, expert, learn, optimizer_for
 from elbows_learn.rl import PPOConfig
 from intervention import DEVICE, OBS_DIM, TRACK_DIM, Actor, Inputs, make_worlds
+from train import BATCHES, strength_at
 
 
 @pytest.fixture
@@ -44,6 +45,23 @@ def test_curriculum_returns_to_start():
     selected = torch.tensor([True, False])
     cuts = [Schedule.make("reverse", a, launch, selected).prefix.tolist() for a in (1, 0.25, 0)]
     assert cuts == [[140, 0], [40, 0], [0, 0]]
+
+
+@pytest.mark.parametrize("method", ["reverse", "residual"])
+@pytest.mark.parametrize("focused", [False, True])
+def test_fade_to_autonomous_control(method, focused):
+    strengths = [strength_at(method, i, focused) for i in range(BATCHES)]
+    assert strengths == sorted(strengths, reverse=True)
+    assert strengths[27] > 0 and strengths[28:] == [0.0] * 12
+    assert all(strength_at("plain", i, focused) == 0 for i in range(BATCHES))
+    if not focused:
+        assert strengths[0] == 1 and strengths[14] == 0.5
+    elif method == "residual":
+        assert strengths[0] == 0.82 and strengths[21] == 0.45
+    else:
+        launch, selected = torch.tensor([42]), torch.tensor([True])
+        cuts = [Schedule.make(method, strengths[i], launch, selected).prefix.item() for i in (0, 21, 28)]
+        assert cuts == [87, 42, 0]
 
 
 @pytest.mark.parametrize("method", ["reverse", "residual"])
