@@ -633,6 +633,41 @@ segmentation, latency, pixel noise and dropped frames. Findings:
   mostly settling: 8 of the perfect segmenter's 22 successes ended "not at rest" with v1 (2 fell), while 4 of its 6
   unsettled episodes succeeded. Segmentation jitter reads as object velocity, the same weakness as before.
 
+- v10 (2026-12-19): v9 trained on what the robot's tracker reports, through `rl/wrappers/tracked_object.py`: a
+  batched torch twin of `RollTracker` (checked against it measurement by measurement) fed simulated detections at 30
+  FPS, with per-frame error (2-8 mm per axis, log-uniform per episode), a per-episode bias (3 mm), 3% outliers, 0-15%
+  missed frames, and detections shifted up to 15 mm away from a near gripper and missed more often; object delay
+  20-60 ms plus each frame's age. 16k worlds on Warp, 40 min. Same 512 starts, CPU:
+
+  | Policy | exact delayed state | simulated tracker |
+  |---|---|---|
+  | v9 | 86% (fell 7%) | 48% (fell 12%) |
+  | v10 | 30% (fell 33%) | 79% (fell 10%) |
+
+  v9's drop under the simulated tracker (48%) matches its rendered-frame result with segmenter v1 (53%), so the noise
+  model reproduces the real pipeline's damage. End to end on the 30 rendered starts: v10 57% (fell 20%) with
+  segmenter v1 (v9 53%), but 33% with a perfect segmenter (v9 73%), mostly "not at rest". v10 fits the trained noise
+  rather than the object: it fails on clean observations. Run: `runs/catch_roll/warp_v10/`.
+- v11: observation mixing in the spirit of classifier-free guidance's condition dropout (Nick): every detection error
+  (jitter, bias, misses, outliers, occlusion, axis) scaled by 0.25-1.5 per episode; the policy isn't told which. v10
+  held outliers, occlusion and axis error fixed and never saw jitter under 2 mm. No exact-state episodes: the arm
+  always observes through the tracker, so its lag and gating stay in every episode (a first draft gave a quarter of
+  episodes exact state; stopped before training).
+  Results (`runs/catch_roll/warp_v11/`): training best eval 78.9%. 512 starts, success (fell): exact state 25% (39%),
+  v10 noise 71% (15%), v11 noise range 70% (15%); v10 81%/77% on the same, so v11 is no better in the tracker sim.
+  Fixed noise scale through the tracker (`eval_scale.txt`), v10 vs v11: 0x 83/81%, 0.25x 85/78%, 0.5x 84/79%,
+  1x 80/68%, 1.5x 61/45%. So v10 did not overfit to noisy detections: it is fine with clean ones through the tracker.
+  Its exact-state failure is the missing tracker, and its 33% end to end with the oracle segmenter comes from
+  something the noise model lacks (to trace). End to end, 30 starts: segmenter v1 70% (fell 20%), oracle 47%
+  (v9 53/73%, v10 57/33%); 30 starts is about +-9 points.
+- Robot node (`deploy/so101_catch_roll/robotd.py`, `elbows-so101-catch-roll`): robotd's scene-camera frames and
+  states in, plans out. Each episode the arm must start near the trained ready pose (`--go-ready` moves it there
+  slowly); the policy starts once the tracked object rolls faster than 0.1 m/s, runs 4 s (training's episode) or
+  until the object is unseen for 0.5 s, then robotd holds; Enter before each episode. 4 rad/s step limit (0.08 rad
+  per 20 ms). `--dry-run` runs camera, tracker and policy without commanding; `--record DIR` saves frames,
+  detections, tracker states and targets per episode, and `scripts/so101_catch_roll/overlay.py` renders them.
+  Untested on hardware: no simulated robotd exists, so its episode logic is covered by unit tests only.
+
 ## Open decisions
 
 - **Renderer.** Accept slow CPU rendering for the first `reach` runs, or build a batch renderer first? Recommendation: CPU first. Build the batch renderer before moving to the SO-101.

@@ -67,3 +67,19 @@ global best commit, unchanged, at the long budget: that sets the lane's bar.
   state (critic lane).
 - Log a learning curve: evaluate a few hundred worlds every ~10 min of training and print it, so a slow-starting,
   higher-ceiling network shows up in `run.log` even when it loses at the end.
+
+## Off-policy lanes (fasttd3, fastsac, from 2026-12-19)
+Nick's direction: try off-policy algorithms built for massively parallel simulation. Each lane replaces PPO in
+`train.py` with its algorithm, whole, as the papers and reference code specify it (one experiment), then tunes it.
+Proxy profile (40 min, 2 seeds); the bar is the global best (69.4 at 40 min), not your lane's first run.
+- **FastTD3** (Seo et al., arXiv 2505.22642, May 2025; github.com/younggyoseo/FastTD3): TD3 with many parallel
+  envs (~1-4k), a GPU replay buffer, very large batches (~32k), n-step returns (3), a distributional (C51) critic
+  with clipped double Q, mixed exploration noise per env, several gradient updates per env step, AMP and
+  torch.compile. Solved HumanoidBench tasks in under 3 h on one A100.
+- **FastSAC** (cited as Shukla et al. 2025; used in Seo et al., "Learning Sim-to-Real Humanoid Locomotion in 15
+  Minutes", arXiv 2512.01996; code in github.com/amazon-far/holosoma): SAC with the same parallel recipe, auto-tuned
+  entropy, LayerNorm, careful handling of action bounds and of the entropy target in high-dimensional action spaces.
+- Off-policy needs truncation handled right: bootstrap through time-outs, not through terminations. The asymmetric
+  critic observation and the critic lane's auxiliary state regression still apply (critic on the "critic"
+  observation, actor on "policy" only). Keep `load_policy`'s contract: a deterministic actor (the mean / tanh mean).
+- Expect the tip scenario to be where off-policy helps, if anywhere: rare successes get replayed.
