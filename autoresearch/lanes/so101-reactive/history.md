@@ -111,6 +111,9 @@ separate optimisers worse.
   still 94.7. Overcorrects (arm moving at the end 3-6%); ~10 is right. Diagnostic with touches: wobble's 6-7%
   'object moving' and still's 1.5% are untouched (objects that don't settle on their own: ceilings ~93% and ~98%);
   roll failures are nearly all touched: reached but not stopped (14-15%) or fell anyway (9-10%). Headroom: roll, tip.
+- f939b9f discard 72.6 +- 0.8 (lane 72.7): training shares roll .5 / tip .3 / wobble .1 / still .1. roll 75.0 (+4.7), tip
+  29.4 (-4.2), wobble 88.6, still 97.3. Zero-sum: shares move skill between roll and tip. Curves still rising
+  (50/57/69/71.5), so the policy is limited by learning within the budget, not by the mix.
 
 ## Current beliefs
 (2026-12-19, after 19 v2 runs) Observation history is a dead end for this task as posed: 7 forms (frame stacks,
