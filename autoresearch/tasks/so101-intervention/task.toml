@@ -1,0 +1,29 @@
+[task]
+description = "One SO-101 policy for conditional interception during nominal reaches"
+editable = ["train.py"]
+frozen = ["intervention.py", "curriculum.py", "eval.py"]
+
+[run]
+train = "python train.py"
+eval = "python eval.py"
+
+[metric]
+name = "intervention_score"
+goal = "max"
+# Screening threshold in percentage points, pending multiple seeds.
+min_improvement = 1.0
+
+[profiles.proxy]
+budget_s = 600
+timeout_s = 1200
+seeds = 1
+
+[profiles.noise]
+budget_s = 600
+timeout_s = 1200
+seeds = 3
+
+[compute]
+backend = "modal"
+gpu = "L4"
+packages = ["elbows_sim/src/elbows_sim", "elbows_learn/src/elbows_learn"]
