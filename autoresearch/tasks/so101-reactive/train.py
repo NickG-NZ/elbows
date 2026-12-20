@@ -166,6 +166,9 @@ def diagnose_failures(env, model: ActorCritic, seed: int) -> None:
     finished = torch.zeros(n, dtype=torch.bool, device=env.device)
     causes = ("success", "sim_failed", "fell", "object_moving", "arm_moving", "arm_contact", "other")
     counts = torch.zeros(NUM_SCENARIOS, len(causes), device=env.device)
+    touched = torch.zeros(
+        NUM_SCENARIOS, len(causes), device=env.device
+    )  # of those, episodes where the robot touched it
     for _ in range(env.task.max_episode_steps + 1):
         arm_moving = env.sim.joint_vel().norm(dim=-1) >= env.task.reward_config.still_arm_speed
         arm_contact = env.sim.robot_contact_force(allowed_bodies=BODIES) > 0
@@ -195,10 +198,13 @@ def diagnose_failures(env, model: ActorCritic, seed: int) -> None:
             cause = torch.where(condition.to(env.device), index, cause)
         scenario = episode["scenario"].long().to(env.device)
         counts.index_put_((scenario, cause), torch.ones_like(cause, dtype=torch.float), accumulate=True)
+        touched.index_put_((scenario, cause), episode["touched"].float().to(env.device), accumulate=True)
     for index, name in enumerate(task_env.SCENARIOS):
-        shares = counts[index] / counts[index].sum().clamp(min=1)
+        total = counts[index].sum().clamp(min=1)
+        shares, touched_shares = (100 * counts[index] / total).tolist(), (100 * touched[index] / total).tolist()
         print(
-            f"diagnose {name}: " + " ".join(f"{c} {100 * v:.1f}" for c, v in zip(causes, shares.tolist(), strict=True))
+            f"diagnose {name} (% of episodes; touched in brackets): "
+            + " ".join(f"{c} {v:.1f} ({t:.1f})" for c, v, t in zip(causes, shares, touched_shares, strict=True))
         )
 
 
