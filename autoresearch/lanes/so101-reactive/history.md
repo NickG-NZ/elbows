@@ -128,22 +128,34 @@ separate optimisers worse.
   52/61/71/71 and 53/48/69/70.
 
 ## Current beliefs
-(2026-12-19, after 36 v2 runs; lane best 72.7 at 36bd0bc)
+(final, 2026-12-20, after 40 v2 runs and one promotion; lane best 72.7 at 36bd0bc, promoted 72.68 +- 0.26)
 - Observation history is a dead end for this task as posed: 7 forms (frame stacks, compact stacks, short and long-lag
   changes, actor-only, a GRU actor, history-fill input) all scored below the same network without history. The
   observation is nearly Markov (velocities given). History would matter with a position-only tracker.
 - What moved the score: the discount and the cost of a fall. A fall ends the episode with one -5; over a long horizon
   that is cheap next to the per-step costs of catching or propping, so the policy lets tipping objects go. Tips: gamma
   0.995 -> 0.3%, 0.99 -> 10.7%, 0.98 -> 24%, 0.98 + 10 extra when a tipping object falls -> 33.6% (the scripted expert:
-  27% with any of 123 strategies). 20 extra, or a bigger fall penalty for every scenario, overcorrects: the policy
-  grabs objects and stays restless (roll, wobble and still lose more than tips gain).
-- Roll and tip trade off in one policy: shares, per-scenario discounts and penalties move ~4 points between them at a
-  constant total. Curves are still rising at 40 min; the arch lane's long budget on this commit gave 74.4.
+  27% with any of 123 strategies). 20 extra, or a bigger fall penalty for every scenario, overcorrects.
+- The recipe is at a plateau near 72.7, not short of time: 80 min x 3 seeds gives the same score, flat from 40 min.
+  Everything since lands within noise of it: training shares, per-scenario discounts, a sharper rest reward,
+  per-scenario advantage normalisation, a wider critic + TF32. Each moves ~4 points between roll and tip at a constant
+  total, so roll and tip compete inside one policy.
 - Wobble (~90) and still (~97.5) are at their ceilings: their failures are untouched objects that don't settle within
-  the episode (6-7% and 1.5%), not the arm. Roll failures are touched: reached but not stopped (14%) or fell anyway.
+  the episode (6-7% and 1.5%), not the arm.
+- Remaining headroom, by size: tips that fall although touched (~40% of tips, within 0.6-0.9 s), tips never reached
+  (~26%), rolls slowed but left creeping just above the 0.03 m/s bar with the gripper 7-15 cm away (11-15% of rolls),
+  rolls that fall (15%, 8-9 touched, late in the episode).
 - Neutral or worse: 8,192 or 4,096 worlds, 64-step rollouts, a tip curriculum on top of the actor aux state
-  prediction (it doubles tips without the aux), holding the start pose at initialisation (much worse: the initial arm
-  swing is useful exploration).
-- Promotion (80 min x 3): 72.7 +- 0.3, flat from 40 min on. More training time does not help this recipe.
-- Next: roll's reached-but-not-stopped 12% (sharper rest reward in training, or a terminal success bonus), then tips
-  that fall although touched (40%).
+  prediction, holding the start pose at initialisation (much worse: the initial arm swing is useful exploration).
+
+## What I would try next
+- Creeping rolls: a training-only bonus at the time limit for success (aligned with the metric's hard 0.03 m/s bar),
+  or a reward for keeping the gripper on a rolling object until it is at rest; the sharper rest term alone did not
+  do it, and the policy lets go 7-15 cm early.
+- Touched tips: look at rendered episodes of touched-then-fell tips (they fall at 0.6-0.9 s) to see whether the arm
+  pushes them over or arrives a moment late; the scripted expert says propping with an open gripper works and closing
+  loses catches, so a training-only penalty on gripper closing in the first second is a cheap test.
+- Roll/tip competition: two policies or a two-headed actor switched on an observable (object standing or lying),
+  since every single-policy reweighting was zero-sum.
+- Stack the other lanes' kept changes (size: wider critic + TF32; critic: future-state aux head) on 36bd0bc at the
+  promote profile; each alone is within noise at the proxy, so only 3 seeds can tell.
