@@ -148,6 +148,10 @@ combinations all land 69.7-70.8 (best SiLU+LN 70.8, tips 16). The history lane's
 the reward horizon matters more than capacity. Next: port gamma 0.98 onto the 256x4 LN lane best; then SiLU+LN on
 top if it holds.
 
+- 0439b52c discard 70.84 +- 0.21 (+1.15): gamma 0.98 on 256x4 LN lane best. tip 18.9 (fell 80), roll 77.5, wobble
+  89.4, still 97.5. Not better than the history lane's gamma 0.98 on plain 512-512-256 (71.0, tips 24): the LN-deep
+  net adds nothing once the horizon is fixed.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
