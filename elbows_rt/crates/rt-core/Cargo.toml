@@ -4,7 +4,7 @@ description = "RT loop building blocks: monotonic time, triggers, RT thread setu
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 
 [dependencies]

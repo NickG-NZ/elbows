@@ -4,7 +4,7 @@ description = "Viewer node: renders the robot and plots its joints from robotd's
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 
 [dependencies]

@@ -4,7 +4,7 @@ description = "Typed topics over iceoryx2: zero-copy pub/sub between processes o
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 
 [dependencies]

@@ -4,7 +4,7 @@ description = "Python bindings for rt-node: the same Node, topics, messages and 
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 
 [lib]
