@@ -164,6 +164,17 @@ top if it holds.
 - 1a7d988: ported the critic lane's best a8b14fed (71.28: gamma 0.98, MLP aux head on current + future state,
   512-512-256) with checkpoint saving, as the base for size experiments on the frontier.
 
+- 9ba4ba87 discard 70.86 +- 1.24: LayerNorm in 512-512-256 on the critic lane's best a8b14fed (71.28). tip 22.3,
+  roll 74.7 +- 3.5; ~330 iterations (-15%). Curve (both seeds): 10m ~61, 20m ~62, 30m ~69, 40m ~71: still rising.
+  LN doesn't help on the frontier.
+
+### Beliefs after 29 v2 runs (size lane summary)
+- 3 hidden layers beat 2; a 4th needs LayerNorm. Width: 256 is enough on plain PPO, but on the frontier (asym
+  critic, aux, gamma 0.98) 512-512-256 beats both 256-256-256 (-1.5) and 768-768-384 (-0.3).
+- At 40 min every larger, deeper or normalised variant on the frontier lands within ~1 of 512-512-256: the network
+  is not the bottleneck there. Rewards/horizon (gamma) and representation (aux) moved tips; size didn't.
+- Curves still rise at 40 min, so larger networks belong to the arch lane's 80-min budget.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
