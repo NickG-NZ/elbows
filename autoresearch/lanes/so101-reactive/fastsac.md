@@ -37,14 +37,23 @@ per step, actor every 2nd, ...). Deliberate differences:
 - fbc9e35 keep 54.7 (+-0.5): delta actions, env action = previous action + 0.2 * actor output. roll 37, tip 1.5,
   wobble 88, still 92. Holds still within 5 min and stays there, seeds agree. Still no interception (roll 0.33 ->
   0.40 over the run), and still below the held arm.
+- cc58f7f discard 52.1: delta actions + auto alpha, target entropy -2/dim. alpha 0.003-0.005, roll 38: same.
+- 0ae8b42 discard 51.5: delta actions + mixed behaviour noise 0.001-0.4 on the deltas. roll 37: same.
+- Held arm, 256 worlds: roll success 0.34 / fell 0.59, tip 0.06 / 0.94, wobble 0.94, still 0.98. FastSAC at 54.7
+  has roll fell ~0.42: it stops some rolls a held arm doesn't, but doesn't finish them (success needs the object
+  at rest and the arm still and touching nothing else).
+- 46ed8ce discard 54.6: delta scale 0.1. 426ff49 discard 54.7 (seeds 58.0, 51.5): delta scale 0.05 (first try
+  3d89126 lost a seed to a Warp kernel-cache JSON error at env.reset: infra). The scale doesn't matter in 0.05-0.2;
+  seeds differ by +-3 at this level.
+- f9492a6 keep 57.9 (+-1.9): 3-step returns (on delta scale 0.05). roll 52 (fell 24), tip 2.2, wobble 86, still 91.
+  Deterministic roll success still rising at the end (0.50), fell 0.23-0.27.
 
 ## Current beliefs
-After 7 runs (best 54.7 vs the 69.7 bar; a held arm is ~61). In absolute joint targets the critic has to resolve a
-ridge ~0.003 wide around "same targets as last step" (the rest reward needs arm speed < 0.2 rad/s), and it can't:
-the mean policy never holds still reliably, whatever the entropy setting, precision or discount, and broad
-behaviour noise makes it worse. With the actor and critic working in target changes, holding still is output 0 and
-is learned at once and stably. What is missing now is interception: with a fixed tiny alpha the std falls to its
-floor everywhere within minutes, so nothing explores in the roll and tip scenarios. Next: auto-tuned alpha again
-(in delta space the entropy target can be met by noise where it costs nothing, i.e. before an interception), and
-mixed behaviour noise on the deltas (a random walk in targets). Then n-step returns, more worlds, the critic
-lane's auxiliary loss.
+After 13 runs: best 57.9 vs the 71.3 bar; a held arm is ~61 (its tip 6% and near-perfect wobble/still are what
+we lack). Settled: (1) absolute joint targets don't work with a Q-function here (it can't resolve "same targets
+as last step"); target changes do. (2) Exploration isn't the limit: auto alpha, fixed alpha and mixed behaviour
+noise all land at the same roll score. (3) bf16 and the delta scale (0.05-0.2) don't matter; gamma 0.97 was worse
+(in absolute targets). (4) 3-step returns help (+3). Where the points are: ~24% of rolls stay on the table without
+counting as success and wobble/still lose 9-14% to a mean policy that isn't exactly still (~10 points together);
+24% of rolls still leave the table (6 points); tip is ~2%. Next: a dead zone on the delta output so that small
+outputs are exactly "hold", longer n-step, then the critic lane's auxiliary loss and more worlds.
