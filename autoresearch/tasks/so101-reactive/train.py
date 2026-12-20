@@ -41,7 +41,7 @@ class Config:
     ent_coef: float = 0.001
     vf_coef: float = 0.5
     max_grad_norm: float = 1.0
-    hidden: tuple[int, ...] = (256, 256, 256)
+    hidden: tuple[int, ...] = (768, 768, 384)
     init_log_std: float = -1.0
     aux_coef: float = 0.1  # weight of the actor's auxiliary prediction of the exact object state
 
@@ -151,6 +151,9 @@ def adapt_learning_rate(optimizer: torch.optim.Optimizer, kl: float, config: Con
 
 def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     torch.manual_seed(seed)
+    # TF32 tensor-core matmuls: the PPO update dominates the iteration time for networks this size.
+    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cudnn.allow_tf32 = True
     device = task_env.device()
     env = task_env.make_env(config.num_envs, seed)
     obs_dim = env.spec.observations["policy"].shape[0]

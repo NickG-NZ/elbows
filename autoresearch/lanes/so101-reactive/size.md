@@ -152,6 +152,10 @@ top if it holds.
   89.4, still 97.5. Not better than the history lane's gamma 0.98 on plain 512-512-256 (71.0, tips 24): the LN-deep
   net adds nothing once the horizon is fixed.
 
+- b9717a08 discard 69.51 +- 0.47: 256-256-256 on the history lane's best (b582eb5e: gamma 0.98, asym critic,
+  per-scenario heads, actor aux; 71.0 at 512-512-256). roll 73.5, tip 18.0 (vs 24); ~510 iterations. Unlike plain
+  PPO, on the stronger setup width helps (-1.5 when halved). Next: wider (768-768-384 + TF32) on the same base.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
