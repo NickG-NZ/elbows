@@ -21,6 +21,7 @@ import torch
 from torch import Tensor, nn
 
 NUM_SCENARIOS = 4
+TIP = task_env.SCENARIOS.index("tip")  # the tipping scenario's index in the critic observation's label
 # The exact object state at the start of the critic observation's privileged part: position, velocity, angular
 # velocity, z and x axes.
 PRIVILEGED_STATE = 15
@@ -32,7 +33,11 @@ class Config:
     rollout_steps: int = 32
     epochs: int = 5
     minibatches: int = 4
-    gamma: float = 0.98  # ~50-step horizon (history lane: 71.0 on 12f34e2)
+    gamma: float = 0.98  # ~50-step horizon: 0.995 made a fall's one-off penalty look cheap and lost every tip
+    # Extra training penalty when a tipping object falls (scenario label from the critic observation; the evaluated
+    # task's fall penalty is 5 for every scenario). A fall penalty of 15 for every scenario lifted tips to 28% but made
+    # the policy grab rolling, wobbling and resting objects too.
+    tip_fall_penalty: float = 10.0
     gae_lambda: float = 0.95
     clip: float = 0.2
     lr: float = 1e-3
@@ -44,7 +49,6 @@ class Config:
     hidden: tuple[int, ...] = (512, 512, 256)
     init_log_std: float = -1.0
     aux_coef: float = 0.1  # weight of the actor's auxiliary prediction of the exact object state
-    aux_horizon: int = 10  # steps ahead (0.2 s) of the auxiliary future object state
 
 
 class RunningNorm(nn.Module):
@@ -96,13 +100,14 @@ class ActorCritic(nn.Module):
         self.log_std = nn.Parameter(torch.full((act_dim,), config.init_log_std))
         # For training only: from the actor's last hidden layer, predict the exact current object state (the policy
         # observes it delayed and noisy), so the actor learns to estimate where the object is and how it moves.
-        # A hidden layer of its own, so the actor's features needn't encode the state linearly.
+        # A 512-512 MLP of its own (size lane: lifted tips on the critic lane's best), so the actor's features needn't
+        # encode the state linearly.
         self.aux_head = nn.Sequential(
             nn.Linear(config.hidden[-1], 512),
             nn.ELU(),
             nn.Linear(512, 512),
             nn.ELU(),
-            nn.Linear(512, 2 * PRIVILEGED_STATE),
+            nn.Linear(512, PRIVILEGED_STATE),
         )
         self.state_norm = RunningNorm(PRIVILEGED_STATE)
 
@@ -157,17 +162,52 @@ def adapt_learning_rate(optimizer: torch.optim.Optimizer, kl: float, config: Con
             group["lr"] = min(group["lr"] * 1.5, config.lr_bounds[1])
 
 
-def save_policy(model: ActorCritic, config: Config, obs_dim: int, critic_dim: int, path: str) -> None:
-    torch.save(
-        {
-            "state_dict": model.state_dict(),
-            "config": asdict(config),
-            "obs_dim": obs_dim,
-            "critic_dim": critic_dim,
-            "act_dim": task_env.ACTION_DIM,
-        },
-        path,
-    )
+@torch.no_grad()
+def diagnose_failures(env, model: ActorCritic, seed: int) -> None:
+    """Print why the deterministic policy's episodes fail, per scenario, for the training log (not a metric): the
+    object fell, wasn't at rest (or up), or the arm moved or touched something besides the object near the end
+    (measured one control step before the episode ended, as the reset follows at once)."""
+    from elbows_sim.tasks.so101_reactive import BODIES
+
+    n = env.num_envs
+    observation = env.reset(seed=seed + 1)["policy"]
+    finished = torch.zeros(n, dtype=torch.bool, device=env.device)
+    causes = ("success", "sim_failed", "fell", "object_moving", "arm_moving", "arm_contact", "other")
+    counts = torch.zeros(NUM_SCENARIOS, len(causes), device=env.device)
+    for _ in range(env.task.max_episode_steps + 1):
+        arm_moving = env.sim.joint_vel().norm(dim=-1) >= env.task.reward_config.still_arm_speed
+        arm_contact = env.sim.robot_contact_force(allowed_bodies=BODIES) > 0
+        result = env.step(model.actor(model.norm(observation)).clamp(-1, 1))
+        observation = result.obs["policy"]
+        if "episode" not in result.info:
+            continue
+        ended = (result.terminated | result.truncated).nonzero().squeeze(-1)
+        first = ~finished[ended]
+        ids, episode = ended[first], {k: v[first] for k, v in result.info["episode"].items()}
+        finished[ids] = True
+        cause = torch.full((len(ids),), len(causes) - 1, device=env.device)
+        for index, condition in reversed(
+            list(
+                enumerate(
+                    [
+                        episode["success"] > 0,
+                        episode["sim_failed"] > 0,
+                        episode["fell"] > 0,
+                        episode["object_rest"] == 0,
+                        arm_moving[ids],
+                        arm_contact[ids],
+                    ]
+                )
+            )
+        ):
+            cause = torch.where(condition.to(env.device), index, cause)
+        scenario = episode["scenario"].long().to(env.device)
+        counts.index_put_((scenario, cause), torch.ones_like(cause, dtype=torch.float), accumulate=True)
+    for index, name in enumerate(task_env.SCENARIOS):
+        shares = counts[index] / counts[index].sum().clamp(min=1)
+        print(
+            f"diagnose {name}: " + " ".join(f"{c} {100 * v:.1f}" for c, v in zip(causes, shares.tolist(), strict=True))
+        )
 
 
 def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
@@ -190,17 +230,22 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     observation, critic_observation = observation_dict["policy"], observation_dict["critic"]
     start = time.perf_counter()
     iteration = 0
-    # Checkpoints every AR_CHECKPOINT_MIN minutes of training, for the harness's learning curve.
+
+    def save(name: str = "policy.pt") -> None:
+        checkpoint = {
+            "state_dict": model.state_dict(),
+            "config": asdict(config),
+            "obs_dim": obs_dim,
+            "critic_dim": critic_dim,
+            "act_dim": task_env.ACTION_DIM,
+        }
+        torch.save(checkpoint, os.path.join(out_dir, name))
+
+    # Checkpoints for the harness's learning curve: every `checkpoint_min` minutes of training, as policy.pt's format.
     checkpoint_min = float(os.environ.get("AR_CHECKPOINT_MIN", "10"))
-    checkpoint_dir = os.path.join(out_dir, "checkpoints")
-    os.makedirs(checkpoint_dir, exist_ok=True)
-    next_checkpoint_min = checkpoint_min
+    os.makedirs(os.path.join(out_dir, "checkpoints"), exist_ok=True)
+    next_checkpoint = checkpoint_min
     while time.perf_counter() - start < budget_s:
-        elapsed_min = (time.perf_counter() - start) / 60
-        if elapsed_min >= next_checkpoint_min:
-            checkpoint_path = os.path.join(checkpoint_dir, f"policy_t{round(next_checkpoint_min):03d}.pt")
-            save_policy(model, config, obs_dim, critic_dim, checkpoint_path)
-            next_checkpoint_min += checkpoint_min
         iteration += 1
         episode_success: list[Tensor] = []
         with torch.no_grad():
@@ -221,7 +266,13 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 observations[t], actions[t], values[t], scenarios[t] = normalised, action, value, scenario
                 log_probs[t] = dist.log_prob(action).sum(-1)
                 # Time limits are bootstrapped with the value of the pre-step state.
-                rewards[t] = result.reward + config.gamma * value * result.truncated.float()
+                # Only a fall terminates an episode (time limits truncate it).
+                tip_fell = result.terminated & (scenario == TIP)
+                rewards[t] = (
+                    result.reward
+                    - config.tip_fall_penalty * tip_fell.float()
+                    + config.gamma * value * result.truncated.float()
+                )
                 dones[t] = (result.terminated | result.truncated).float()
                 if "episode" in result.info:
                     episode_success.append(result.info["episode"]["success"])
@@ -236,20 +287,11 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 advantages[t] = running
                 next_value = values[t]
             returns = advantages + values
-            # The exact object state `aux_horizon` steps ahead, where the episode is still running then.
-            horizon = config.aux_horizon
-            future_states = torch.zeros_like(states)
-            future_valid = torch.zeros(steps, n, device=device)
-            future_states[: steps - horizon] = states[horizon:]
-            for t in range(steps - horizon):
-                future_valid[t] = (1.0 - dones[t : t + horizon]).prod(0)
 
         batch = steps * n
         flat = (
             scenarios.reshape(batch),
             states.reshape(batch, -1),
-            future_states.reshape(batch, -1),
-            future_valid.reshape(batch),
             observations.reshape(batch, -1),
             critic_observations.reshape(batch, -1),
             actions.reshape(batch, -1),
@@ -263,23 +305,9 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             permutation = torch.randperm(batch, device=device)
             for i in range(config.minibatches):
                 index = permutation[i * minibatch : (i + 1) * minibatch]
-                (
-                    scenario_b,
-                    state_b,
-                    future_b,
-                    future_valid_b,
-                    obs_b,
-                    critic_obs_b,
-                    act_b,
-                    old_log_prob,
-                    adv_b,
-                    ret_b,
-                ) = (x[index] for x in flat)
+                scenario_b, state_b, obs_b, critic_obs_b, act_b, old_log_prob, adv_b, ret_b = (x[index] for x in flat)
                 dist, aux = model.dist_and_aux(obs_b)
-                current_error = (aux[:, :PRIVILEGED_STATE] - state_b).pow(2).mean(-1)
-                future_error = (aux[:, PRIVILEGED_STATE:] - future_b).pow(2).mean(-1)
-                future_loss = (future_error * future_valid_b).sum() / future_valid_b.sum().clamp(min=1)
-                aux_loss = current_error.mean() + future_loss
+                aux_loss = (aux - state_b).pow(2).mean()
                 log_ratio = dist.log_prob(act_b).sum(-1) - old_log_prob
                 ratio = log_ratio.exp()
                 adv_b = (adv_b - adv_b.mean()) / (adv_b.std() + 1e-8)
@@ -308,8 +336,13 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 f"std {model.log_std.exp().mean().item():.3f}",
                 flush=True,
             )
+        minutes = (time.perf_counter() - start) / 60
+        if checkpoint_min > 0 and minutes >= next_checkpoint:
+            save(os.path.join("checkpoints", f"policy_t{int(next_checkpoint):03d}.pt"))
+            next_checkpoint += checkpoint_min
+    diagnose_failures(env, model, seed)
     env.close()
-    save_policy(model, config, obs_dim, critic_dim, os.path.join(out_dir, "policy.pt"))
+    save()
     print(f"trained {iteration} iterations in {(time.perf_counter() - start) / 60:.1f} min", flush=True)
 
 
