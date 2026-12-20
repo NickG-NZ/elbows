@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import cv2
 import numpy as np
 from jaxtyping import Bool, Float
 
@@ -57,6 +58,30 @@ def locate_cylinder(detection: Detection, camera: CameraModel, radius: float) ->
         if eigenvalues[1] > 1.5 * eigenvalues[0]:  # elongated enough for its long direction to mean something
             axis = main / np.linalg.norm(main)
     return CylinderMeasurement(position, axis, length, width)
+
+
+def silhouette_area(
+    camera: CameraModel,
+    position: Float[np.ndarray, " 2"],
+    axis: Float[np.ndarray, " 2"],
+    radius: float,
+    half_length: float,
+    samples: int = 24,
+) -> float:
+    """The pixel area a cylinder lying on the table at `position` along horizontal `axis` covers in the image when
+    nothing hides it: the convex hull of its projected end circles (a convex body projects to a convex shape)."""
+    axis3 = np.array([axis[0], axis[1], 0.0]) / max(float(np.hypot(*axis)), 1e-9)
+    across = np.array([-axis3[1], axis3[0], 0.0])
+    up = np.array([0.0, 0.0, 1.0])
+    centre = np.array([position[0], position[1], radius])
+    angles = np.linspace(0, 2 * np.pi, samples, endpoint=False)
+    circle = radius * (np.cos(angles)[:, None] * across + np.sin(angles)[:, None] * up)
+    points = np.concatenate([centre + half_length * axis3 + circle, centre - half_length * axis3 + circle])
+    pixels = camera.project(points)
+    pixels = pixels[np.isfinite(pixels).all(axis=1)]
+    if len(pixels) < 3:
+        return 0.0
+    return float(cv2.contourArea(cv2.convexHull(pixels.astype(np.float32))))
 
 
 def occluded_fraction(detection: Detection, robot_mask: Bool[np.ndarray, "height width"], margin: int = 6) -> float:

@@ -140,3 +140,20 @@ def test_batch_tracker_matches_roll_tracker():
                 # The quaternion's sign is free; compare the axis it turns z onto.
                 z = body_z_axis(torch.as_tensor(np.stack([states[i, 3:7], expected[3:7]]), dtype=torch.float32))
                 assert torch.allclose(z[0], z[1], atol=1e-3), (frame, i)
+
+
+def test_silhouette_area_from_straight_above():
+    from elbows_learn.perception.measurement import silhouette_area
+
+    focal = 500.0
+    height = 1.0
+    # Looking straight down: camera x along base x, camera y along base -y, z (forward) down.
+    rotation = np.array([[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]])
+    K = np.array([[focal, 0.0, 320.0], [0.0, focal, 240.0], [0.0, 0.0, 1.0]])
+    camera = CameraModel(640, 480, K, np.zeros(5), rotation, np.array([0.0, 0.0, height]))
+    radius = 0.02
+    half_length = 0.05
+    area = silhouette_area(camera, np.zeros(2), np.array([1.0, 0.0]), radius, half_length, samples=96)
+    # The top view is a rectangle 2L x 2r at depth ~ (height - radius), plus the end circles' bulge toward the lens.
+    flat = (2 * half_length) * (2 * radius) * (focal / (height - radius)) ** 2
+    assert flat < area < 1.15 * flat

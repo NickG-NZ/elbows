@@ -753,6 +753,58 @@ further back) or a smaller 6-DoF arm (the SO-101 6-DoF variant), and an expert (
 rather than RL for the ideal level, since RL's exploration fails on stiff unfiltered arms. Spend: 4 rounds of 4 L4
 runs (~1.6 h each, one preempted and rerun) and a smoke run, ~27 L4 hours, about $25-30.
 
+**Rerun with room to move (2026-12-19)**: the YAM's ready gripper further out, placed for its size, 160 min of
+training. `YAM_READY_X` puts the ready gripper frame at x = 0.30-0.50 m (same height and tilt) and moves the
+table's far edge out by the same amount, so the table around the objects is the SO-101's. The base stays at the
+origin, and the 8-14 cm rule, away-cone, objects, success rule and episode length are unchanged. Reachability
+(`reachability.py`, 192 starts each), share of starts with an intercept the gripper reaches facing the object / in
+time at real speeds:
+
+| Ready gripper x (m) | 0.226 (SO-101's) | 0.30 | 0.35 | 0.40 | 0.45 | 0.50 |
+|---|---|---|---|---|---|---|
+| reachable facing (any time) | 49.0 | 68.2 | 76.6 | 77.6 | 79.2 | 82.8 |
+| in time, real (toward / sideways) | 45.8 (57 / 39) | 60.4 (71 / 54) | 68.2 (79 / 62) | 75.0 (87 / 68) | 76.0 (79 / 74) | 77.6 (85 / 73) |
+
+It plateaus from 0.40 (differences beyond it are within the sampling noise of 192 starts); 0.45 is used, the middle
+of the plateau with margin from full reach (0.50 is near-outstretched). Held arm there: 8.7% (toward 10.9,
+sideways 7.6).
+
+Tip-only RL, real motors, the best variant above (nogate + ready + std 0.03), 160 min, 2 seeds, a checkpoint every
+20 min, each evaluated on the same 4,096 tip starts (33% toward). Nothing in train.py is scheduled by the budget
+(KL-adaptive learning rate, learnt noise), so the checkpoints are what a shorter run would have given. Success %
+(seeds):
+
+| Minutes | 20 | 40 | 60 | 80 | 100 | 120 | 140 | 160 |
+|---|---|---|---|---|---|---|---|---|
+| success | 6.5 | 11.2 | 18.0 | 24.3 (22.9, 25.7) | 29.7 | 33.2 | 37.0 | **40.1** (38.3, 41.8) |
+| toward | 10.2 | 18.7 | 28.4 | 34.7 | 40.4 | 43.3 | 45.7 | 48.2 |
+| sideways | 4.7 | 7.5 | 12.8 | 19.2 | 24.4 | 28.1 | 32.6 | 36.0 |
+
+| Tip-only RL, success % | all | toward | sideways | 12-24 cm | 24-36 | 36-48 | 48-61 |
+|---|---|---|---|---|---|---|---|
+| YAM real, x 0.45, 160 min | **40.1** (fell 56.5) | 48.2 | 36.0 | 31.2 | 33.7 | 46.8 | 48.9 |
+| YAM real, x 0.45, 80 min checkpoint | 24.3 | 34.7 | 19.2 | | | | |
+| YAM real, x 0.226 (SO-101 placement), 80 min | 23.1 | 44.6 | 12.4 | 19.4 | 19.0 | 25.9 | 28.2 |
+| SO-101 stock, 80 min | 31.4 | 44 | 25 | 9 | 31 | 42 | 43 |
+| SO-101 fast3, 80 min | 34.8 | 55 | 25 | 22 | 36 | 42 | 38 |
+
+- **With room to move the YAM catches 40% at 160 min, and sideways falls 36%**, against the SO-101's 25% at either
+  speed. It is still rising (+3 points in the last 20 min), so this is not its ceiling.
+- **At equal training (80 min) it is behind the SO-101** (24% against 31-35%): the YAM learns slower with this
+  recipe (its small exploration noise, a heavier stiffer arm), so the fair comparison at a budget favours the
+  SO-101, and at 160 min the YAM. The SO-101 runs were not run to 160 min.
+- Moving out changed little at 80 min overall (23.1 to 24.3) but shifted catches from toward (44.6 to 34.7) to
+  sideways (12.4 to 19.2): close to the base, falls toward it land on the arm; further out the arm can get around
+  the object to face a sideways fall.
+- Failures (160 min): no contact 22%, a non-finger link first 44%, fingers first 34%; 55% of episodes where a
+  non-finger link touches first succeed (forearm and wrist props), 27% of finger-first ones.
+- Spend: 2 L4 runs of ~3.5 h (training and 9 evaluations) plus the CPU sweep, about $6.
+
+Revised judgement: given room, a 6-DoF arm with fast real motors gets well past the SO-101's tip catches, and the
+gain is in sideways falls (36% against 25%), which is where the SO-101's configuration space was the limit. That
+supports configuration space over speed for sideways falls, with the caveat that the two arms aren't compared at
+equal training, and that the YAM's run hasn't plateaued.
+
 ## Perception for the real-robot test (2026-12-18)
 
 Pipeline (`elbows_learn/src/elbows_learn/perception/`): a calibrated `CameraModel` (calibration file format in
@@ -845,6 +897,14 @@ segmentation, latency, pixel noise and dropped frames. Findings:
   (45% missed far from the gripper), so the tracker coasts instead of following a wrong position. Training's
   occlusion model (15 mm shift near the gripper) is far too mild, and the occluder is the whole arm along the line
   of sight, not only the gripper. On the real rig this depends on where the camera sits.
+- Occlusion weighting in the controller (`occlusion_std`, default 0.12 m): a detection's visible fraction is its mask
+  area over the cylinder's projected silhouette at the tracker's prediction (unhidden frames read 0.84-1.0; 1 -
+  visible correlates 0.8 with position error); its measurement std widens to 0.12 m x the hidden fraction, and under
+  20% visible it is dropped and the tracker coasts. Not dropped outright, since a caught object stays hidden under
+  the gripper. 200 starts, same seeds, success before -> after: segmenter v1 v9 47 -> 57%, v10 56 -> 63%, v11 57 ->
+  60%; oracle v9 76 -> 74%, v10 48 -> 50%, v11 50 -> 52% (`runs/perception/e2e_200_occlusion/`). It helps the real
+  segmenter but leaves most of v10's oracle gap (50% vs 83% through the simulated tracker): still to explain.
+  Recordings now save each detection's visible fraction and measured position, the object's size and the policy.
 - Robot node (`deploy/so101_catch_roll/robotd.py`, `elbows-so101-catch-roll`): robotd's scene-camera frames and
   states in, plans out. Each episode the arm must start near the trained ready pose (`--go-ready` moves it there
   slowly); the policy starts once the tracked object rolls faster than 0.1 m/s, runs 4 s (training's episode) or

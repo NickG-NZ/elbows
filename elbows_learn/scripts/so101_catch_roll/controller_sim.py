@@ -62,6 +62,9 @@ def main() -> None:
     parser.add_argument("--camera", default="front")
     parser.add_argument("--fps", type=float, default=30.0)
     parser.add_argument("--latency", type=float, default=0.04)
+    parser.add_argument(
+        "--occlusion-std", type=float, default=0.12, help="m per hidden fraction of the silhouette; 0: off"
+    )
     args = parser.parse_args()
     if args.oracle == (args.segmenter is not None):
         raise SystemExit("give exactly one of --segmenter and --oracle")
@@ -83,7 +86,9 @@ def main() -> None:
         world.reset(seed=args.seed + episode)
         shape = world_task.object_shape[0]
         cylinder = Cylinder(diameter=2 * float(shape[0]), length=2 * float(shape[1]))
-        controller = CatchRollController(policy, task_kwargs, camera, segmenter, cylinder, tracker_config)
+        controller = CatchRollController(
+            policy, task_kwargs, camera, segmenter, cylinder, tracker_config, occlusion_std=args.occlusion_std
+        )
         controller.begin(world.sim.joint_pos()[0].numpy())
         hold = world.sim.action_of(world.sim.joint_pos())
         pending: list[tuple[float, float, np.ndarray]] = []  # (arrives at, taken at, frame)

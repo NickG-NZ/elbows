@@ -38,10 +38,20 @@ image = (
     .add_local_dir(HERE / "run", "/root/run", ignore=["**/__pycache__/**", "artifacts/**"])
 )
 app = modal.App("ceiling-yam")
+
+
+def checkpoint_names(budget_s: int, checkpoint_min: float) -> list[str]:
+    """eval.py's names for the checkpoints train.py saves before the budget ends."""
+    if not checkpoint_min:
+        return []
+    count = int((budget_s / 60 - 1e-6) // checkpoint_min)
+    return [f"trained_t{round(checkpoint_min * (i + 1)):03d}" for i in range(count)]
+
+
 volume = modal.Volume.from_name("autoresearch-cache", create_if_missing=True)
 
 
-@app.function(image=image, gpu="L4", timeout=3 * 3600, volumes={"/cache": volume})
+@app.function(image=image, gpu="L4", timeout=6 * 3600, volumes={"/cache": volume})
 def run(
     tag: str,
     actuators: str,
@@ -52,6 +62,8 @@ def run(
     still_arm: bool,
     init_at_ready: bool,
     init_log_std: float,
+    checkpoint_min: float,
+    ready_x: float,
 ) -> dict:
     import os
     import re
@@ -67,7 +79,9 @@ def run(
         "AR_OUT_DIR": out,
         "YAM_ACTUATORS": actuators,
         "EVAL_EPISODES": str(eval_episodes),
-        "EVAL_POLICY": "trained,held" if held else "trained",
+        "EVAL_POLICY": ",".join(["trained", *checkpoint_names(budget_s, checkpoint_min), *(["held"] if held else [])]),
+        "YAM_CHECKPOINT_MIN": str(checkpoint_min),
+        "YAM_READY_X": str(ready_x),
         "PYTHONUNBUFFERED": "1",
         "YAM_TRAIN_STILL_ARM": "1" if still_arm else "0",
         "YAM_INIT_AT_READY": "1" if init_at_ready else "0",
@@ -110,6 +124,8 @@ def main() -> None:
     parser.add_argument("--seeds", type=int, default=2)
     parser.add_argument("--budget", type=int, default=4800)
     parser.add_argument("--eval-episodes", type=int, default=4096)
+    parser.add_argument("--checkpoint-min", type=float, default=0, help="save and evaluate a checkpoint this often")
+    parser.add_argument("--ready-x", type=float, default=0.2258, help="the ready gripper's distance out (yam_tip)")
     parser.add_argument("--init-log-std", type=float, default=-1.0, help="the actor's initial log action std")
     parser.add_argument("--init-at-ready", action="store_true", help="start the actor's mean at the ready pose")
     parser.add_argument(
@@ -128,6 +144,8 @@ def main() -> None:
                 not args.no_train_still_arm,
                 args.init_at_ready,
                 args.init_log_std,
+                args.checkpoint_min,
+                args.ready_x,
             )
             for actuators in args.actuators.split(",")
             for seed in range(args.seeds)

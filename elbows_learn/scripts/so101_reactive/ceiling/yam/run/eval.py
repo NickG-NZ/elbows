@@ -55,7 +55,9 @@ def evaluate(policy_name: str, out_dir: str) -> dict[str, float]:
     else:
         from train import load_policy
 
-        policy = load_policy(os.path.join(out_dir, "policy.pt"), env.device)
+        # "trained": the final policy; "trained_tNNN": the checkpoint after NNN minutes.
+        checkpoint = "policy.pt" if policy_name == "trained" else policy_name.replace("trained_", "policy_") + ".pt"
+        policy = load_policy(os.path.join(out_dir, checkpoint), env.device)
     policy.reset(torch.arange(EPISODES, device=env.device))
 
     start = task.object_state(sim).clone()
