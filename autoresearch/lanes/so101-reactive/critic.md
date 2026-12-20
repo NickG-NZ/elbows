@@ -39,6 +39,7 @@ above are v1 and not comparable. Waiting for the new v2 baseline bar.
 - 0ba60de promote 69.92 +- 0.69 (80 min x 3, train.py = 12f34e2). roll 81.7, tip 9.8, wobble 90.4, still 97.8. Doubling the time adds only ~0.5 over the proxy, so compute isn't what binds. Tip equals the held arm's floor (5-15%), so the room left is roll and wobble (held arm ~99, policy ~90).
 - fde7964 discard 67.3 +- 0.2: training mix roll .45 / tip .25 / wobble .2 / still .1. tip 3.1 (the policy does lift tip above the floor), wobble 90.1 (unchanged at double weight: wobble failures aren't for lack of samples).
 - a8b14fe KEEP 71.28 +- 0.13: gamma 0.98 (history lane's find, 71.0 on 12f34e2) + MLP aux head on current + future object state. roll 73.7, tip 23.4, wobble 90.2, still 97.8. gamma 0.98 trades roll (80 -> 74) for tip (10 -> 23).
+- 41ee9aa discard 71.89 +- 1.37 (+0.6): per-scenario discount roll 0.99, others 0.98, on a8b14fe. roll 79.5, tip 20.9, wobble 89.6, still 97.6. Most of roll comes back and most of tip stays; noisy (one seed higher).
 
 ## Current beliefs
 Kept: 69.4 = asym critic (critic obs) + per-scenario heads + actor aux exact-object-state regression (coef 0.1, linear
