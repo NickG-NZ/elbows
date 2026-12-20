@@ -5,6 +5,7 @@
 - 66b6e24 discard 60.99 (63.1, 58.9): SimBa whole, actor 256x2 blocks, critic 512x2, AdamW wd 1e-2, 5.3M params. Starved of updates, not worse per update: the update step took 10.8 s against ~1.8 s (rollout 4.6 s), so 313 iterations against 757, and the curve was still climbing ~7 points per 10 min at the end (41 -> 49 -> 59, 47 -> 56 -> 63). Curve dips at 30-60 min (wobble/still fall to ~55-70 while it learns to reach) then recovers
 - ffc8197 discard 69.22 (69.7, 68.7): same SimBa with half-precision encoders + TF32. Update 10.8 -> 4.0 s, 593 iterations. Matches the bar, no more: roll 73.9 (bar 80.1), tip 15.7 (bar 11.3). Curve flat at 68-69 from minute 50-60, once action std is ~0.025: the plateau is not for lack of updates or capacity
 - 8a6729f discard 68.52 (68.8, 68.3): BroNet whole, critic 1024x2 blocks, actor 256x1 block, AdamW wd 1e-4, fp16 encoders, 4.4M params. Update 6.3 s, 455 iterations. roll 76.0, tip 9.1. Curve flat at 66-70 from minute 60. A 10x wider critic buys nothing
+- 64decce discard 46.49 (43.0, 50.0): SimbaV2 whole (unit-norm weights + scalers, LERP blocks, two-hot categorical critic over standardised returns; actor 256x2, critic 512x2, fp16; written from memory of the paper). Update 13.1 s, only 273 iterations, and slower per iteration than SimBa too (44-49 at iteration 273; SimBa was 55-65 at ~297); std still 0.14 at the end. Not worth its cost here
 
 ## Current beliefs
 (after 4 runs) The plain 512-512-256 MLP (69.8), SimBa (69.2) and BroNet (68.5) all land within ~1 point of each
