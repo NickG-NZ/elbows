@@ -104,6 +104,9 @@ separate optimisers worse.
   wobble 89.6, still 97.3. Curves 49.8/58.4/66.5/71.7 and 53.1/54.4/62.9/71.7: still rising. Diagnostic: sim_failed
   0% everywhere, so wobble's 6% 'object moving' (not at rest or not up at the end) is real; roll fell 15-16%, still
   moving 11-15%. Roll is now the scenario to recover (catch-roll alone: 83-89%).
+- 02190bb discard 72.6 +- 0.5 (lane 72.7): + roll-episode discount 0.99 (others 0.98). roll 70.1 (70.3), tip 33.2, wobble
+  89.8, still 97.2. Roll didn't recover: the roll loss (77-80 -> 70) comes with training tips hard (shared policy),
+  not from the roll horizon.
 
 ## Current beliefs
 (2026-12-19, after 19 v2 runs) Observation history is a dead end for this task as posed: 7 forms (frame stacks,
