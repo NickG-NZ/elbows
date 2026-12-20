@@ -92,6 +92,8 @@ separate optimisers worse.
 - 94a33b4 discard 71.8 +- 0.9 (lane 71.0, +0.8 < 1.5; highest score in any lane): discount 0.98 for tip episodes only,
   0.99 for the rest (scenario label from the critic observation, training only). roll 76.4 (all-0.98: 73.4), tip 23.8
   +- 0.6 (24.2), wobble 89.7, still 97.3, fi 0.8. Works as intended: tips kept, roll partly back.
+- ad60a3a discard 71.5 +- 0.1 (lane 71.0): tip-only discount 0.97, others 0.99. roll 78.9, tip 19.3 (0.98: 23.8), wobble
+  90.4, still 97.2. Tips peak near 0.98; roll's spread across these runs (73-80) is mostly noise.
 
 ## Current beliefs
 (2026-12-19, after 19 v2 runs) Observation history is a dead end for this task as posed: 7 forms (frame stacks,
