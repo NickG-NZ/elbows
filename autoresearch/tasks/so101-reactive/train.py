@@ -33,8 +33,8 @@ class Config:
     epochs: int = 5
     minibatches: int = 4
     # Discount per scenario (roll, tip, wobble, still). 0.98 everywhere lifted tip 10 -> 23 but cost roll 80 -> 74, so
-    # rolls take longer to bring to rest (12% of roll failures: object still moving at the end), so a longer horizon.
-    gammas: tuple[float, ...] = (0.995, 0.97, 0.98, 0.98)
+    # rolls, which take longer to bring to rest, keep 0.99's horizon; per-scenario 0.99/0.98 gave 71.9, tip 20.9: try 0.97 for tip.
+    gammas: tuple[float, ...] = (0.99, 0.97, 0.98, 0.98)
     # Training's penalty for the object falling (evaluated task: 5). History lane: 8 at gamma 0.98 gave 72.4 (tips up).
     fall_penalty: float = 8.0
     gae_lambda: float = 0.95
