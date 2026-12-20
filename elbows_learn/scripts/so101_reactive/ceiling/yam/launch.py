@@ -42,7 +42,17 @@ volume = modal.Volume.from_name("autoresearch-cache", create_if_missing=True)
 
 
 @app.function(image=image, gpu="L4", timeout=3 * 3600, volumes={"/cache": volume})
-def run(tag: str, actuators: str, seed: int, budget_s: int, eval_episodes: int, held: bool, still_arm: bool) -> dict:
+def run(
+    tag: str,
+    actuators: str,
+    seed: int,
+    budget_s: int,
+    eval_episodes: int,
+    held: bool,
+    still_arm: bool,
+    init_at_ready: bool,
+    init_log_std: float,
+) -> dict:
     import os
     import re
     import subprocess
@@ -60,6 +70,8 @@ def run(tag: str, actuators: str, seed: int, budget_s: int, eval_episodes: int, 
         "EVAL_POLICY": "trained,held" if held else "trained",
         "PYTHONUNBUFFERED": "1",
         "YAM_TRAIN_STILL_ARM": "1" if still_arm else "0",
+        "YAM_INIT_AT_READY": "1" if init_at_ready else "0",
+        "YAM_INIT_LOG_STD": str(init_log_std),
     }
     log = ""
     status = "ok"
@@ -98,6 +110,8 @@ def main() -> None:
     parser.add_argument("--seeds", type=int, default=2)
     parser.add_argument("--budget", type=int, default=4800)
     parser.add_argument("--eval-episodes", type=int, default=4096)
+    parser.add_argument("--init-log-std", type=float, default=-1.0, help="the actor's initial log action std")
+    parser.add_argument("--init-at-ready", action="store_true", help="start the actor's mean at the ready pose")
     parser.add_argument(
         "--no-train-still-arm", action="store_true", help="train without the rest reward's arm-stillness gate"
     )
@@ -105,7 +119,15 @@ def main() -> None:
     with modal.enable_output(), app.run(detach=True):
         calls = {
             (actuators, seed): run.spawn(
-                args.tag, actuators, seed, args.budget, args.eval_episodes, seed == 0, not args.no_train_still_arm
+                args.tag,
+                actuators,
+                seed,
+                args.budget,
+                args.eval_episodes,
+                seed == 0,
+                not args.no_train_still_arm,
+                args.init_at_ready,
+                args.init_log_std,
             )
             for actuators in args.actuators.split(",")
             for seed in range(args.seeds)

@@ -1,6 +1,8 @@
-"""The so101-reactive critic lane's best train.py (ar/so101-reactive/critic, 12f34e2f), unchanged but for training on
-env.TRAIN_TASK_KWARGS (see env.py; the action size comes from env.ACTION_DIM, 7 for the YAM; training success on tips is logged every 20 iterations): PPO with an asymmetric critic on the critic
-observation and an actor auxiliary loss regressing the exact object state. Its original docstring follows.
+"""The so101-reactive critic lane's best train.py (ar/so101-reactive/critic, 12f34e2f), unchanged but for training
+on env.TRAIN_TASK_KWARGS (see env.py) and, with YAM_INIT_AT_READY=1, starting the actor's mean at the ready pose, and
+with YAM_INIT_LOG_STD a smaller initial action noise. The
+action size comes from env.ACTION_DIM (7 for the YAM); training success on tips is logged every 20 iterations. PPO
+with an asymmetric critic on the critic observation and an actor auxiliary loss regressing the exact object state. Its original docstring follows.
 
 Train a reactive SO-101 policy with PPO within the time budget, and save it for eval.py. Editable.
 
@@ -23,6 +25,7 @@ from dataclasses import asdict, dataclass
 import env as task_env
 import torch
 from torch import Tensor, nn
+from yam_tip import READY_POSE
 
 NUM_SCENARIOS = 4
 # The exact object state at the start of the critic observation's privileged part: position, velocity, angular
@@ -160,6 +163,11 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     obs_dim = env.spec.observations["policy"].shape[0]
     critic_dim = env.spec.observations["critic"].shape[0]
     model = ActorCritic(obs_dim, critic_dim, task_env.ACTION_DIM, config).to(device)
+    if os.environ.get("YAM_INIT_AT_READY") == "1":
+        # Start as the held arm: the actor's output bias at the ready pose's action, not mid-range (for the YAM,
+        # mid-range swings the shoulder and elbow ~0.9 rad from the ready pose through the objects).
+        with torch.no_grad():
+            model.actor[-1].bias.copy_(env.sim.action_of(torch.tensor([READY_POSE], device=device))[0])
     optimizer = torch.optim.Adam(model.parameters(), lr=config.lr)
     steps, n = config.rollout_steps, config.num_envs
     observations = torch.zeros(steps, n, obs_dim, device=device)
@@ -274,7 +282,9 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
 
 if __name__ == "__main__":
     train(
-        Config(),
+        # YAM_INIT_LOG_STD: a smaller starting exploration noise; white noise this large on stiff, fast actuators
+        # throws the arm about next to the objects (the SO-101's slow servo response filters it).
+        Config(init_log_std=float(os.environ.get("YAM_INIT_LOG_STD", "-1.0"))),
         budget_s=float(os.environ.get("AR_TIME_BUDGET", "60")),
         seed=int(os.environ.get("AR_SEED", "0")),
         out_dir=os.environ.get("AR_OUT_DIR", "artifacts"),

@@ -31,6 +31,7 @@ def rates(episodes: dict[str, np.ndarray]) -> dict[str, float]:
     height = 2 * episodes["half_extents"][:, 2]
     out = {
         "success": episodes["success"].mean(),
+        "saved": episodes["object_rest"].mean() if "object_rest" in episodes else float("nan"),
         "fell": episodes["fell"].mean(),
         "toward success": episodes["success"][toward].mean(),
         "toward fell": episodes["fell"][toward].mean(),
