@@ -81,6 +81,11 @@ separate optimisers worse.
 - 7ff332e discard 66.8 +- 1.2 (base 12f34e2f 69.36): gamma 0.995. roll 79.9 (79.9), tip 0.3 (10.7!), wobble 89.4, still
   97.6. A longer horizon kills tips: a fall ends the episode with one -5, and with net-negative per-step terms while
   catching or propping, ending early looks relatively good. Try a shorter horizon for tips.
+- b582eb5 keep 71.0 +- 0.3 (lane 68.9; base 12f34e2f 69.36; best in any lane): gamma 0.98 on the critic lane's best.
+  roll 73.4 (79.9), tip 24.2 +- 1.8 (10.7; fell 74.7), wobble 88.8, still 97.6, fi 1.2. The discount was what capped
+  tips: 0.995 -> 0.3, 0.99 -> 10.7, 0.98 -> 24.2 (near the scripted expert's 27% with any of 123 strategies). Roll pays
+  ~6 (it needs a longer horizon). Next: get the tip effect without the short horizon (bigger fall penalty at 0.99),
+  or tune between 0.98 and 0.99.
 
 ## Current beliefs
 (2026-12-19, after 19 v2 runs) Observation history is a dead end for this task as posed: 7 forms (frame stacks,
