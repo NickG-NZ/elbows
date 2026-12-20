@@ -1,0 +1,35 @@
+[task]
+description = "SO-101 multi-shape object righting: stand lying cylinders, boxes, open cups, mugs with handles, and bottles upright with their target +z end up and release (MuJoCo Warp, privileged state)"
+editable = ["train.py", "expert.py"]
+frozen = ["env.py", "eval.py", "righting_tabletop.xml"]
+
+[run]
+train = "python train.py"
+eval = "python eval.py"
+
+[metric]
+name = "righting_score"  # 0-100: mean over the 5 shapes of standing-free upright (+z within 10 deg) success rate
+goal = "max"
+min_improvement = 1.5
+
+# Inner loop: 30 min of training, two seeds in parallel L4 containers (~1 L4-hour / ~$0.80 per experiment).
+[profiles.proxy]
+budget_s = 1800
+timeout_s = 2700
+seeds = 2
+
+[profiles.noise]
+budget_s = 1800
+timeout_s = 2700
+seeds = 4
+
+# Promotion: 60 min, three seeds in parallel L4 containers.
+[profiles.promote]
+budget_s = 3600
+timeout_s = 4800
+seeds = 3
+
+[compute]
+backend = "modal"
+gpu = "L4"
+packages = ["elbows_sim/src/elbows_sim"]

@@ -1,0 +1,104 @@
+<!-- Tabletop scene for SO-101 object righting across 5 graspable object families, each with a target +z top end
+     (marked in green) and a flat -z standing base:
+       0: `object`        - resizable cylinder (r 11.5-15.5 mm, h 55-100 mm)
+       1: `object_box`    - resizable rectangular block (w 12-16.5 mm, h 55-100 mm)
+       2: `object_cup`    - hollow open-top cup (outer 46 mm, wall 4.6 mm, h 55 mm; graspable across body or rim)
+       3: `object_mug`    - hollow open-top cup (outer 44 mm, h 50 mm) + protruding D-handle on +x (9 mm bar)
+       4: `object_bottle` - stepped bottle: body r 23.5 mm (-z base) + narrow graspable neck r 13.5 mm (+z cap, h 75 mm)
+     Unused bodies are parked at x = -3.0 outside the finite floor slab so they generate zero contacts/constraints. -->
+<mujoco model="arm_tabletop_righting">
+  <option timestep="0.005" integrator="implicitfast"/>
+  <size nconmax="96"/>
+
+  <visual>
+    <global offwidth="640" offheight="640"/>
+    <headlight ambient="0.5 0.5 0.5" diffuse="0.5 0.5 0.5"/>
+  </visual>
+
+  <asset>
+    <texture name="grid" type="2d" builtin="checker" rgb1="0.15 0.17 0.2" rgb2="0.2 0.22 0.26" width="300" height="300"/>
+    <material name="floor" texture="grid" texrepeat="6 6" reflectance="0.1"/>
+    <texture name="wood" type="2d" builtin="flat" rgb1="0.78 0.66 0.5" width="64" height="64"/>
+    <material name="table" texture="wood" reflectance="0.05"/>
+  </asset>
+
+  <worldbody>
+    <light pos="0.2 0 1.5" dir="0 0 -1"/>
+    <geom name="floor" type="box" pos="0.14 0 -0.42" size="1.2 1.2 0.02" material="floor"/>
+    <geom name="table" type="box" pos="0.14 0 -0.02" size="0.26 0.32 0.02" material="table"/>
+    <site name="robot_mount" pos="0 0 0"/>
+    <camera name="front" pos="0.78 -0.48 0.44" xyaxes="0.53 0.848 0 -0.40 0.25 0.88" fovy="48"/>
+    <camera name="top" pos="0.18 0 0.85" xyaxes="0 1 0 -1 0 0" fovy="45"/>
+
+    <!-- 0: Resizable single-geom cylinder (`SceneSpec.bodies`). -->
+    <body name="object" pos="-3.0 -2.0 -0.5">
+      <freejoint/>
+      <geom type="cylinder" size="0.014 0.075" mass="0.09" rgba="0.85 0.25 0.20 1" condim="6" friction="0.8 0.005 0.0003"/>
+    </body>
+
+    <!-- 1: Resizable single-geom box (`SceneSpec.bodies`). -->
+    <body name="object_box" pos="-3.0 -1.0 -0.5">
+      <freejoint/>
+      <geom type="box" size="0.014 0.014 0.075" mass="0.09" rgba="0.25 0.48 0.85 1" condim="3" friction="0.8 0.005 0.0003"/>
+    </body>
+
+    <!-- 2: Hollow open-top hexagonal cup: outer across-flats 46 mm (r_mid=20.7 mm, half-wall=2.3 mm), half-height 55 mm. -->
+    <body name="object_cup" pos="-3.0 0.0 -0.5">
+      <freejoint/>
+      <geom name="cup_base" type="cylinder" pos="0 0 -0.051" size="0.022 0.004" mass="0.042"
+            rgba="0.88 0.55 0.18 1" condim="6" friction="0.8 0.005 0.0003"/>
+      <geom type="box" pos="0.0207 0 0" euler="0 0 0" size="0.0023 0.0120 0.055" mass="0.008"
+            rgba="0.92 0.62 0.22 1" condim="3" friction="0.8 0.005 0.0003"/>
+      <geom type="box" pos="0.01035 0.01793 0" euler="0 0 1.047198" size="0.0023 0.0120 0.055" mass="0.008"
+            rgba="0.92 0.62 0.22 1" condim="3" friction="0.8 0.005 0.0003"/>
+      <geom type="box" pos="-0.01035 0.01793 0" euler="0 0 2.094395" size="0.0023 0.0120 0.055" mass="0.008"
+            rgba="0.92 0.62 0.22 1" condim="3" friction="0.8 0.005 0.0003"/>
+      <geom type="box" pos="-0.0207 0 0" euler="0 0 3.141593" size="0.0023 0.0120 0.055" mass="0.008"
+            rgba="0.92 0.62 0.22 1" condim="3" friction="0.8 0.005 0.0003"/>
+      <geom type="box" pos="-0.01035 -0.01793 0" euler="0 0 -2.094395" size="0.0023 0.0120 0.055" mass="0.008"
+            rgba="0.92 0.62 0.22 1" condim="3" friction="0.8 0.005 0.0003"/>
+      <geom type="box" pos="0.01035 -0.01793 0" euler="0 0 -1.047198" size="0.0023 0.0120 0.055" mass="0.008"
+            rgba="0.92 0.62 0.22 1" condim="3" friction="0.8 0.005 0.0003"/>
+      <geom type="cylinder" pos="0 0 0.052" size="0.0233 0.003" contype="0" conaffinity="0" mass="0"
+            rgba="0.15 0.82 0.45 1"/>
+    </body>
+
+    <!-- 3: Mug (hollow open-top cup + D-handle on +x): outer 44 mm, half-height 50 mm; handle bar 9 mm x 10 mm. -->
+    <body name="object_mug" pos="-3.0 1.0 -0.5">
+      <freejoint/>
+      <geom name="mug_base" type="cylinder" pos="0 0 -0.046" size="0.021 0.004" mass="0.045"
+            rgba="0.58 0.28 0.72 1" condim="6" friction="0.8 0.005 0.0003"/>
+      <geom type="box" pos="0.0197 0 0" euler="0 0 0" size="0.0023 0.0114 0.050" mass="0.008"
+            rgba="0.65 0.34 0.80 1" condim="3" friction="0.8 0.005 0.0003"/>
+      <geom type="box" pos="0.00985 0.01706 0" euler="0 0 1.047198" size="0.0023 0.0114 0.050" mass="0.008"
+            rgba="0.65 0.34 0.80 1" condim="3" friction="0.8 0.005 0.0003"/>
+      <geom type="box" pos="-0.00985 0.01706 0" euler="0 0 2.094395" size="0.0023 0.0114 0.050" mass="0.008"
+            rgba="0.65 0.34 0.80 1" condim="3" friction="0.8 0.005 0.0003"/>
+      <geom type="box" pos="-0.0197 0 0" euler="0 0 3.141593" size="0.0023 0.0114 0.050" mass="0.008"
+            rgba="0.65 0.34 0.80 1" condim="3" friction="0.8 0.005 0.0003"/>
+      <geom type="box" pos="-0.00985 -0.01706 0" euler="0 0 -2.094395" size="0.0023 0.0114 0.050" mass="0.008"
+            rgba="0.65 0.34 0.80 1" condim="3" friction="0.8 0.005 0.0003"/>
+      <geom type="box" pos="0.00985 -0.01706 0" euler="0 0 -1.047198" size="0.0023 0.0114 0.050" mass="0.008"
+            rgba="0.65 0.34 0.80 1" condim="3" friction="0.8 0.005 0.0003"/>
+      <geom name="mug_handle_top" type="box" pos="0.034 0 0.026" size="0.013 0.005 0.0045" mass="0.005"
+            rgba="0.75 0.45 0.88 1" condim="3" friction="0.8 0.005 0.0003"/>
+      <geom name="mug_handle_bot" type="box" pos="0.034 0 -0.022" size="0.013 0.005 0.0045" mass="0.005"
+            rgba="0.75 0.45 0.88 1" condim="3" friction="0.8 0.005 0.0003"/>
+      <geom name="mug_handle_bar" type="box" pos="0.043 0 0.002" size="0.0045 0.005 0.0285" mass="0.008"
+            rgba="0.80 0.52 0.92 1" condim="3" friction="0.8 0.005 0.0003"/>
+      <geom type="cylinder" pos="0 0 0.047" size="0.0223 0.003" contype="0" conaffinity="0" mass="0"
+            rgba="0.15 0.82 0.45 1"/>
+    </body>
+
+    <!-- 4: Stepped bottle: lower body r 23.5 mm (-z base) + narrow graspable neck r 13.5 mm + green cap (+z top). -->
+    <body name="object_bottle" pos="-3.0 2.0 -0.5">
+      <freejoint/>
+      <geom name="bottle_body" type="cylinder" pos="0 0 -0.0325" size="0.0235 0.0425" mass="0.070"
+            rgba="0.20 0.65 0.78 1" condim="6" friction="0.8 0.005 0.0003"/>
+      <geom name="bottle_neck" type="cylinder" pos="0 0 0.0375" size="0.0135 0.0275" mass="0.018"
+            rgba="0.28 0.72 0.84 1" condim="3" friction="0.8 0.005 0.0003"/>
+      <geom name="bottle_cap" type="cylinder" pos="0 0 0.070" size="0.015 0.005" mass="0.007"
+            rgba="0.15 0.82 0.45 1" condim="3" friction="0.8 0.005 0.0003"/>
+    </body>
+  </worldbody>
+</mujoco>

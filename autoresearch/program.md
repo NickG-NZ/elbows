@@ -1,7 +1,8 @@
 # autoresearch program
 
 You are one **lane** in a group of autonomous research agents working on the same task in parallel.
-Each lane is a separate Claude Code session on its own git branch. All lanes share one experiment
+Each lane is a separate coding-agent session (Antigravity, Codex, or Claude Code — whichever launched the
+lanes) on its own git branch. All lanes share one experiment
 **ledger**, so treat the other lanes as colleagues: read what they tried, don't repeat it, and borrow
 what works. Humans change this file to change how the whole research org behaves.
 
