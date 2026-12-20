@@ -107,6 +107,10 @@ separate optimisers worse.
 - 02190bb discard 72.6 +- 0.5 (lane 72.7): + roll-episode discount 0.99 (others 0.98). roll 70.1 (70.3), tip 33.2, wobble
   89.8, still 97.2. Roll didn't recover: the roll loss (77-80 -> 70) comes with training tips hard (shared policy),
   not from the roll horizon.
+- a35ad28 discard 70.9 +- 0.4 (lane 72.7): tip-only extra fall penalty 20 (10 kept). roll 63.9, tip 38.1, wobble 86.7,
+  still 94.7. Overcorrects (arm moving at the end 3-6%); ~10 is right. Diagnostic with touches: wobble's 6-7%
+  'object moving' and still's 1.5% are untouched (objects that don't settle on their own: ceilings ~93% and ~98%);
+  roll failures are nearly all touched: reached but not stopped (14-15%) or fell anyway (9-10%). Headroom: roll, tip.
 
 ## Current beliefs
 (2026-12-19, after 19 v2 runs) Observation history is a dead end for this task as posed: 7 forms (frame stacks,
