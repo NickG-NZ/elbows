@@ -108,6 +108,11 @@
   flat ~54): learning stillness early (critic and mean) makes the normal worlds' std collapse too. Direction closed.
 - Ported history lane's best (36bd0bc7, 72.7: gamma 0.98 + tip-only fall penalty); bar 74.2.
 
+- bf90886b discard 72.19+-0.1: std floor 0.05 on history best 36bd0bc7 (72.7). Roll 70.6 (70.3), tip 32.3 (33.6),
+  wobble 89.3, still 96.5: neutral. Curve 57-59 / 56-61 / 66 / 71-72 at 10/20/30/40 min.
+
+LANE PAUSED (2026-12-19) by Nick: no progress. No optimiser/exploration change in this lane beat its base by the bar.
+
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
 1 seed) are not comparable. Bar for my first new-setting run: 61.4, else revert train.py to main's baseline.
@@ -118,6 +123,13 @@ wobbles. Runs are compared only within one task version. v2 baseline 64.13 +- 1.
 Old-version cross-lane: size 512-512-256 +3.0 (only clear gain), asym critic noise, history worse, my separate optimisers worse.
 
 ## Current beliefs
+(Final, 2026-12-19, 32 v2-era runs.) Nothing in this focus gave a gain beyond noise; the lanes advanced through
+the return structure (gamma 0.98, tip fall penalty) and the asymmetric critic. For anyone resuming: (1) leave the
+KL-adaptive LR in charge and don't mislead its KL estimate; (2) don't try to shorten the early high-noise phase, which
+is exploration the task needs; (3) training is budget-bound (curves still rising at 40 min), so true throughput gains
+(sim speed, not update speed) are the most plausible optimisation lever left; (4) tips respond to returns and
+penalties, not to data share or exploration noise.
+
 (2026-12-19, after 31 v2-era runs) Lanes now lead through the return structure (gamma 0.98, tip fall penalty),
 not optimisation. In my focus: the KL-adaptive LR is the real controller, and anything that misleads its KL estimate
 (tiny per-state std, correlated noise, separate optimisers, KL 0.02, clip 0.1) is harmful; knobs it compensates for
