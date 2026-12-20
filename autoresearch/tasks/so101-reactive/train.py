@@ -6,7 +6,8 @@ normalisation), a learning rate adapted to hold the approximate KL near 0.01, en
 
 Contract with eval.py: write `$AR_OUT_DIR/policy.pt`, and define `load_policy(path, device)` returning an object with
 `act(observation)` (the "policy" observation, [n, 54] -> actions [n, 6]) and `reset(env_ids)`. Train within
-`$AR_TIME_BUDGET` seconds of training-loop time; the harness kills the step at the task's timeout.
+`$AR_TIME_BUDGET` seconds of training-loop time; the harness kills the step at the task's timeout. Every
+`$AR_CHECKPOINT_MIN` minutes the policy is also saved under `$AR_OUT_DIR/checkpoints/`, for the harness's learning curve.
 """
 
 from __future__ import annotations
@@ -149,6 +150,19 @@ def adapt_learning_rate(optimizer: torch.optim.Optimizer, kl: float, config: Con
             group["lr"] = min(group["lr"] * 1.5, config.lr_bounds[1])
 
 
+def save_policy(model: ActorCritic, config: Config, path: str) -> None:
+    torch.save(
+        {
+            "state_dict": model.state_dict(),
+            "config": asdict(config),
+            "obs_dim": model.norm.mean.shape[0],
+            "critic_dim": model.critic_norm.mean.shape[0],
+            "act_dim": model.log_std.shape[0],
+        },
+        path,
+    )
+
+
 def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     torch.manual_seed(seed)
     device = task_env.device()
@@ -167,6 +181,10 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
 
     observation_dict = env.reset(seed=seed)
     observation, critic_observation = observation_dict["policy"], observation_dict["critic"]
+    checkpoint_interval_s = 60 * float(os.environ.get("AR_CHECKPOINT_MIN", "10"))
+    checkpoint_dir = os.path.join(out_dir, "checkpoints")
+    os.makedirs(checkpoint_dir, exist_ok=True)
+    checkpoints_saved = 0
     start = time.perf_counter()
     iteration = 0
     while time.perf_counter() - start < budget_s:
@@ -246,6 +264,10 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 adapt_learning_rate(optimizer, kl, config)
                 kl_sum += kl
                 updates += 1
+        if time.perf_counter() - start >= (checkpoints_saved + 1) * checkpoint_interval_s:
+            checkpoints_saved += 1
+            minutes = round(checkpoints_saved * checkpoint_interval_s / 60)
+            save_policy(model, config, os.path.join(checkpoint_dir, f"policy_t{minutes:03d}.pt"))
         if iteration % 20 == 0:
             success = torch.cat(episode_success).mean().item() if episode_success else float("nan")
             print(
@@ -255,16 +277,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 flush=True,
             )
     env.close()
-    torch.save(
-        {
-            "state_dict": model.state_dict(),
-            "config": asdict(config),
-            "obs_dim": obs_dim,
-            "critic_dim": critic_dim,
-            "act_dim": task_env.ACTION_DIM,
-        },
-        os.path.join(out_dir, "policy.pt"),
-    )
+    save_policy(model, config, os.path.join(out_dir, "policy.pt"))
     print(f"trained {iteration} iterations in {(time.perf_counter() - start) / 60:.1f} min", flush=True)
 
 
