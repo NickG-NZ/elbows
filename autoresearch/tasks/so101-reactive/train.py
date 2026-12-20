@@ -276,7 +276,16 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 aux_loss = current_error.mean() + future_loss
                 log_ratio = dist.log_prob(act_b).sum(-1) - old_log_prob
                 ratio = log_ratio.exp()
-                adv_b = (adv_b - adv_b.mean()) / (adv_b.std() + 1e-8)
+                # Joint mean; each scenario's advantages are scaled by its own spread when that exceeds the joint one,
+                # so a scenario with large advantages (tips, with their falls) doesn't drown the others' gradient
+                # (rolls lose what tips gain), while quiet scenarios (wobble, still) aren't amplified into noise.
+                adv_b = adv_b - adv_b.mean()
+                ones = torch.ones_like(adv_b)
+                counts = torch.zeros(NUM_SCENARIOS, device=device).index_add_(0, scenario_b, ones)
+                squares = torch.zeros(NUM_SCENARIOS, device=device).index_add_(0, scenario_b, adv_b.pow(2))
+                scenario_std = (squares / counts.clamp(min=1)).sqrt()
+                scale = torch.maximum(scenario_std, adv_b.std())
+                adv_b = adv_b / (scale[scenario_b] + 1e-8)
                 policy_loss = -torch.min(ratio * adv_b, ratio.clamp(1 - config.clip, 1 + config.clip) * adv_b).mean()
                 value_loss = (model.value(critic_obs_b, scenario_b) - ret_b).pow(2).mean()
                 entropy = dist.entropy().sum(-1).mean()
