@@ -86,6 +86,9 @@
 - ac7ba406 discard 46.1+-9.7: PPO clip 0.1 on critic best. Much worse and unstable (roll 22+-14).
 - Ported history lane's best (b582eb5e, 71.0: critic best + gamma 0.98) as my base; bar 72.5.
 
+- 8f30c997 discard 69.3+-0.3: PPO clip 0.3 on gamma 0.98 base (71.0). Tip 17.1 vs base 24.2, roll 73.1 vs 73.4:
+  worse. (gamma 0.98 itself traded roll 79.9 -> 73.4 for tip 10.7 -> 24.2.)
+
 ## Protocol change (2026-12-18)
 Proxy is now 40 min x 2 seeds, min_improvement 1.5. Baseline at 40 min x 3 seeds: 59.9 +- 0.2. Results above (20 min,
 1 seed) are not comparable. Bar for my first new-setting run: 61.4, else revert train.py to main's baseline.

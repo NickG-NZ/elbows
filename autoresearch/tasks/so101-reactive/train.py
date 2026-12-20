@@ -34,10 +34,10 @@ class Config:
     minibatches: int = 4
     gamma: float = 0.98  # ~50-step horizon: 0.995 made a fall's one-off penalty look cheap and lost every tip
     gae_lambda: float = 0.95
-    clip: float = 0.3
+    clip: float = 0.2
     lr: float = 1e-3
     desired_kl: float = 0.01
-    lr_bounds: tuple[float, float] = (1e-5, 1e-2)
+    lr_bounds: tuple[float, float] = (1e-5, 2e-3)
     ent_coef: float = 0.001
     vf_coef: float = 0.5
     max_grad_norm: float = 1.0
