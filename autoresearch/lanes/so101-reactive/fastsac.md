@@ -53,6 +53,13 @@ per step, actor every 2nd, ...). Deliberate differences:
   stillness costs only ~4%.
 - 66dc7a9 discard 58.7: 8-step returns without the dead zone (3-step: 57.9). No gain past 3 steps.
 - Merged main (learning-curve checkpoints); train.py saves checkpoints from the next run on.
+- 79fa72f keep 63.6 (+-5.0; seeds 67.2 and 60.1): actor auxiliary regression of the exact object state, coef 1.
+  roll 59, tip 8.8, wobble 90, still 96. Seed 0: roll 66, tip 14.7, curve 57.6/59.6/64.1/67.2 (still rising);
+  seed 1: roll 52, tip 3.0, curve 57.7/52.0/47.9/59.4. Seed 0 also kept more policy noise (entropy -10..-17).
+- dc38bd6 discard 56.8: batch 32768 x 2 updates per step, no aux (same without: 59.4). Half the env steps (10k)
+  and a quarter of the updates (20k): more, smaller updates are better.
+- a95cfe3 discard 59.0: auto alpha (target entropy -2/dim) on aux + dead zone. roll 56, tip 2.6, wobble 86, still
+  92. Holding more noise doesn't reproduce seed 0 of the aux run; the noise costs wobble/still points.
 
 ## Current beliefs
 After 13 runs: best 57.9 vs the 71.3 bar; a held arm is ~61 (its tip 6% and near-perfect wobble/still are what
