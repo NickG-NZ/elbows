@@ -94,6 +94,11 @@ separate optimisers worse.
   +- 0.6 (24.2), wobble 89.7, still 97.3, fi 0.8. Works as intended: tips kept, roll partly back.
 - ad60a3a discard 71.5 +- 0.1 (lane 71.0): tip-only discount 0.97, others 0.99. roll 78.9, tip 19.3 (0.98: 23.8), wobble
   90.4, still 97.2. Tips peak near 0.98; roll's spread across these runs (73-80) is mostly noise.
+- 625e9f2 discard 72.4 +- 0.8 (lane 71.0, +1.4 < 1.5; best score in any lane): gamma 0.98 + training fall penalty 8.
+  roll 75.7, tip 26.3 +- 1.9 (fell 72.7), wobble 89.7, still 97.9. Curves 10/20/30/40 min: 49.9/54.1/68.8/71.1 and
+  50.4/46.3/66.1/72.4: still rising steeply at 40 min. Failure diagnostic (final policy, training mix): the arm is
+  never the cause (moving 0-0.4%, contact 0%); roll fails by fell 11-13% / object still moving 11-12%; wobble fell
+  2.5-3% / 'object moving' 5-7% (suspect: sim-failed episodes have zeroed metrics; check sim_failed); still 1-1.3%.
 
 ## Current beliefs
 (2026-12-19, after 19 v2 runs) Observation history is a dead end for this task as posed: 7 forms (frame stacks,
