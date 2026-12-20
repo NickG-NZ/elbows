@@ -175,6 +175,12 @@ top if it holds.
   is not the bottleneck there. Rewards/horizon (gamma) and representation (aux) moved tips; size didn't.
 - Curves still rise at 40 min, so larger networks belong to the arch lane's 80-min budget.
 
+- 94f6ca43 keep 71.64 +- 0.44 (+1.95 over lane best 69.69; new lane bar 73.1): aux head 512-512 MLP (was one 256
+  layer) on the critic lane's best a8b14fed. tip 24.3 (fell 75; lane best), roll 75.9, wobble 88.9, still 97.4.
+  Only +0.36 over a8b14fed itself (71.28): within noise, mostly the critic lane's gain. Curve: 10m ~47, 20m ~49,
+  30m ~66, 40m 71.6: slower start than the LN variant (~61 at 10m), steep rise at the end, so it may gain more
+  with a longer budget.
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).
