@@ -70,6 +70,9 @@ class Config:
     # (from the observation) plus this times the actor's output in [-1, 1], so holding still is output 0 and the
     # critic sees target changes at unit scale. 0: the actor outputs the targets themselves (the reference).
     action_delta_scale: float = 0.05
+    # Outputs smaller than this change nothing (the rest is rescaled to keep the full range), so "hold still" is a
+    # region of the output, not a point the mean and its noise have to hit.
+    action_dead_zone: float = 0.1
     # bfloat16 autocast rounds observations and actions to ~3 digits, coarser than the policy's action noise.
     amp: bool = True
     # Behaviour policy only (the critic's targets use the actor's own samples): Gaussian noise added to each world's
@@ -240,24 +243,25 @@ class ReplayBuffer:
         }
 
 
-def environment_action(observation: Tensor, output: Tensor, delta_scale: float) -> Tensor:
+def environment_action(observation: Tensor, output: Tensor, delta_scale: float, dead_zone: float) -> Tensor:
     """The joint targets for the actor's output in [-1, 1]: the output itself, or a change of the previous targets."""
     if delta_scale <= 0:
         return output
-    return (observation[:, PREVIOUS_ACTION] + delta_scale * output).clamp(-1, 1)
+    change = output.sign() * (output.abs() - dead_zone).clamp(min=0) / (1 - dead_zone)
+    return (observation[:, PREVIOUS_ACTION] + delta_scale * change).clamp(-1, 1)
 
 
 class Policy:
     """The deterministic actor (the squashed mean), for eval.py."""
 
-    def __init__(self, actor: Actor, delta_scale: float):
+    def __init__(self, actor: Actor, delta_scale: float, dead_zone: float):
         self.actor = actor.eval()
-        self.delta_scale = delta_scale
+        self.delta_scale, self.dead_zone = delta_scale, dead_zone
 
     @torch.no_grad()
     def act(self, observation: Tensor) -> Tensor:
         mean, _ = self.actor(self.actor.norm(observation))
-        return environment_action(observation, torch.tanh(mean), self.delta_scale)
+        return environment_action(observation, torch.tanh(mean), self.delta_scale, self.dead_zone)
 
     def reset(self, env_ids: Tensor) -> None:
         pass
@@ -268,7 +272,7 @@ def load_policy(path: str, device: torch.device) -> Policy:
     config = Config(**checkpoint["config"])
     actor = Actor(checkpoint["obs_dim"], checkpoint["act_dim"], config)
     actor.load_state_dict(checkpoint["state_dict"])
-    return Policy(actor.to(device), config.action_delta_scale)
+    return Policy(actor.to(device), config.action_delta_scale, config.action_dead_zone)
 
 
 def scenario_index(critic_observation: Tensor) -> Tensor:
@@ -358,6 +362,8 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     episodes = torch.zeros(2, NUM_SCENARIOS, device=device)
     successes = torch.zeros(2, NUM_SCENARIOS, device=device)
     falls = torch.zeros(2, NUM_SCENARIOS, device=device)
+    object_rests = torch.zeros(2, NUM_SCENARIOS, device=device)
+    touches = torch.zeros(2, NUM_SCENARIOS, device=device)
     deterministic = torch.arange(config.num_envs, device=device) < config.deterministic_worlds
 
     def draw_exploration_std(count: int) -> Tensor:
@@ -384,7 +390,9 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             action = torch.where(deterministic[:, None], torch.tanh(mean), action)
             scenario = scenario_index(critic_observation)
             step_start = time.perf_counter()
-            result = env.step(environment_action(observation, action, config.action_delta_scale))
+            result = env.step(
+                environment_action(observation, action, config.action_delta_scale, config.action_dead_zone)
+            )
             if use_cuda:
                 torch.cuda.synchronize()
             sim_seconds += time.perf_counter() - step_start
@@ -407,6 +415,8 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 episodes.view(-1).index_add_(0, group, torch.ones(len(ended), device=device))
                 successes.view(-1).index_add_(0, group, result.info["episode"]["success"].to(device))
                 falls.view(-1).index_add_(0, group, result.info["episode"]["fell"].to(device))
+                object_rests.view(-1).index_add_(0, group, result.info["episode"]["object_rest"].to(device))
+                touches.view(-1).index_add_(0, group, result.info["episode"]["touched"].to(device))
                 exploration_std[ended] = draw_exploration_std(len(ended))
             observation, critic_observation = next_observation, next_critic_observation
 
@@ -429,6 +439,9 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             rates += " fell: " + " ".join(
                 f"{name} {rate:.3f}" for name, rate in zip(SCENARIO_NAMES, (falls / episodes.clamp(min=1))[1].tolist())
             )
+            roll_episodes = episodes[1, 0].clamp(min=1)
+            rates += f" roll object_rest {(object_rests[1, 0] / roll_episodes).item():.3f}"
+            rates += f" touched {(touches[1, 0] / roll_episodes).item():.3f}"
             losses = " ".join(f"{name} {value.item():.3f}" for name, value in stats.items())
             print(
                 f"step {step} minutes {(time.perf_counter() - start) / 60:.1f} transitions {step * config.num_envs:,} "
@@ -438,6 +451,8 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             episodes.zero_()
             successes.zero_()
             falls.zero_()
+            object_rests.zero_()
+            touches.zero_()
     env.close()
     torch.save(
         {"state_dict": actor.state_dict(), "config": asdict(config), "obs_dim": obs_dim, "act_dim": act_dim},
