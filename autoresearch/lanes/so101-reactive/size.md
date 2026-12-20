@@ -156,6 +156,10 @@ top if it holds.
   per-scenario heads, actor aux; 71.0 at 512-512-256). roll 73.5, tip 18.0 (vs 24); ~510 iterations. Unlike plain
   PPO, on the stronger setup width helps (-1.5 when halved). Next: wider (768-768-384 + TF32) on the same base.
 
+- bda9acc7 discard 70.74 +- 0.21: 768-768-384 + TF32 on the history lane's best. tip 22.1, roll 74.2; ~368
+  iterations. No better than 512-512-256 there (71.0): 512-512-256 is the sweet spot on the frontier too (256-wide
+  -1.5, 768-wide -0.3).
+
 ## Planned experiments
 1. Re-test 512-512-256 against the multi-seed baseline; if equal or better at matched steps, the throughput loss is
    the cost to beat (e.g. fewer epochs or bigger minibatches for bigger nets).

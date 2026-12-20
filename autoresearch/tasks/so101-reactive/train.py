@@ -32,7 +32,7 @@ class Config:
     rollout_steps: int = 32
     epochs: int = 5
     minibatches: int = 4
-    gamma: float = 0.98  # ~50-step horizon: 0.995 made a fall's one-off penalty look cheap and lost every tip
+    gamma: float = 0.99
     gae_lambda: float = 0.95
     clip: float = 0.2
     lr: float = 1e-3
@@ -41,7 +41,7 @@ class Config:
     ent_coef: float = 0.001
     vf_coef: float = 0.5
     max_grad_norm: float = 1.0
-    hidden: tuple[int, ...] = (768, 768, 384)
+    hidden: tuple[int, ...] = (256, 256, 256, 256)
     init_log_std: float = -1.0
     aux_coef: float = 0.1  # weight of the actor's auxiliary prediction of the exact object state
 
@@ -72,7 +72,7 @@ def mlp(inputs: int, hidden: tuple[int, ...], outputs: int, out_gain: float) -> 
     layers: list[nn.Module] = []
     width = inputs
     for size in hidden:
-        layers += [nn.Linear(width, size), nn.ELU()]
+        layers += [nn.Linear(width, size), nn.LayerNorm(size), nn.ELU()]
         width = size
     layers.append(nn.Linear(width, outputs))
     for layer in layers:
@@ -151,9 +151,6 @@ def adapt_learning_rate(optimizer: torch.optim.Optimizer, kl: float, config: Con
 
 def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     torch.manual_seed(seed)
-    # TF32 tensor-core matmuls: the PPO update dominates the iteration time for networks this size.
-    torch.backends.cuda.matmul.allow_tf32 = True
-    torch.backends.cudnn.allow_tf32 = True
     device = task_env.device()
     env = task_env.make_env(config.num_envs, seed)
     obs_dim = env.spec.observations["policy"].shape[0]
