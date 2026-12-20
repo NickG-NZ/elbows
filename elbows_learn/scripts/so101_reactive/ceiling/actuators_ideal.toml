@@ -1,0 +1,21 @@
+# Tip ceiling, level `ideal`: a strong, fast direct-drive-like actuator on every joint. No setpoint speed limit and
+# no response stage (the target goes straight to the position loop); a joint speed limit of 20 rad/s from the motor's
+# no-load speed (torque_limit 1, so a saturated joint tops out there); 23.54 N m of torque, 10x what the rig's servos
+# may give (0.8 x 2.942); a stiff, well-damped position loop (kp 500, kv 6) that is stable at the 5 ms timestep.
+# Same armature and friction as the STS3215 (reflected rotor inertia is what limits acceleration with the torque).
+# A thought experiment for .notes/research/rl-policies.md "Tip ceiling: faster servos", not a real actuator. With no
+# response stage there is nothing for `servo_response_scale` to randomise: set it to 0.
+
+[default]
+type = "position_servo"
+
+stall_torque = 23.54
+no_load_speed = 20.0
+torque_limit = 1.0
+kp = 500.0
+kv = 6.0
+damping = 0.0
+armature = 0.028
+frictionloss = 0.052
+
+source = "ideal actuator for the tip ceiling test (2026-12-19)"
