@@ -11,7 +11,6 @@ Contract with eval.py: write `$AR_OUT_DIR/policy.pt`, and define `load_policy(pa
 
 from __future__ import annotations
 
-import dataclasses
 import math
 import os
 import time
@@ -34,9 +33,6 @@ class Config:
     epochs: int = 5
     minibatches: int = 4
     gamma: float = 0.98  # ~50-step horizon: 0.995 made a fall's one-off penalty look cheap and lost every tip
-    # Training's penalty for the object falling (evaluated task: 5); at gamma 0.99, 15 lifted tips to 28% but made the
-    # policy grab objects to stop any fall.
-    fall_penalty: float = 8.0
     gae_lambda: float = 0.95
     clip: float = 0.2
     lr: float = 1e-3
@@ -203,8 +199,7 @@ def diagnose_failures(env, model: ActorCritic, seed: int) -> None:
 def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     torch.manual_seed(seed)
     device = task_env.device()
-    reward = dataclasses.replace(task_env.TASK_KWARGS["reward"], fall_penalty=config.fall_penalty)
-    env = task_env.make_env(config.num_envs, seed, {**task_env.TASK_KWARGS, "reward": reward})
+    env = task_env.make_env(config.num_envs, seed)
     obs_dim = env.spec.observations["policy"].shape[0]
     critic_dim = env.spec.observations["critic"].shape[0]
     model = ActorCritic(obs_dim, critic_dim, task_env.ACTION_DIM, config).to(device)
