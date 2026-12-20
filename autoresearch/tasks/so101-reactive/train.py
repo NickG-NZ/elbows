@@ -37,6 +37,7 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 NUM_SCENARIOS = 4
+TIP = task_env.SCENARIOS.index("tip")
 # The exact object state at the start of the critic observation's privileged part: position, velocity, angular
 # velocity, z and x axes.
 PRIVILEGED_STATE = 15
@@ -53,7 +54,9 @@ class Config:
     learning_starts: int = 10  # environment steps before the first update
     updates_per_step: int = 4
     policy_frequency: int = 2  # critic updates per actor update
-    gamma: float = 0.99
+    gamma: float = 0.98
+    # Extra training penalty when a tipping object falls (the evaluated task's is 5 for every scenario).
+    tip_fall_penalty: float = 0.0
     n_step: int = 3  # rewards summed before bootstrapping (the reference's `num_steps`, 1 there)
     tau: float = 0.05
     lr: float = 3e-4
@@ -440,7 +443,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 next_observation=torch.where(truncated, observation, next_observation),
                 next_critic_observation=torch.where(truncated, critic_observation, next_critic_observation),
                 action=action,
-                reward=result.reward,
+                reward=result.reward - config.tip_fall_penalty * (result.terminated & (scenario == TIP)).float(),
                 bootstrap=(~result.terminated).float(),
                 done=(result.terminated | result.truncated).float(),
             )
