@@ -68,7 +68,7 @@ class Config:
     # The actor and critic work in changes of the joint targets: the environment's action is the previous action
     # (from the observation) plus this times the actor's output in [-1, 1], so holding still is output 0 and the
     # critic sees target changes at unit scale. 0: the actor outputs the targets themselves (the reference).
-    action_delta_scale: float = 0.2
+    action_delta_scale: float = 0.05
     # bfloat16 autocast rounds observations and actions to ~3 digits, coarser than the policy's action noise.
     amp: bool = True
     # Behaviour policy only (the critic's targets use the actor's own samples): Gaussian noise added to each world's
@@ -329,6 +329,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
     # Episode counts and successes by scenario: row 0 the exploring worlds, row 1 the deterministic ones.
     episodes = torch.zeros(2, NUM_SCENARIOS, device=device)
     successes = torch.zeros(2, NUM_SCENARIOS, device=device)
+    falls = torch.zeros(2, NUM_SCENARIOS, device=device)
     deterministic = torch.arange(config.num_envs, device=device) < config.deterministic_worlds
 
     def draw_exploration_std(count: int) -> Tensor:
@@ -376,6 +377,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
                 group = deterministic[ended].long() * NUM_SCENARIOS + scenario[ended]
                 episodes.view(-1).index_add_(0, group, torch.ones(len(ended), device=device))
                 successes.view(-1).index_add_(0, group, result.info["episode"]["success"].to(device))
+                falls.view(-1).index_add_(0, group, result.info["episode"]["fell"].to(device))
                 exploration_std[ended] = draw_exploration_std(len(ended))
             observation, critic_observation = next_observation, next_critic_observation
 
@@ -395,6 +397,9 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             rates += " deterministic: " + " ".join(
                 f"{name} {rate:.3f}" for name, rate in zip(SCENARIO_NAMES, deterministic_rates)
             )
+            rates += " fell: " + " ".join(
+                f"{name} {rate:.3f}" for name, rate in zip(SCENARIO_NAMES, (falls / episodes.clamp(min=1))[1].tolist())
+            )
             losses = " ".join(f"{name} {value.item():.3f}" for name, value in stats.items())
             print(
                 f"step {step} minutes {(time.perf_counter() - start) / 60:.1f} transitions {step * config.num_envs:,} "
@@ -403,6 +408,7 @@ def train(config: Config, budget_s: float, seed: int, out_dir: str) -> None:
             )
             episodes.zero_()
             successes.zero_()
+            falls.zero_()
     env.close()
     torch.save(
         {"state_dict": actor.state_dict(), "config": asdict(config), "obs_dim": obs_dim, "act_dim": act_dim},
