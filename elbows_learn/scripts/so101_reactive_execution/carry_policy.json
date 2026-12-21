@@ -1,6 +1,7 @@
 {
   "training_seed": 101,
   "generations": 10,
+  "grip_gain": -40.0,
   "weights": [
     -0.13373255729675293,
     -0.23227517306804657,

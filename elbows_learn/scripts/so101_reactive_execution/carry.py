@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import NamedTuple
 
 import torch
 from elbows_sim.tasks.so101_catch_roll import So101CatchRoll
@@ -11,7 +12,11 @@ from elbows_sim import make_sim
 
 HZ = 50
 DESTINATION = torch.tensor([0.176, 0.21])
-CARRY_START = 180  # block must be clear of the table by 3.6 s
+BLOCK_REST_Z = 0.022  # half-height in carry.xml, in metres
+SUBSTEPS = 8  # 400 Hz physics, one action every 20 ms
+CARRY_START = 180  # nominal plan landmark, not a release deadline
+TARGET_RADIUS = 0.035
+MAX_LANDING_SPEED = 0.10  # m/s, conservative pilot threshold for the block centre
 RELEASE = 586  # first open command, after lowering inside the target
 BINS = 6
 BIN_STEPS = 5
@@ -19,7 +24,7 @@ WINDOW = BINS * BIN_STEPS
 PARAMETERS = 2 * BINS + 2
 
 
-def world(count: int):
+def world(count: int, *, single_step: bool = False):
     # Same arm, jaws and calibrated setpoint response as the rolling-cylinder experiment.
     scene = replace(
         So101CatchRoll().scene,
@@ -27,8 +32,8 @@ def world(count: int):
         assets={"mjcf": Path(__file__).with_name("carry.xml")},
         bodies=("block", "post"),
         cameras=("angled", "main", "aux"),
-        physics_dt=0.0025,
-        decimation=8,
+        physics_dt=1 / (HZ * SUBSTEPS),
+        decimation=1 if single_step else SUBSTEPS,
         max_constraint_rows=256,
     )
     return make_sim("mujoco", scene, count, "cpu")
@@ -45,6 +50,8 @@ def transfer() -> Tensor:
         [-1.0000740866, 0.0585346995, 0.1851806138, 0.9519026833, -2.4777086352],
         [-1.000074691, 0.0833864023, -0.3331788531, 1.4454134029, -2.4777102512],
     ]
+    # Slightly more wrist flex lets the table support the load before the jaws separate.
+    lower[3] += 0.04
     stages = [
         (above, 0.50, 1, 10),
         (pick, 0.50, 55, 18),
@@ -69,16 +76,17 @@ def transfer() -> Tensor:
 
 
 class CarryPolicy:
-    """Learn a shoulder-pan correction from 600 ms of cylinder motion. The plan drives the other joints."""
+    """Temporal shoulder correction and a linear jaw correction from privileged block height."""
 
-    def __init__(self, weights: Tensor, initial: Tensor):
+    def __init__(self, weights: Tensor, initial: Tensor, grip_gain: Tensor):
         self.weights = weights
+        self.grip_gain = grip_gain
         self.rates = torch.zeros(len(initial), WINDOW)
         self.previous = initial.clone()
         self.command = initial.clone()
         self.trim = torch.zeros_like(initial)
 
-    def __call__(self, plan: Tensor, joints: Tensor, post: Tensor) -> tuple[Tensor, Tensor]:
+    def __call__(self, plan: Tensor, joints: Tensor, post: Tensor, block_z: Tensor) -> tuple[Tensor, Tensor]:
         self.rates = torch.roll(self.rates, 1, dims=1)
         self.rates[:, 0] = (-post[:, 10] / 1.2).clamp(-2, 2)
         rates = self.rates.view(len(joints), BINS, BIN_STEPS).mean(-1)
@@ -89,8 +97,11 @@ class CarryPolicy:
         angle = bearing - joints[:, 0]
         gain = 2 * torch.sigmoid(self.weights[:, -2] + self.weights[:, -1] * angle)
         pan = 0.5 * torch.tanh(gain * (features * self.weights[:, :-2]).sum(1))
-        target = plan.repeat(len(joints), 1)
+        target = plan.clone()
         target[:, 0] += pan
+        # Signed gain in radians per metre. Zero follows every opening request.
+        height = (block_z - BLOCK_REST_Z).clamp_min(0)
+        target[:, 5] = (target[:, 5] + self.grip_gain * height).clamp(-0.02, 0.50)
         # Gravity trim and damping adapted from the 30 Hz LEGO pickup expert for 50 Hz.
         self.trim = (self.trim + 0.035 * (target - joints)).clamp(-0.085, 0.085)
         requested = target + self.trim - 4 * (joints - self.previous)
@@ -109,19 +120,33 @@ class Trials:
         return Trials(self.tick.repeat(count), self.speed.repeat(count))
 
 
+class ContactSample(NamedTuple):
+    gripped: bool
+    on_table: bool
+    table_only: bool
+    forearm_contact: bool
+    jaw_contact: bool
+    other_contact: bool
+    slow: bool
+    on_target: bool
+
+
 class Contacts:
-    """CPU diagnostic for the named meshes, sampled after each control tick just like the pickup probe."""
+    """Inspect both jaws and the table independently so a supported handoff is visible."""
 
     def __init__(self, sim):
         m = sim.model
         self.geoms = m.geom_bodyid
         self.block = m.geom("payload").id
+        joint = int(m.body("block").jntadr[0])
+        self.velocity = int(m.jnt_dofadr[joint])
+        self.target_x, self.target_y = DESTINATION.tolist()
         self.post = m.geom("cylinder").id
         self.table = m.geom("table").id
         self.jaws = {m.geom(name).id for name in ("fixed_jaw", "moving_jaw")}
         self.forearm = m.body("lower_arm_link").id
 
-    def read(self, data):
+    def read(self, data) -> ContactSample:
         block = set()
         post = set()
         for a, b in data.contact.geom[: data.ncon]:
@@ -130,31 +155,52 @@ class Contacts:
             if a == self.post or b == self.post:
                 post.add(b if a == self.post else a)
         post.discard(self.table)
-        links = {self.geoms[g] for g in post}
-        return (
-            block == self.jaws,
+        links = {self.geoms[g] for g in post - self.jaws}
+        x, y, _ = data.geom_xpos[self.block]
+        v = data.qvel[self.velocity : self.velocity + 3]
+        return ContactSample(
+            self.jaws <= block,
+            self.table in block,
             block == {self.table},
             self.forearm in links,
+            bool(self.jaws & post),
             bool(links - {self.forearm}),
+            bool(v @ v <= MAX_LANDING_SPEED**2),
+            bool((x - self.target_x) ** 2 + (y - self.target_y) ** 2 < TARGET_RADIUS**2),
         )
 
 
 @torch.no_grad()
-def simulate(trials: Trials, weights: Tensor, record: bool = False) -> dict[str, Tensor]:
+def simulate(
+    trials: Trials,
+    weights: Tensor,
+    record: bool = False,
+    *,
+    plan: Tensor | None = None,
+    grip_gain: Tensor | None = None,
+) -> dict[str, Tensor]:
     """Disturb the post by changing its velocity once. No push parameters enter the controller."""
     n = len(trials.tick)
     if weights.shape != (n, PARAMETERS) or trials.speed.shape != (n,):
         raise ValueError("Expected a speed and one policy parameter vector per rollout")
-    sim = world(n)
+    sim = world(n, single_step=True)
     try:
-        plan = transfer()
+        if plan is None:
+            plan = transfer()
+        if plan.ndim == 2:
+            plan = plan[:, None, :].expand(-1, n, -1)
+        if grip_gain is None:
+            grip_gain = torch.zeros(n)
+        if grip_gain.shape != (n,) or plan.shape[1:] != (n, 6):
+            raise ValueError("Expected one grip gain and one six-joint plan per rollout")
         ids = torch.arange(n)
         sim.reset(ids)
-        initial = plan[0].repeat(n, 1)
+        initial = plan[0].contiguous()
         sim.set_joint_state(ids, initial, torch.zeros_like(initial))
-        control = CarryPolicy(weights, initial)
+        control = CarryPolicy(weights, initial, grip_gain)
         probe = Contacts(sim)
         trace = []
+        physics = []
         for t, ref in enumerate(plan):
             hit = ids[(trials.tick == t) & (trials.speed != 0)]
             if len(hit):
@@ -162,14 +208,17 @@ def simulate(trials: Trials, weights: Tensor, record: bool = False) -> dict[str,
                 post[:, 8] += trials.speed[hit]
                 post[:, 10] -= trials.speed[hit] / 0.15
                 sim.set_body_state("post", hit, post)
-            command, pan = control(ref, sim.joint_pos(), sim.body_state("post"))
+            command, pan = control(ref, sim.joint_pos(), sim.body_state("post"), sim.body_state("block")[:, 2])
             sim.set_action(sim.action_of(command))
-            sim.step()
-            contacts = torch.tensor([probe.read(d) for d in sim.datas])
+            # Hold a single 50 Hz command. Sampling only at the end misses short drops.
+            readings = []
+            for _ in range(SUBSTEPS):
+                sim.step()
+                readings.append([probe.read(d) for d in sim.datas])
+            physics.append(torch.tensor(readings, dtype=torch.bool))
             sample = {
                 "block": sim.body_state("block").clone(),
                 "post": sim.body_state("post").clone(),
-                "contacts": contacts,
                 "pan": pan,
             }
             if record:
@@ -177,49 +226,106 @@ def simulate(trials: Trials, weights: Tensor, record: bool = False) -> dict[str,
                     q=sim.joint_pos().clone(), tip=sim.frame_pos("gripper_frame_link").clone(), command=command
                 )
             trace.append(sample)
-        return {key: torch.stack([step[key] for step in trace]) for key in trace[0]}
+        log = {key: torch.stack([step[key] for step in trace]) for key in trace[0]}
+        log.update(zip(ContactSample._fields, torch.cat(physics).unbind(-1), strict=True))
+        if record:
+            # Keep the 50 Hz contact summary for the replay renderer.
+            log["contacts"] = torch.stack(
+                (
+                    log["gripped"] & ~log["on_table"],
+                    log["table_only"],
+                    log["forearm_contact"],
+                    log["jaw_contact"] | log["other_contact"],
+                ),
+                dim=-1,
+            )[SUBSTEPS - 1 :: SUBSTEPS]
+        return log
     finally:
         sim.close()
 
 
+def support_outcomes(log: dict[str, Tensor]) -> dict[str, Tensor]:
+    """Boolean traces are (physics step, world). A later catch cannot erase an unsupported interval."""
+    jaws, table, slow, target = log["gripped"], log["on_table"], log["slow"], log["on_target"]
+    airborne = jaws & ~table
+    lifted = airborne.cummax(dim=0).values
+    unsupported = lifted & ~jaws & ~table
+    touchdown = ~table[:-1] & table[1:] & lifted[:-1]
+    # Require overlap, and use the speed before impact rather than the post-impact reading.
+    unsafe = (touchdown & (~jaws[1:] | ~slow[:-1])).any(0) | unsupported.any(0)
+    # A temporary set-down followed by another lift is allowed. Sliding into the goal
+    # after releasing elsewhere is not a delivery.
+    released = lifted & log["table_only"]
+    lifted_again = airborne & released.cummax(dim=0).values
+    steps = torch.arange(1, len(table), device=table.device)[:, None]
+    last_landing = torch.where(touchdown, steps, 0).amax(0)
+    landed_at_target = target.gather(0, last_landing[None]).squeeze(0) & (last_landing > 0)
+    return {
+        "unsafe_release": unsafe,
+        "set_down_and_regrasp": lifted_again.any(0) & ~unsafe,
+        "landed_at_target": landed_at_target,
+        "occupied_jaw_contact": (log["jaw_contact"] & ~released).any(0),
+    }
+
+
 def score(trials: Trials, log: dict[str, Tensor]) -> dict[str, Tensor]:
-    """Require a continuous carry and simultaneous, unsupported rest for the final half second."""
+    """Require continuous support and simultaneous rest after the arm withdraws."""
     post = log["post"]
     block = log["block"]
-    held, placed, forearm, other = log["contacts"].unbind(2)
+    forearm, jaw, other = log["forearm_contact"], log["jaw_contact"], log["other_contact"]
+    support = support_outcomes(log)
+    unsafe = support["unsafe_release"]
+    # Contact traces use physics time. Kinematic observations use controller time.
+    last_half_second = slice(-(HZ // 2) * SUBSTEPS, None)
     tilt = torch.rad2deg(2 * torch.asin(post[:, :, 4:6].norm(dim=-1).clamp_max(1)))
     tail = slice(-(HZ // 2), None)
     upright = (
-        (tilt[tail] < 5)
-        & (post[tail, :, 2] > 0.145)
-        & (post[tail, :, 7:10].norm(dim=-1) < 0.01)
-        & (post[tail, :, 10:].norm(dim=-1) < 0.1)
-        & ~forearm[tail]
-        & ~other[tail]
-    ).all(0) & (tilt.amax(0) < 45)
+        (
+            (tilt[tail] < 5)
+            & (post[tail, :, 2] > 0.145)
+            & (post[tail, :, 7:10].norm(dim=-1) < 0.01)
+            & (post[tail, :, 10:].norm(dim=-1) < 0.1)
+        ).all(0)
+        & (tilt.amax(0) < 45)
+        & ~forearm[last_half_second].any(0)
+        & ~jaw[last_half_second].any(0)
+        & ~other[last_half_second].any(0)
+    )
     distance = (block[:, :, :2] - DESTINATION).norm(dim=-1)
-    carry = (held[CARRY_START:RELEASE] & (block[CARRY_START:RELEASE, :, 2] > 0.03)).all(0)
+    # Require an actual pickup before the disturbance, independent of the planned opening tick.
+    airborne = (log["gripped"] & ~log["on_table"]).unflatten(0, (-1, SUBSTEPS)).all(1)
+    before = torch.arange(len(block))[:, None] < trials.tick
+    lifted = (before & airborne & (block[:, :, 2] > 0.03)).any(0)
+    carry = lifted & ~unsafe
     delivery = (
         carry
-        & (distance[RELEASE] < 0.035)
-        & (placed[tail] & (distance[tail] < 0.035) & (block[tail, :, 7:10].norm(dim=-1) < 0.01)).all(0)
+        & support["landed_at_target"]
+        & log["table_only"][last_half_second].all(0)
+        & ((distance[tail] < TARGET_RADIUS) & (block[tail, :, 7:10].norm(dim=-1) < 0.01)).all(0)
     )
-    early = torch.arange(len(block))[:, None] < trials.tick
-    valid = ~(forearm & early).any(0) & ~other.any(0)
+    early = torch.arange(len(forearm))[:, None] < trials.tick * SUBSTEPS
+    valid = ~((forearm | jaw) & early).any(0) & ~other.any(0) & ~support["occupied_jaw_contact"]
     success = upright & delivery & valid
     return {
+        **support,
         "success": success,
         "delivery": delivery,
         "carry": carry,
         "upright": upright,
         "forearm": forearm.any(0),
+        "jaw_on_post": jaw.any(0),
         "clean_contacts": valid,
         "peak": tilt.amax(0),
         "final": tilt[-1],
         "error_mm": 1000 * distance[-1],
-        "reward": success.float()
-        - 0.18 * log["pan"].abs().sum(0) / 25
-        + 0.2 * delivery.float()
-        + 0.1 * torch.exp(-tilt[tail].mean(0) / 10)
-        - 0.1 * (~valid).float(),
+        # Dropping the block always loses, even if the post is saved or the block is recovered.
+        "reward": torch.where(
+            unsafe,
+            -torch.ones_like(distance[-1]),
+            success.float()
+            - 0.18 * log["pan"].abs().sum(0) / 25
+            + 0.2 * delivery.float()
+            + 0.1 * torch.exp(-tilt[tail].mean(0) / 10)
+            - 0.1 * (~valid).float(),
+        ),
     }

@@ -2,6 +2,14 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-21 — Check the handoff at physics rate
+
+The SO-101 block could finish on target even after the jaws opened early. In one replay a jaw lost
+contact one 2.5 ms physics step before table contact registered. The 50 Hz trace missed the gap.
+That contact sequence alone cannot prove free fall. Record jaw and table contacts independently
+through withdrawal, check speed before impact and allow an overlap. Vary early opening requests
+through the descent too. A gain that kept the block secure high above the desk failed near it.
+
 ## 2026-12-21 — Check recovery all the way to placement
 
 The first SO-101 carry controller kept responding to a cylinder's residual wobble even when the

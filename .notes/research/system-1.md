@@ -686,7 +686,7 @@ tilt and penalties for non-forearm or early contact and sustained correction. Th
 prototype kept reacting to small oscillations late in the carry. We added the bearing dependence and
 correction penalty together. Their separate effects have not been isolated.
 
-**Paired check.** Training seed 101, evaluation seed 4099. Success requires both jaws supporting the
+**Original paired check at e90b513.** Training seed 101, evaluation seed 4099. Success required both jaws supporting the
 airborne block at each control tick from 3.6 s until the planned opening at 11.72 s, release over
 the target and the block settled on the table within 35 mm of the target. The cylinder must stay below
 45° tilt and finish within 5° of upright without support from the arm. Final checks span 0.5 s.
@@ -703,13 +703,63 @@ This scene tests how the forearm meets a cylinder already falling into its path.
 whether a policy would choose its forearm over the gripper, find a different contact site, or resume a
 new plan. The rolling-task PPO actor was unchanged.
 
-Reproduce with `uv run python elbows_learn/scripts/so101_reactive_execution/carry_search.py runs/reactive_execution/carry-brace/replay`.
-The checked-in weights are used by default. Add `--train` to refit in a separate output folder.
 The local recordings under `runs/reactive_execution/carry-brace/feedback/` show held-out index 8.
 In `carry-and-brace.mp4` forearm contact ends at 5.10 s, with 31.8 cm to the target and 7.02 s
 until the first loss of bilateral jaw support during release. The gripper stays within 1 cm of its
 undisturbed counterpart after 5.50 s. `matched-push.mp4` shows the same launch with and without
 the correction at half speed. The placement error was 6.8 mm with the correction.
+
+### Protecting a carried block during a save (2026-12-21)
+
+**Priority.** A missed save with the block secure beats a successful brace that drops it. The arm
+can keep its grip throughout or gently place the block on the table, free the jaws, regrasp and finish
+delivery. A jaw may touch the cylinder only while the table alone supports the previously lifted block.
+Forearm contact is still allowed after the push. A later recovery cannot erase a drop.
+
+**Measurement.** Control stays at 50 Hz. We check support at all 400 Hz physics steps from pickup
+through withdrawal. In air, both jaws must contact the block. At each touchdown both jaws must still
+be in contact and the pre-impact centre speed must be at most 0.10 m/s. This is a conservative pilot
+threshold. The contacts are a proxy for load transfer and do not measure force. The last touchdown
+must be on target, followed by settled delivery. We added 0.04 rad of wrist flex at the lower waypoint
+to make the overlap clear. Unsafe trials earn −1. Both searches rank candidates by fewest unsafe
+trials first, then mean return.
+
+**What the controller learned.** We froze the 14 shoulder weights and fitted one signed jaw
+correction from privileged block height. The gripper target is the requested angle plus a gain times
+the block centre's height above its resting centre, clipped to the plan's joint range. No clock,
+push label or contact flag enters this correction. A gain of zero follows the requested angle.
+[Grip search](../../elbows_learn/scripts/so101_reactive_execution/grip_search.py) compares 13 gains
+from −60 to +60 rad/m in steps of 10 on eight pushes, each with three jaw plans (seeds 101 and 102).
+The stress tests inject a 0.5–1.0 s open request starting within 0.2 s of the push or 0.12–1.12 s
+before the planned release. These commands are synthetic conflicts. We have no learned grasp proposal
+for the cylinder yet. The selected gain was −40 rad/m. It delivered 24/24 blocks in training and met
+both goals in 21/24. An initial fit on midair conflicts alone failed when opening early on descent.
+
+**New evaluation.** Same 32 fresh pushes across the rows (launch seed 9109, command seed 9110).
+Both controllers use the same learned shoulder correction. Each cell counts episodes out of 32.
+
+| Jaw plan | Unsafe with zero gain | Unsafe with fitted gain | Delivered with zero gain | Delivered with fitted gain | Both goals with fitted gain |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Unchanged | 1 | 0 | 31 | 32 | 19 |
+| Open during brace | 32 | 0 | 0 | 32 | 19 |
+| Open during descent | 32 | 0 | 0 | 32 | 19 |
+
+All 32 early descent requests with zero gain still landed on target. A terminal position check
+would have missed every unsafe handoff. On the original seed 4099 the updated policy still met both
+goals on 20/32 pushes versus 6/32 for the tracker alone. Both delivered every block and passed all
+wobble and still controls. These results cover one desk, one block and a narrow range of pushes.
+
+**Limit.** The fitted correction holds through the brace. A separate scripted test lowers the block
+back to its source, opens, picks it up again and then performs the interrupted carry. This verifies
+the scorer accepts a real set-down and regrasp. Choosing a temporary surface and releasing in time
+to catch the cylinder remain open. The local comparison `runs/reactive_execution/carry-brace/support/final/grip-retention.mp4`
+shows development case 0 (seeds 7871 and 7872).
+
+Run `uv run python elbows_learn/scripts/so101_reactive_execution/grip_search.py runs/reactive_execution/carry-brace/grip`
+to compare the checked-in gain with zero. Add `--train` to repeat the scalar search.
+Run `uv run python elbows_learn/scripts/so101_reactive_execution/carry_search.py runs/reactive_execution/carry-brace/replay`
+for the push, wobble and still comparison. Its `--train` refits only the shoulder. Pass the resulting
+`policy.json` to `grip_search.py --policy` with `--train` to fit the jaw gain on top.
 
 ### From state to learned perception
 
