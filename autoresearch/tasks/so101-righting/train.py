@@ -30,10 +30,19 @@ from elbows_sim import TaskEnv, make_sim
 
 PRIVILEGED_STATE = 15  # exact [pos(3), vel(3), 0.1*angvel(3), z_axis(3), x_axis(3)] at critic[:, 54:69]
 ACTION_DIM = task_env.ACTION_DIM
+NUM_SHAPES = len(task_env.RIGHT_SHAPES)
 
 
 class ShapedRightingTask(task_env.RightingTask):
     """Training-only reward shaping: fixes vanishing stillness gate, zero-slope tilt at 0, and mid-episode table fear."""
+
+    def bind(self, num_envs: int, device: torch.device) -> None:
+        super().bind(num_envs, device)
+        self.max_up = torch.zeros(num_envs, device=device)
+
+    def reset(self, sim, env_ids: Tensor, rng: torch.Generator) -> None:
+        super().reset(sim, env_ids, rng)
+        self.max_up[env_ids] = 0.0
 
     def reward(self, sim, action: Tensor) -> Tensor:
         rc = self.reward_config
@@ -41,6 +50,9 @@ class ShapedRightingTask(task_env.RightingTask):
         pos, z_axis, tilt_cos = out["pos"], out["z_axis"], out["tilt_cos"]
         speed, ang_speed, on_table = out["speed"], out["ang_speed"], out["on_table"]
         self.touched |= out["touching_object"]
+        up = tilt_cos.clamp(min=0.0)
+        down = (-tilt_cos).clamp(min=0.0)
+        self.max_up = torch.maximum(self.max_up, up)
 
         hz = self.half_extents[:, 2]
         gripper = sim.frame_pos(GRIPPER_FRAME)
@@ -58,8 +70,6 @@ class ShapedRightingTask(task_env.RightingTask):
         not_free = (~standing_free).float()
         reach = (0.05 * torch.exp(-gap / 0.12) + 0.05 * torch.exp(-gap / 0.03)) * not_free
 
-        up = tilt_cos.clamp(min=0.0)
-        down = (-tilt_cos).clamp(min=0.0)
         lifted = (pos[:, 2] / hz.clamp(min=0.02)).clamp(0.0, 1.0)
         orient = ((0.20 * up + 0.30 * (up**2)) * (0.30 + 0.70 * lifted) - 0.05 * down) * on_table.float()
 
@@ -97,6 +107,11 @@ class ShapedRightingTask(task_env.RightingTask):
         self.previous_action = action.detach().clone()
         return reward
 
+    def metrics(self, sim) -> dict[str, Tensor]:
+        m = super().metrics(sim)
+        m["max_up"] = self.max_up.clone()
+        return m
+
 
 def make_train_env(num_envs: int, seed: int) -> TaskEnv:
     task = ShapedRightingTask(**task_env.TASK_KWARGS)
@@ -109,13 +124,13 @@ def make_train_env(num_envs: int, seed: int) -> TaskEnv:
 class Config:
     num_envs: int = 8192
     rollout_steps: int = 32
-    epochs: int = 5
-    minibatches: int = 4
+    epochs: int = 4
+    minibatches: int = 8
     gamma: float = 0.99  # 6 s (300-step) multi-stage horizon
     gae_lambda: float = 0.95
     clip: float = 0.2
     lr: float = 1e-3
-    desired_kl: float = 0.01
+    desired_kl: float = 0.015
     lr_bounds: tuple[float, float] = (1e-5, 5e-3)
     ent_coef: float = 0.0002
     vf_coef: float = 0.5
@@ -183,7 +198,7 @@ class ActorCritic(nn.Module):
         self.norm = RunningNorm(obs_dim)
         self.critic_norm = RunningNorm(critic_dim)
         self.actor = mlp(obs_dim, config.actor_hidden, act_dim, out_gain=0.01)
-        self.critic = mlp(critic_dim, config.critic_hidden, 1, out_gain=1.0)
+        self.critic = mlp(critic_dim, config.critic_hidden, NUM_SHAPES, out_gain=1.0)
         self.log_std_head = nn.Linear(config.actor_hidden[-1], act_dim)
         nn.init.orthogonal_(self.log_std_head.weight, gain=0.01)
         nn.init.constant_(self.log_std_head.bias, init_log_std)
@@ -196,7 +211,7 @@ class ActorCritic(nn.Module):
         return self.actor[:-1](self.norm(obs))
 
     def _std(self, features: Tensor) -> Tensor:
-        return self.log_std_head(features).clamp(-4.0, -0.3).exp()
+        return self.log_std_head(features).clamp(-4.5, -0.8).exp()
 
     def dist(self, obs: Tensor) -> torch.distributions.Normal:
         features = self._actor_features(obs)
@@ -207,7 +222,8 @@ class ActorCritic(nn.Module):
         return torch.distributions.Normal(self.actor[-1](features), self._std(features)), self.aux_head(features)
 
     def value(self, critic_obs: Tensor) -> Tensor:
-        return self.critic(self.critic_norm(critic_obs)).squeeze(-1)
+        shape_id = critic_obs[:, -NUM_SHAPES:].argmax(dim=-1, keepdim=True)
+        return self.critic(self.critic_norm(critic_obs)).gather(-1, shape_id).squeeze(-1)
 
     def deterministic(self, obs: Tensor) -> Tensor:
         return self.actor(self.norm(obs)).clamp(-1.0, 1.0)
@@ -346,6 +362,10 @@ def train(config: Config, *, budget_s: float, seed: int, out_dir: Path, cache_di
     iteration = 0
     desired_kl = config.dapg_desired_kl if config.use_dapg else config.desired_kl
     max_actor_lr = config.dapg_max_actor_lr if config.use_dapg else config.lr_bounds[1]
+    ep_succ: list[Tensor] = []
+    ep_free: list[Tensor] = []
+    ep_up: list[Tensor] = []
+    ep_shape: list[Tensor] = []
 
     while time.perf_counter() - start < budget_s:
         iteration += 1
@@ -358,9 +378,6 @@ def train(config: Config, *, budget_s: float, seed: int, out_dir: Path, cache_di
         else:
             bc_weight = 0.0
 
-        ep_succ: list[Tensor] = []
-        ep_free: list[Tensor] = []
-        ep_shape: list[Tensor] = []
         with torch.no_grad():
             for t in range(steps):
                 if not config.use_dapg:
@@ -379,13 +396,23 @@ def train(config: Config, *, budget_s: float, seed: int, out_dir: Path, cache_di
 
                 step_res = env.step(action.clamp(-1.0, 1.0))
                 obs, critic_obs = step_res.obs["policy"], step_res.obs["critic"]
-                rewards[t] = step_res.reward
-                dones[t] = (step_res.terminated | step_res.truncated).float()
-                if "episode" in step_res.info and "success" in step_res.info["episode"]:
+                done_mask = step_res.terminated | step_res.truncated
+                timeout = step_res.truncated & ~step_res.terminated
+                if "episode" in step_res.info:
                     ep = step_res.info["episode"]
-                    ep_succ.append(ep["success"].reshape(-1))
-                    ep_free.append(ep["standing_free"].reshape(-1))
-                    ep_shape.append(ep["shape"].reshape(-1).long())
+                    if "sim_failed" in ep and timeout.any():
+                        done_ids = done_mask.nonzero().squeeze(-1)
+                        sf = ep["sim_failed"].reshape(-1) > 0.5
+                        if sf.any():
+                            timeout[done_ids[sf]] = False
+                    if "success" in ep:
+                        ep_succ.append(ep["success"].reshape(-1))
+                        ep_free.append(ep["standing_free"].reshape(-1))
+                        ep_up.append(ep["max_up"].reshape(-1))
+                        ep_shape.append(ep["shape"].reshape(-1).long())
+                # Zero-overhead timeout bootstrapping keeps stationary value targets at step 300.
+                rewards[t] = step_res.reward + config.gamma * values[t] * timeout.float()
+                dones[t] = done_mask.float()
 
             next_val = model.value(critic_obs)
             advantages = torch.zeros_like(rewards)
@@ -482,13 +509,15 @@ def train(config: Config, *, budget_s: float, seed: int, out_dir: Path, cache_di
             if ep_succ:
                 s_all = torch.cat(ep_succ)
                 f_all = torch.cat(ep_free)
+                u_all = torch.cat(ep_up)
                 sh_all = torch.cat(ep_shape)
                 succ_val = s_all.mean().item()
                 free_val = f_all.mean().item()
                 per_sh = " ".join(
                     f"{name[:3]}:"
                     f"{(s_all[sh_all == idx].mean().item() if (sh_all == idx).any() else float('nan')):.2f}/"
-                    f"{(f_all[sh_all == idx].mean().item() if (sh_all == idx).any() else float('nan')):.2f}"
+                    f"{(f_all[sh_all == idx].mean().item() if (sh_all == idx).any() else float('nan')):.2f}/"
+                    f"{(u_all[sh_all == idx].mean().item() if (sh_all == idx).any() else float('nan')):.2f}"
                     for idx, name in enumerate(task_env.RIGHT_SHAPES)
                 )
             else:
@@ -504,6 +533,10 @@ def train(config: Config, *, budget_s: float, seed: int, out_dir: Path, cache_di
                 f"actor_lr {actor_opt.param_groups[0]['lr']:.2e} std {s10:.3f}/{s50:.3f}/{s90:.3f}",
                 flush=True,
             )
+            ep_succ.clear()
+            ep_free.clear()
+            ep_up.clear()
+            ep_shape.clear()
 
     env.close()
     save_checkpoint(out_dir / "policy.pt", model, obs_dim, critic_dim, config)
