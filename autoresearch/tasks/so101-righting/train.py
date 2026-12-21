@@ -365,12 +365,12 @@ class Config:
     rollout_steps: int = 32
     epochs: int = 4
     minibatches: int = 8
-    gamma: float = 0.99  # 6 s (300-step) multi-stage horizon
+    gamma: float = 0.993  # 6 s (300-step) multi-stage horizon (+53% credit to initial grasp)
     gae_lambda: float = 0.95
     clip: float = 0.2
     lr: float = 1e-3
     desired_kl: float = 0.01
-    lr_bounds: tuple[float, float] = (4e-5, 5e-3)
+    lr_bounds: tuple[float, float] = (4.5e-5, 5e-3)
     ent_coef: float = 0.0002
     vf_coef: float = 0.5
     max_grad_norm: float = 0.5
@@ -453,23 +453,29 @@ class ActorCritic(nn.Module):
         )
         self.state_norm = RunningNorm(PRIVILEGED_STATE)
 
-    def _actor_features(self, obs: Tensor) -> Tensor:
-        return self.actor[:-1](self.norm(augment_obs(obs)))
-
     def _std(self, features: Tensor) -> Tensor:
         return self.log_std_head(features).clamp(-4.5, -0.8).exp()
 
-    def dist(self, obs: Tensor) -> torch.distributions.Normal:
-        features = self._actor_features(obs)
+    def dist_from_norm(self, norm_obs: Tensor) -> torch.distributions.Normal:
+        features = self.actor[:-1](norm_obs)
         return torch.distributions.Normal(self.actor[-1](features), self._std(features))
 
-    def dist_and_aux(self, obs: Tensor) -> tuple[torch.distributions.Normal, Tensor]:
-        features = self._actor_features(obs)
+    def dist_and_aux_from_norm(self, norm_obs: Tensor) -> tuple[torch.distributions.Normal, Tensor]:
+        features = self.actor[:-1](norm_obs)
         return torch.distributions.Normal(self.actor[-1](features), self._std(features)), self.aux_head(features)
 
+    def value_from_norm(self, norm_critic_obs: Tensor, shape_idx: Tensor) -> Tensor:
+        return self.critic(norm_critic_obs).gather(-1, shape_idx.unsqueeze(-1)).squeeze(-1)
+
+    def dist(self, obs: Tensor) -> torch.distributions.Normal:
+        return self.dist_from_norm(self.norm(augment_obs(obs)))
+
+    def dist_and_aux(self, obs: Tensor) -> tuple[torch.distributions.Normal, Tensor]:
+        return self.dist_and_aux_from_norm(self.norm(augment_obs(obs)))
+
     def value(self, critic_obs: Tensor) -> Tensor:
-        shape_idx = critic_obs[:, -NUM_SHAPES:].argmax(dim=-1, keepdim=True)
-        return self.critic(self.critic_norm(critic_obs)).gather(-1, shape_idx).squeeze(-1)
+        shape_idx = critic_obs[:, -NUM_SHAPES:].argmax(dim=-1)
+        return self.value_from_norm(self.critic_norm(critic_obs), shape_idx)
 
     def deterministic(self, obs: Tensor) -> Tensor:
         return self.actor(self.norm(augment_obs(obs))).clamp(-1.0, 1.0)
@@ -619,8 +625,9 @@ def train(config: Config, *, budget_s: float, seed: int, out_dir: Path, cache_di
     critic_opt = torch.optim.Adam(critic_params, lr=config.lr, eps=1e-5)
 
     n, steps = num_envs, config.rollout_steps
-    observations = torch.zeros(steps, n, obs_dim, device=dev)
+    aug_observations = torch.zeros(steps, n, AUG_DIM, device=dev)
     critic_observations = torch.zeros(steps, n, critic_dim, device=dev)
+    shape_ids = torch.zeros(steps, n, dtype=torch.long, device=dev)
     states = torch.zeros(steps, n, PRIVILEGED_STATE, device=dev)
     actions = torch.zeros(steps, n, ACTION_DIM, device=dev)
     log_probs = torch.zeros(steps, n, device=dev)
@@ -655,21 +662,36 @@ def train(config: Config, *, budget_s: float, seed: int, out_dir: Path, cache_di
             rsi_fade = max(0.0, 1.0 - progress / max(config.rsi_fade_fraction, 1e-6))
             env.task.rsi_prob = config.rsi_start_prob * rsi_fade
 
+        # Smooth late-stage precision polishing over final 35% of budget + full cosine critic LR decay.
+        if progress <= 0.65:
+            polish = 1.0
+        else:
+            polish = 0.5 * (1.0 + math.cos(math.pi * (progress - 0.65) / 0.35))
+        cur_desired_kl = 0.008 + (desired_kl - 0.008) * polish
+        cur_lr_floor = 8e-6 + (config.lr_bounds[0] - 8e-6) * polish
+        cur_lr_max = 6e-5 + (max_actor_lr - 6e-5) * polish
+        cur_ent_coef = config.ent_coef * polish
+        actor_opt.param_groups[0]["lr"] = min(cur_lr_max, max(cur_lr_floor, actor_opt.param_groups[0]["lr"]))
+        critic_opt.param_groups[0]["lr"] = 1.5e-4 + (config.lr - 1.5e-4) * 0.5 * (1.0 + math.cos(math.pi * progress))
+
         with torch.no_grad():
             for t in range(steps):
+                aug_o = augment_obs(obs)
+                sh_t = critic_obs[:, -NUM_SHAPES:].argmax(dim=-1)
                 if not config.use_dapg:
-                    model.norm.update(augment_obs(obs))
+                    model.norm.update(aug_o)
                 model.critic_norm.update(critic_obs)
                 raw_state = critic_obs[:, obs_dim : obs_dim + PRIVILEGED_STATE]
                 model.state_norm.update(raw_state)
                 states[t] = model.state_norm(raw_state)
-                observations[t] = obs
+                aug_observations[t] = aug_o
                 critic_observations[t] = critic_obs
-                dist = model.dist(obs)
+                shape_ids[t] = sh_t
+                dist = model.dist_from_norm(model.norm(aug_o))
                 action = dist.sample()
                 actions[t] = action
                 log_probs[t] = dist.log_prob(action).sum(-1)
-                values[t] = model.value(critic_obs)
+                values[t] = model.value_from_norm(model.critic_norm(critic_obs), sh_t)
 
                 step_res = env.step(action.clamp(-1.0, 1.0))
                 obs, critic_obs = step_res.obs["policy"], step_res.obs["critic"]
@@ -712,12 +734,16 @@ def train(config: Config, *, budget_s: float, seed: int, out_dir: Path, cache_di
                     future_valid[t] = (1.0 - dones[t : t + h]).prod(0)
 
         batch = steps * n
+        with torch.no_grad():
+            norm_obs_flat = model.norm(aug_observations.reshape(batch, -1))
+            norm_c_obs_flat = model.critic_norm(critic_observations.reshape(batch, -1))
         flat = (
             states.reshape(batch, -1),
             future_states.reshape(batch, -1),
             future_valid.reshape(batch),
-            observations.reshape(batch, -1),
-            critic_observations.reshape(batch, -1),
+            norm_obs_flat,
+            norm_c_obs_flat,
+            shape_ids.reshape(batch),
             actions.reshape(batch, -1),
             log_probs.reshape(batch),
             advantages.reshape(batch),
@@ -729,9 +755,9 @@ def train(config: Config, *, budget_s: float, seed: int, out_dir: Path, cache_di
             perm = torch.randperm(batch, device=dev)
             for i in range(config.minibatches):
                 idx = perm[i * mb_size : (i + 1) * mb_size]
-                st_b, fut_b, fut_v_b, obs_b, c_obs_b, act_b, old_lp_b, adv_b, ret_b = (x[idx] for x in flat)
+                st_b, fut_b, fut_v_b, norm_o_b, norm_c_b, sh_b, act_b, old_lp_b, adv_b, ret_b = (x[idx] for x in flat)
 
-                value_loss = (model.value(c_obs_b) - ret_b).pow(2).mean()
+                value_loss = (model.value_from_norm(norm_c_b, sh_b) - ret_b).pow(2).mean()
                 critic_opt.zero_grad()
                 (config.vf_coef * value_loss).backward()
                 nn.utils.clip_grad_norm_(critic_params, config.max_grad_norm)
@@ -740,7 +766,7 @@ def train(config: Config, *, budget_s: float, seed: int, out_dir: Path, cache_di
                 if in_critic_warmup:
                     continue
 
-                dist, aux = model.dist_and_aux(obs_b)
+                dist, aux = model.dist_and_aux_from_norm(norm_o_b)
                 cur_err = (aux[:, :PRIVILEGED_STATE] - st_b).pow(2).mean(-1)
                 fut_err = (aux[:, PRIVILEGED_STATE:] - fut_b).pow(2).mean(-1)
                 fut_loss = (fut_err * fut_v_b).sum() / fut_v_b.sum().clamp(min=1.0)
@@ -760,7 +786,7 @@ def train(config: Config, *, budget_s: float, seed: int, out_dir: Path, cache_di
                     demo_dist = model.dist(corrupt_bc_obs(demo_p_obs[d_idx], config, prev_mean))
                     bc_loss = F.smooth_l1_loss(demo_dist.loc, demo_acts[d_idx], beta=0.05)
 
-                actor_loss = policy_loss - config.ent_coef * entropy + config.aux_coef * aux_loss + bc_weight * bc_loss
+                actor_loss = policy_loss - cur_ent_coef * entropy + config.aux_coef * aux_loss + bc_weight * bc_loss
                 if not torch.isfinite(actor_loss):
                     raise FloatingPointError("non-finite actor loss")
                 actor_opt.zero_grad()
@@ -770,10 +796,10 @@ def train(config: Config, *, budget_s: float, seed: int, out_dir: Path, cache_di
 
                 with torch.no_grad():
                     kl = ((ratio - 1.0) - log_ratio).mean().item()
-                if kl > 1.5 * desired_kl:
-                    actor_opt.param_groups[0]["lr"] = max(config.lr_bounds[0], actor_opt.param_groups[0]["lr"] / 1.2)
-                elif kl < 0.75 * desired_kl:
-                    actor_opt.param_groups[0]["lr"] = min(max_actor_lr, actor_opt.param_groups[0]["lr"] * 1.2)
+                if kl > 1.5 * cur_desired_kl:
+                    actor_opt.param_groups[0]["lr"] = max(cur_lr_floor, actor_opt.param_groups[0]["lr"] / 1.2)
+                elif kl < 0.75 * cur_desired_kl:
+                    actor_opt.param_groups[0]["lr"] = min(cur_lr_max, actor_opt.param_groups[0]["lr"] * 1.2)
                 kl_sum += kl
                 updates += 1
 
