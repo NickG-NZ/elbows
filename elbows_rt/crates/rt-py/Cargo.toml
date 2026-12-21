@@ -4,7 +4,7 @@ description = "Python bindings for rt-node: the same Node, topics, messages and 
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-license-file.workspace = true
+license = "LicenseRef-MITNC-1.0"  # the repository LICENSE; maturin refuses a license file outside elbows_rt/
 publish.workspace = true
 
 [lib]
