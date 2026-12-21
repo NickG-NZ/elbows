@@ -2,6 +2,14 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-21 — Check recovery all the way to placement
+
+The first SO-101 carry controller kept responding to a cylinder's residual wobble even when the
+arm was well past it. Five of 32 deliveries failed on the first push set despite maintaining grip
+through the carry. Compare the late gripper trajectory to the undisturbed motion, check both jaw
+contacts until planned release and measure the block after withdrawal. Count a brace only alongside
+the delivery result. A block can also slip gradually during a long physical grasp.
+
 ## 2026-12-21 — Score the clone before crediting RL with intervention
 
 The goal-paired clone already made first contact on 127 of 128 threatened rolls and none

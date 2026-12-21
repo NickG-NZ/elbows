@@ -661,6 +661,56 @@ Logs, actor files, replay metrics, trial bundles and selected clips are local un
 cache at `so101-intervention-v1/actors/dapg-s0-5bff04084f.pt`. Two successful opposite-direction
 rolls were selected for the video from 24 separate starts at seed 8740.
 
+### Carrying a block while bracing a tipping cylinder (2026-12-21)
+
+Nick wants the nominal activity to matter on its own, with enough of it left after an interruption to
+see the arm resume. One possible response is to put an object down safely, catch with the gripper and
+regrasp. Another is to keep carrying while bracing with the forearm. The first pilot implements the
+second response. A visible detour alone is fine if both objects end up safe.
+
+**Setup.** [Carry pilot](../../elbows_learn/scripts/so101_reactive_execution/carry.py), MuJoCo CPU at
+50 Hz with the SO-101 desk rig's servo model. One 14.42 s pick, lift, transfer, release and withdrawal.
+The blue block is free throughout, supported by jaw contacts. The green target is 36 cm across the
+table. A lateral velocity change and matching angular velocity start the 30 cm cylinder tipping toward
+the arm during the transfer. The path, geometry and push direction are fixed. Only onset (4.76–5.04 s)
+and speed (0.176–0.220 m/s) vary in the hard trials. Wobbles use 52% of the paired speeds. The still
+controls repeat the same physical start.
+
+**What was learned.** This is a separate feasibility experiment. A servo tracker executes a scripted
+joint plan. A small policy adjusts shoulder pan from 600 ms of privileged cylinder angular velocity
+and the cylinder bearing relative to the shoulder. It has no access to the push schedule or labels.
+The tracker keeps executing the plan during the correction. The 14 weights were fit by cross-entropy
+search with 10 generations of 12 candidates, each facing five shared random pushes and one wobble per
+generation. The objective rewards both outcomes, with partial credit for delivery and low terminal
+tilt and penalties for non-forearm or early contact and sustained correction. The first velocity-only
+prototype kept reacting to small oscillations late in the carry. We added the bearing dependence and
+correction penalty together. Their separate effects have not been isolated.
+
+**Paired check.** Training seed 101, evaluation seed 4099. Success requires both jaws supporting the
+airborne block at each control tick from 3.6 s until the planned opening at 11.72 s, release over
+the target and the block settled on the table within 35 mm of the target. The cylinder must stay below
+45° tilt and finish within 5° of upright without support from the arm. Final checks span 0.5 s.
+Only forearm contact after the disturbance is allowed on the cylinder.
+
+| Controller | Both goals on pushes | Block delivered on pushes | Wobble successes | Still successes |
+| --- | ---: | ---: | ---: | ---: |
+| Servo tracking alone | 6/32 | 32/32 | 32/32 | 32/32 |
+| Same tracker with learned correction | 20/32 | 32/32 | 32/32 | 32/32 |
+
+Both controllers touched all 32 hard pushes with the forearm. The learned correction preserved the
+six baseline successes and saved another 14. Neither touched the cylinder on a wobble or still trial.
+This scene tests how the forearm meets a cylinder already falling into its path. It cannot establish
+whether a policy would choose its forearm over the gripper, find a different contact site, or resume a
+new plan. The rolling-task PPO actor was unchanged.
+
+Reproduce with `uv run python elbows_learn/scripts/so101_reactive_execution/carry_search.py runs/reactive_execution/carry-brace/replay`.
+The checked-in weights are used by default. Add `--train` to refit in a separate output folder.
+The local recordings under `runs/reactive_execution/carry-brace/feedback/` show held-out index 8.
+In `carry-and-brace.mp4` forearm contact ends at 5.10 s, with 31.8 cm to the target and 7.02 s
+until the first loss of bilateral jaw support during release. The gripper stays within 1 cm of its
+undisturbed counterpart after 5.50 s. `matched-push.mp4` shows the same launch with and without
+the correction at half speed. The placement error was 6.8 mm with the correction.
+
 ### From state to learned perception
 
 The intended fast actor is a **visual System 0** in SuperSONIC's terminology for the control layer.
