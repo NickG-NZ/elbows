@@ -31,6 +31,114 @@ from elbows_sim import TaskEnv, make_sim
 PRIVILEGED_STATE = 15  # exact [pos(3), vel(3), 0.1*angvel(3), z_axis(3), x_axis(3)] at critic[:, 54:69]
 ACTION_DIM = task_env.ACTION_DIM
 NUM_SHAPES = len(task_env.RIGHT_SHAPES)
+EXTRA_FEAT_DIM = 30
+SHOULDER_PIVOT_X = 0.0388353
+
+
+def to_env_action(u: Tensor) -> Tensor:
+    """Map latent action u in [-1, 1]^6 to env action, remapping joint 5 onto the usable 0-58 mm jaw range."""
+    u = u.clamp(-1.0, 1.0)
+    act = u.clone()
+    act[..., 5] = 0.57 * u[..., 5] - 0.43
+    return act
+
+
+def _geom_features(
+    gripper: Tensor,
+    pos: Tensor,
+    vel: Tensor,
+    angvel_scaled: Tensor,
+    z_axis: Tensor,
+    x_axis: Tensor,
+    shape_oh: Tensor,
+    hz: Tensor,
+    jvel_scaled: Tensor,
+) -> Tensor:
+    """30 robot-centric radial-frame, keypoint-offset, and task-stage features from state tensors."""
+    rel_obj_x = pos[:, 0] - SHOULDER_PIVOT_X
+    rel_obj_y = pos[:, 1]
+    r_obj = torch.hypot(rel_obj_x, rel_obj_y).clamp(min=1e-4)
+    er_x, er_y = rel_obj_x / r_obj, rel_obj_y / r_obj
+    et_x, et_y = -er_y, er_x
+
+    rel_grip_x = gripper[:, 0] - SHOULDER_PIVOT_X
+    rel_grip_y = gripper[:, 1]
+    r_grip = torch.hypot(rel_grip_x, rel_grip_y).clamp(min=1e-4)
+    d_bearing = torch.atan2(rel_obj_y, rel_obj_x) - torch.atan2(rel_grip_y, rel_grip_x)
+
+    dp = pos - gripper
+    dp_r = dp[:, 0] * er_x + dp[:, 1] * er_y
+    dp_t = dp[:, 0] * et_x + dp[:, 1] * et_y
+    z_r = z_axis[:, 0] * er_x + z_axis[:, 1] * er_y
+    z_t = z_axis[:, 0] * et_x + z_axis[:, 1] * et_y
+    x_r = x_axis[:, 0] * er_x + x_axis[:, 1] * er_y
+    x_t = x_axis[:, 0] * et_x + x_axis[:, 1] * et_y
+
+    top_pt = pos + hz[:, None] * z_axis
+    base_pt = pos - hz[:, None] * z_axis
+    grasp_frac = 0.30 + 0.40 * shape_oh[:, 2] + 0.20 * shape_oh[:, 4]
+    grasp_diff = (pos + (grasp_frac * hz)[:, None] * z_axis) - gripper
+    handle_gap = (pos + 0.043 * x_axis - gripper).norm(dim=-1, keepdim=True)
+
+    return torch.cat(
+        [
+            r_obj[:, None],
+            r_grip[:, None],
+            (r_obj - r_grip)[:, None],
+            d_bearing[:, None],
+            dp_r[:, None],
+            dp_t[:, None],
+            dp[:, 2:3],
+            z_r[:, None],
+            z_t[:, None],
+            x_r[:, None],
+            x_t[:, None],
+            top_pt - gripper,
+            base_pt - gripper,
+            grasp_diff,
+            handle_gap,
+            base_pt[:, 2:3],
+            top_pt[:, 2:3],
+            pos[:, 2:3] - hz[:, None],
+            dp.norm(dim=-1, keepdim=True),
+            grasp_diff.norm(dim=-1, keepdim=True),
+            (10.0 * jvel_scaled).norm(dim=-1, keepdim=True),
+            vel.norm(dim=-1, keepdim=True),
+            (10.0 * angvel_scaled).norm(dim=-1, keepdim=True),
+            (1.0 - z_axis[:, 2:3]).clamp(min=0.0),
+        ],
+        dim=-1,
+    )
+
+
+def featurize_policy(obs: Tensor) -> Tensor:
+    extra = _geom_features(
+        gripper=obs[:, 18:21],
+        pos=obs[:, 21:24],
+        vel=obs[:, 24:27],
+        angvel_scaled=obs[:, 27:30],
+        z_axis=obs[:, 30:33],
+        x_axis=obs[:, 33:36],
+        shape_oh=obs[:, 36:41],
+        hz=0.1 * obs[:, 43],
+        jvel_scaled=obs[:, 6:12],
+    )
+    return torch.cat([obs, extra], dim=-1)
+
+
+def featurize_critic(critic_obs: Tensor) -> Tensor:
+    extra = _geom_features(
+        gripper=critic_obs[:, 18:21],
+        pos=critic_obs[:, 54:57],
+        vel=critic_obs[:, 57:60],
+        angvel_scaled=critic_obs[:, 60:63],
+        z_axis=critic_obs[:, 63:66],
+        x_axis=critic_obs[:, 66:69],
+        shape_oh=critic_obs[:, 73:78],
+        hz=0.1 * critic_obs[:, 71],
+        jvel_scaled=critic_obs[:, 6:12],
+    )
+    return torch.cat([critic_obs, extra], dim=-1)
 
 
 class ShapedRightingTask(task_env.RightingTask):
@@ -195,10 +303,12 @@ def mlp(inputs: int, hidden: tuple[int, ...], outputs: int, out_gain: float) -> 
 class ActorCritic(nn.Module):
     def __init__(self, obs_dim: int, critic_dim: int, act_dim: int, config: Config, init_log_std: float):
         super().__init__()
-        self.norm = RunningNorm(obs_dim)
-        self.critic_norm = RunningNorm(critic_dim)
-        self.actor = mlp(obs_dim, config.actor_hidden, act_dim, out_gain=0.01)
-        self.critic = mlp(critic_dim, config.critic_hidden, NUM_SHAPES, out_gain=1.0)
+        p_dim = obs_dim + EXTRA_FEAT_DIM
+        c_dim = critic_dim + EXTRA_FEAT_DIM
+        self.norm = RunningNorm(p_dim)
+        self.critic_norm = RunningNorm(c_dim)
+        self.actor = mlp(p_dim, config.actor_hidden, act_dim, out_gain=0.01)
+        self.critic = mlp(c_dim, config.critic_hidden, NUM_SHAPES, out_gain=1.0)
         self.log_std_head = nn.Linear(config.actor_hidden[-1], act_dim)
         nn.init.orthogonal_(self.log_std_head.weight, gain=0.01)
         nn.init.constant_(self.log_std_head.bias, init_log_std)
@@ -208,7 +318,7 @@ class ActorCritic(nn.Module):
         self.state_norm = RunningNorm(PRIVILEGED_STATE)
 
     def _actor_features(self, obs: Tensor) -> Tensor:
-        return self.actor[:-1](self.norm(obs))
+        return self.actor[:-1](self.norm(featurize_policy(obs)))
 
     def _std(self, features: Tensor) -> Tensor:
         return self.log_std_head(features).clamp(-4.5, -0.8).exp()
@@ -223,10 +333,10 @@ class ActorCritic(nn.Module):
 
     def value(self, critic_obs: Tensor) -> Tensor:
         shape_id = critic_obs[:, -NUM_SHAPES:].argmax(dim=-1, keepdim=True)
-        return self.critic(self.critic_norm(critic_obs)).gather(-1, shape_id).squeeze(-1)
+        return self.critic(self.critic_norm(featurize_critic(critic_obs))).gather(-1, shape_id).squeeze(-1)
 
     def deterministic(self, obs: Tensor) -> Tensor:
-        return self.actor(self.norm(obs)).clamp(-1.0, 1.0)
+        return to_env_action(self.actor(self.norm(featurize_policy(obs))))
 
 
 class LoadedPolicy:
@@ -275,8 +385,8 @@ def pretrain_bc(model: ActorCritic, demos: dict[str, Tensor], config: Config, de
     n_eps = n_total // ep_steps
 
     states = c_obs[:, task_env.POLICY_DIM : task_env.POLICY_DIM + PRIVILEGED_STATE]
-    model.norm.update(p_obs)
-    model.critic_norm.update(c_obs)
+    model.norm.update(featurize_policy(p_obs))
+    model.critic_norm.update(featurize_critic(c_obs))
     model.state_norm.update(states)
     norm_states = model.state_norm(states)
 
@@ -381,8 +491,8 @@ def train(config: Config, *, budget_s: float, seed: int, out_dir: Path, cache_di
         with torch.no_grad():
             for t in range(steps):
                 if not config.use_dapg:
-                    model.norm.update(obs)
-                model.critic_norm.update(critic_obs)
+                    model.norm.update(featurize_policy(obs))
+                model.critic_norm.update(featurize_critic(critic_obs))
                 raw_state = critic_obs[:, obs_dim : obs_dim + PRIVILEGED_STATE]
                 model.state_norm.update(raw_state)
                 states[t] = model.state_norm(raw_state)
@@ -394,7 +504,7 @@ def train(config: Config, *, budget_s: float, seed: int, out_dir: Path, cache_di
                 log_probs[t] = dist.log_prob(action).sum(-1)
                 values[t] = model.value(critic_obs)
 
-                step_res = env.step(action.clamp(-1.0, 1.0))
+                step_res = env.step(to_env_action(action))
                 obs, critic_obs = step_res.obs["policy"], step_res.obs["critic"]
                 done_mask = step_res.terminated | step_res.truncated
                 timeout = step_res.truncated & ~step_res.terminated
