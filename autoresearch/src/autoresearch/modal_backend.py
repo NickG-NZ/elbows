@@ -16,7 +16,14 @@ HOLDOUT_SECRET = "autoresearch-holdout"
 PACKAGES_DIR = "/opt/packages"
 
 
-def run(task: Task, profile: Profile, payload: bytes) -> Outcome:
+def run(
+    task: Task,
+    profile: Profile,
+    payload: bytes,
+    *,
+    run_id: str | None = None,
+    store_on_volume: bool = False,
+) -> Outcome:
     import modal
 
     image = (
@@ -40,11 +47,22 @@ def run(task: Task, profile: Profile, payload: bytes) -> Outcome:
         secrets=secrets,
         serialized=True,
     )
-    def remote(payload: bytes, train_cmd: str, eval_cmd: str, budget_s: int, timeout_s: int, seed: int) -> dict:
+    def remote(
+        payload: bytes,
+        task_name: str,
+        train_cmd: str,
+        eval_cmd: str,
+        budget_s: int,
+        timeout_s: int,
+        seed: int,
+        run_id: str | None,
+        store_on_volume: bool,
+    ) -> dict:
         import dataclasses
         import io
         import os
         import tarfile
+        from pathlib import Path
 
         from autoresearch.runner import execute
 
@@ -55,6 +73,12 @@ def run(task: Task, profile: Profile, payload: bytes) -> Outcome:
         out = execute(
             "/root/task", train_cmd, eval_cmd, budget_s, timeout_s, 1, "/cache", salt, wrap=[], first_seed=seed
         )
+        if store_on_volume and run_id and out.artifacts:
+            for s, files in out.artifacts.items():
+                dest = Path("/cache/artifacts") / task_name / run_id / f"seed_{s}"
+                dest.mkdir(parents=True, exist_ok=True)
+                for name, data in files.items():
+                    (dest / name).write_bytes(data)
         volume.commit()
         return dataclasses.asdict(out)
 
@@ -62,7 +86,17 @@ def run(task: Task, profile: Profile, payload: bytes) -> Outcome:
     # connection (a laptop lane); the results are collected once the connection comes back.
     with app.run(detach=True):
         calls = [
-            remote.spawn(payload, task.train_cmd, task.eval_cmd, profile.budget_s, profile.timeout_s, seed)
+            remote.spawn(
+                payload,
+                task.name,
+                task.train_cmd,
+                task.eval_cmd,
+                profile.budget_s,
+                profile.timeout_s,
+                seed,
+                run_id,
+                store_on_volume,
+            )
             for seed in range(profile.seeds)
         ]
         outcomes = [Outcome(**wait_for(call)) for call in calls]

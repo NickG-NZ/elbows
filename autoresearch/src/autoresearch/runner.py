@@ -24,6 +24,7 @@ from pathlib import Path
 
 METRIC_RE = re.compile(r"^METRIC\s+([A-Za-z0-9_.-]+)=([-+0-9.eE]+|nan|inf|-inf)\s*$", re.MULTILINE)
 SKIP = {"artifacts", ".venv", "__pycache__", "run.log", ".ruff_cache"}
+ARTIFACT_FILES = ("policy.pt", "examples.json")
 
 
 @dataclass
@@ -36,6 +37,12 @@ class Outcome:
     # Learning curve: per seed, a list of {"minute": m, <metric>: value, ...} from the checkpoints train.py saved in
     # $AR_OUT_DIR/checkpoints/ (policy_tMMM.pt), each scored on CURVE_EPISODES visible starts.
     curve: list[list[dict[str, float]]] = field(default_factory=list)
+    # Per-seed saved outputs from $AR_OUT_DIR (policy.pt and optional eval examples.json).
+    artifacts: dict[int, dict[str, bytes]] = field(default_factory=dict)
+
+
+def _collect_artifacts(out_dir: Path) -> dict[str, bytes]:
+    return {name: path.read_bytes() for name in ARTIFACT_FILES if (path := out_dir / name).is_file()}
 
 
 CHECKPOINT_RE = re.compile(r"policy_t(\d+)\.pt$")
@@ -111,12 +118,15 @@ def execute(
     visible: list[dict[str, float]] = []
     hidden: list[dict[str, float]] = []
     curves: list[list[dict[str, float]]] = []
+    artifacts: dict[int, dict[str, bytes]] = {}
     out_dir = Path(task_dir) / "artifacts"
     base_env = {k: v for k, v in os.environ.items() if k not in ("AR_HOLDOUT_SALT", "AR_HIDDEN_METRICS_FILE")}
 
     for seed in range(first_seed, first_seed + seeds):
         out_dir.mkdir(parents=True, exist_ok=True)
         shutil.rmtree(out_dir / "checkpoints", ignore_errors=True)  # another seed's
+        for name in ARTIFACT_FILES:
+            (out_dir / name).unlink(missing_ok=True)
         env = {
             **base_env,
             "AR_SEED": str(seed),
@@ -148,17 +158,26 @@ def execute(
             except subprocess.TimeoutExpired as e:
                 out = e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
                 log_parts.append(out + f"\n!!! {name} exceeded {limit}s, killed\n")
-                return Outcome("timeout", seconds=time.time() - t0, log="".join(log_parts))
+                if seed_files := _collect_artifacts(out_dir):
+                    artifacts[seed] = seed_files
+                Path(hidden_path).unlink(missing_ok=True)
+                return Outcome("timeout", seconds=time.time() - t0, log="".join(log_parts), artifacts=artifacts)
             log_parts.append(p.stdout)
             if p.returncode != 0:
                 log_parts.append(f"\n!!! {name} exited {p.returncode}\n")
-                return Outcome("crash", seconds=time.time() - t0, log="".join(log_parts))
+                if seed_files := _collect_artifacts(out_dir):
+                    artifacts[seed] = seed_files
+                Path(hidden_path).unlink(missing_ok=True)
+                return Outcome("crash", seconds=time.time() - t0, log="".join(log_parts), artifacts=artifacts)
             if name == "eval":
                 stdout = p.stdout
+        if seed_files := _collect_artifacts(out_dir):
+            artifacts[seed] = seed_files
         m = {k: float(v) for k, v in METRIC_RE.findall(stdout)}
         if not m:
             log_parts.append("\n!!! eval printed no METRIC lines\n")
-            return Outcome("crash", seconds=time.time() - t0, log="".join(log_parts))
+            Path(hidden_path).unlink(missing_ok=True)
+            return Outcome("crash", seconds=time.time() - t0, log="".join(log_parts), artifacts=artifacts)
         visible.append(m)
         curves.append(_curve(task_dir, eval_cmd, env, wrap, out_dir, log_parts))
         try:
@@ -175,6 +194,7 @@ def execute(
         seconds=time.time() - t0,
         log="".join(log_parts),
         curve=curves,
+        artifacts=artifacts,
     )
 
 
@@ -183,9 +203,10 @@ def combine(outcomes: list[Outcome]) -> Outcome:
     across seeds (with `_std` entries), as `execute` reports several seeds."""
     log = "".join(o.log for o in outcomes)
     seconds = max(o.seconds for o in outcomes)
+    artifacts = {seed: files for o in outcomes for seed, files in o.artifacts.items()}
     for outcome in outcomes:
         if outcome.status != "ok":
-            return Outcome(outcome.status, seconds=seconds, log=log)
+            return Outcome(outcome.status, seconds=seconds, log=log, artifacts=artifacts)
     hidden = [o.hidden for o in outcomes if o.hidden]
     return Outcome(
         "ok",
@@ -194,6 +215,7 @@ def combine(outcomes: list[Outcome]) -> Outcome:
         seconds=seconds,
         log=log,
         curve=[seed_curve for o in outcomes for seed_curve in o.curve],
+        artifacts=artifacts,
     )
 
 

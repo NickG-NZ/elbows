@@ -37,6 +37,9 @@ from elbows_sim.core.sim import Sim
 from elbows_sim.core.spec import TensorSpec
 from elbows_sim.tasks.pose import GRIPPER_FRAME
 from elbows_sim.tasks.so101_catch_roll import (
+    GRIPPER_BODIES,
+    LOW_TABLE_FRICTION,
+    TABLE,
     TABLE_X,
     TABLE_Y,
     RandomisationConfig,
@@ -550,3 +553,244 @@ def make_env(num_envs: int, seed: int, task_kwargs: dict | None = None, backend:
 
 def eval_task_kwargs() -> dict:
     return {**TASK_KWARGS, "righting": dataclasses.replace(TASK_KWARGS["righting"], shape_weights=EVAL_WEIGHTS)}
+
+
+class _ResetRecorder:
+    """Transparent Sim proxy used only during `reset_and_record` to capture domain-randomisation draws."""
+
+    def __init__(self, sim: Sim, num_envs: int, robot_link0: str):
+        self._sim = sim
+        self._n = num_envs
+        self._robot_link0 = robot_link0
+        self.hollowness = torch.zeros(num_envs)
+        self.action_delay: Tensor | None = None
+        self.servo_frequency_scale: Tensor | None = None
+        self.servo_damping_scale: Tensor | None = None
+        self.object_friction: Tensor | None = None
+        self.robot_friction: Tensor | None = None
+        self.gripper_timeconst: Tensor | None = None
+        self.contact_dampratio: Tensor | None = None
+
+    def __getattr__(self, name: str):
+        return getattr(self._sim, name)
+
+    def set_body_size_and_mass(
+        self, name: str, env_ids: Tensor, size: Tensor, mass: Tensor, hollowness: Tensor | None = None
+    ) -> None:
+        self._sim.set_body_size_and_mass(name, env_ids, size, mass, hollowness)
+        if name == "object" and hollowness is not None:
+            self.hollowness[env_ids.detach().cpu()] = hollowness.detach().cpu()
+
+    def set_action_delay(self, env_ids: Tensor, delay: Tensor) -> None:
+        self._sim.set_action_delay(env_ids, delay)
+        if self.action_delay is None:
+            self.action_delay = torch.zeros(self._n)
+        self.action_delay[env_ids.detach().cpu()] = delay.detach().cpu()
+
+    def set_servo_response_scale(self, env_ids: Tensor, frequency: Tensor, damping: Tensor) -> None:
+        self._sim.set_servo_response_scale(env_ids, frequency, damping)
+        if self.servo_frequency_scale is None:
+            self.servo_frequency_scale = torch.ones(self._n, frequency.shape[-1])
+            self.servo_damping_scale = torch.ones(self._n, damping.shape[-1])
+        ids = env_ids.detach().cpu()
+        self.servo_frequency_scale[ids] = frequency.detach().cpu()
+        self.servo_damping_scale[ids] = damping.detach().cpu()
+
+    def set_contact_properties(
+        self,
+        name: str,
+        env_ids: Tensor,
+        friction: Tensor | None = None,
+        timeconst: Tensor | None = None,
+        dampratio: Tensor | None = None,
+    ) -> None:
+        self._sim.set_contact_properties(name, env_ids, friction=friction, timeconst=timeconst, dampratio=dampratio)
+        ids = env_ids.detach().cpu()
+        if friction is not None:
+            if name == RIGHT_BODIES[0]:
+                if self.object_friction is None:
+                    self.object_friction = torch.zeros(self._n, 3)
+                self.object_friction[ids] = friction.detach().cpu()
+            elif name == self._robot_link0:
+                if self.robot_friction is None:
+                    self.robot_friction = torch.zeros(self._n)
+                self.robot_friction[ids] = friction[:, 0].detach().cpu()
+        if timeconst is not None and name == GRIPPER_BODIES[0]:
+            if self.gripper_timeconst is None:
+                self.gripper_timeconst = torch.zeros(self._n)
+            self.gripper_timeconst[ids] = timeconst.detach().cpu()
+        if dampratio is not None and name == TABLE:
+            if self.contact_dampratio is None:
+                self.contact_dampratio = torch.zeros(self._n)
+            self.contact_dampratio[ids] = dampratio.detach().cpu()
+
+
+def reset_and_record(env: TaskEnv, seed: int) -> tuple[dict[str, Tensor], dict[str, Tensor | None]]:
+    """Reset `env` with `seed` (exact same RNG stream as `env.reset(seed=seed)`) and snapshot every per-episode
+    config on CPU so successful eval episodes can be saved and replayed locally without allocating all worlds."""
+    task = env.task
+    if not isinstance(task, RightingTask):
+        raise TypeError(f"expected RightingTask, got {type(task).__name__}")
+    raw_sim = env.sim
+    recorder = _ResetRecorder(raw_sim, env.num_envs, task.robot_links[0])
+    env.sim = recorder  # type: ignore[assignment]
+    try:
+        obs = env.reset(seed=seed)
+    finally:
+        env.sim = raw_sim
+    snapshot: dict[str, Tensor | None] = {
+        "shape": task.shape.detach().cpu(),
+        "half_extents": task.half_extents.detach().cpu(),
+        "grasp_dims": task.grasp_dims.detach().cpu(),
+        "mass": task.mass.detach().cpu(),
+        "hollowness": recorder.hollowness,
+        "object_state": task.object_state(raw_sim).detach().cpu(),
+        "joint_pos": raw_sim.joint_pos().detach().cpu(),
+        "observed_half_extents": task.observed_half_extents.detach().cpu(),
+        "observed_grasp_dims": task.observed_grasp_dims.detach().cpu(),
+        "observed_mass": task.observed_mass.detach().cpu(),
+        "observed_joint_offset": task.observed_joint_offset.detach().cpu(),
+        "object_delay": task.object_delay.detach().cpu(),
+        "action_delay": recorder.action_delay,
+        "servo_frequency_scale": recorder.servo_frequency_scale,
+        "servo_damping_scale": recorder.servo_damping_scale,
+        "object_friction": recorder.object_friction,
+        "robot_friction": recorder.robot_friction,
+        "gripper_timeconst": recorder.gripper_timeconst,
+        "contact_dampratio": recorder.contact_dampratio,
+    }
+    return obs, snapshot
+
+
+def extract_episode_config(
+    snapshot: dict[str, Tensor | None], env_id: int, *, outcome: dict[str, float] | None = None
+) -> dict:
+    """Serialize one episode's initial state and randomisation parameters from a `reset_and_record` snapshot."""
+    shape_idx = int(snapshot["shape"][env_id].item())  # type: ignore[index]
+    cfg: dict = {
+        "env_id": int(env_id),
+        "shape": shape_idx,
+        "shape_name": RIGHT_SHAPES[shape_idx],
+        "half_extents": [float(v) for v in snapshot["half_extents"][env_id].tolist()],  # type: ignore[index]
+        "grasp_dims": [float(v) for v in snapshot["grasp_dims"][env_id].tolist()],  # type: ignore[index]
+        "mass": float(snapshot["mass"][env_id].item()),  # type: ignore[index]
+        "hollowness": float(snapshot["hollowness"][env_id].item()),  # type: ignore[index]
+        "object_state": [float(v) for v in snapshot["object_state"][env_id].tolist()],  # type: ignore[index]
+        "joint_pos": [float(v) for v in snapshot["joint_pos"][env_id].tolist()],  # type: ignore[index]
+        "observed_half_extents": [float(v) for v in snapshot["observed_half_extents"][env_id].tolist()],  # type: ignore[index]
+        "observed_grasp_dims": [float(v) for v in snapshot["observed_grasp_dims"][env_id].tolist()],  # type: ignore[index]
+        "observed_mass": float(snapshot["observed_mass"][env_id].item()),  # type: ignore[index]
+        "observed_joint_offset": [float(v) for v in snapshot["observed_joint_offset"][env_id].tolist()],  # type: ignore[index]
+        "object_delay": int(snapshot["object_delay"][env_id].item()),  # type: ignore[index]
+    }
+    for key in ("action_delay", "robot_friction", "gripper_timeconst", "contact_dampratio"):
+        tensor = snapshot.get(key)
+        if tensor is not None:
+            cfg[key] = float(tensor[env_id].item())
+    for key in ("servo_frequency_scale", "servo_damping_scale", "object_friction"):
+        tensor = snapshot.get(key)
+        if tensor is not None:
+            cfg[key] = [float(v) for v in tensor[env_id].tolist()]
+    if outcome is not None:
+        cfg["outcome"] = outcome
+    return cfg
+
+
+def apply_episode_configs(env: TaskEnv, configs: list[dict]) -> dict[str, Tensor]:
+    """Restore recorded episode configs into `env` for fast local replay/rendering."""
+    task = env.task
+    if not isinstance(task, RightingTask):
+        raise TypeError(f"expected RightingTask, got {type(task).__name__}")
+    n = len(configs)
+    if n == 0 or n > env.num_envs:
+        raise ValueError(f"expected 1..{env.num_envs} episode configs, got {n}")
+    sim = env.sim
+    env_ids = torch.arange(n, device=env.device)
+    sim.reset(env_ids)
+
+    shape = torch.tensor([int(c["shape"]) for c in configs], dtype=torch.long)
+    half_extents = torch.tensor([c["half_extents"] for c in configs], dtype=torch.float32)
+    grasp_dims = torch.tensor([c["grasp_dims"] for c in configs], dtype=torch.float32)
+    mass = torch.tensor([float(c["mass"]) for c in configs], dtype=torch.float32)
+    hollowness = torch.tensor([float(c.get("hollowness", 0.0)) for c in configs], dtype=torch.float32)
+    obj_state = torch.tensor([c["object_state"] for c in configs], dtype=torch.float32)
+    joint_pos = torch.tensor([c["joint_pos"] for c in configs], dtype=torch.float32)
+
+    for kind in range(len(RIGHT_SHAPES)):
+        group = (shape == kind).nonzero().squeeze(-1)
+        if len(group) == 0:
+            continue
+        ids = env_ids[group.to(env.device)]
+        if kind == CYLINDER:
+            size_g = torch.stack([half_extents[group, 0], half_extents[group, 2], torch.zeros(len(group))], dim=-1)
+            sim.set_body_size_and_mass(
+                "object", ids, size_g.to(sim.device), mass[group].to(sim.device), hollowness[group].to(sim.device)
+            )
+        elif kind == BOX:
+            sim.set_body_size_and_mass(
+                "object_box", ids, half_extents[group].to(sim.device), mass[group].to(sim.device)
+            )
+        task._write_body_state(sim, RIGHT_BODIES[kind], ids, obj_state[group])
+
+    task.object_shape[env_ids] = torch.stack([half_extents[:, 0], half_extents[:, 2], mass], dim=-1).to(task.device)
+    q = joint_pos.to(sim.device)
+    sim.set_joint_state(env_ids, q, torch.zeros_like(q))
+    task.previous_action[env_ids] = sim.action_of(q)
+    task.approach_potential[env_ids] = math.nan
+
+    if all("action_delay" in c for c in configs):
+        delay = torch.tensor([float(c["action_delay"]) for c in configs], dtype=torch.float32, device=sim.device)
+        sim.set_action_delay(env_ids, delay)
+    if all("object_delay" in c for c in configs):
+        task.object_delay[env_ids] = torch.tensor(
+            [int(c["object_delay"]) for c in configs], dtype=torch.long, device=task.device
+        )
+    if all("servo_frequency_scale" in c and "servo_damping_scale" in c for c in configs):
+        freq = torch.tensor([c["servo_frequency_scale"] for c in configs], dtype=torch.float32, device=sim.device)
+        damp = torch.tensor([c["servo_damping_scale"] for c in configs], dtype=torch.float32, device=sim.device)
+        sim.set_servo_response_scale(env_ids, freq, damp)
+    if all("observed_joint_offset" in c for c in configs):
+        task.observed_joint_offset[env_ids] = torch.tensor(
+            [c["observed_joint_offset"] for c in configs], dtype=torch.float32, device=task.device
+        )
+    has_obj_fric = all("object_friction" in c for c in configs)
+    has_rob_fric = all("robot_friction" in c for c in configs)
+    if has_obj_fric or has_rob_fric:
+        table = torch.tensor(LOW_TABLE_FRICTION, dtype=torch.float32, device=sim.device).expand(n, 3)
+        sim.set_contact_properties(TABLE, env_ids, friction=table)
+    if has_obj_fric:
+        obj_fric = torch.tensor([c["object_friction"] for c in configs], dtype=torch.float32, device=sim.device)
+        for name in task.object_bodies:
+            sim.set_contact_properties(name, env_ids, friction=obj_fric)
+    if has_rob_fric:
+        rob_s = torch.tensor([float(c["robot_friction"]) for c in configs], dtype=torch.float32, device=sim.device)
+        rob_fric = torch.stack([rob_s, torch.zeros_like(rob_s), torch.zeros_like(rob_s)], dim=-1)
+        for link in task.robot_links:
+            sim.set_contact_properties(link, env_ids, friction=rob_fric)
+    if all("gripper_timeconst" in c for c in configs):
+        tc = torch.tensor([float(c["gripper_timeconst"]) for c in configs], dtype=torch.float32, device=sim.device)
+        for body in GRIPPER_BODIES:
+            sim.set_contact_properties(body, env_ids, timeconst=tc)
+    if all("contact_dampratio" in c for c in configs):
+        dr = torch.tensor([float(c["contact_dampratio"]) for c in configs], dtype=torch.float32, device=sim.device)
+        for name in (*task.object_bodies, TABLE, *task.robot_links):
+            sim.set_contact_properties(name, env_ids, dampratio=dr)
+
+    task.shape[env_ids] = shape.to(task.device)
+    task.half_extents[env_ids] = half_extents.to(task.device)
+    task.grasp_dims[env_ids] = grasp_dims.to(task.device)
+    task.mass[env_ids] = mass.to(task.device)
+    task.observed_half_extents[env_ids] = torch.tensor(
+        [c.get("observed_half_extents", c["half_extents"]) for c in configs], dtype=torch.float32, device=task.device
+    )
+    task.observed_grasp_dims[env_ids] = torch.tensor(
+        [c.get("observed_grasp_dims", c["grasp_dims"]) for c in configs], dtype=torch.float32, device=task.device
+    )
+    task.observed_mass[env_ids] = torch.tensor(
+        [float(c.get("observed_mass", 0.0)) for c in configs], dtype=torch.float32, device=task.device
+    )
+    task.touched[env_ids] = False
+    task.object_history[:, env_ids] = task.object_state(sim)[env_ids]
+    env.episode_len[env_ids] = 0
+    env.episode_return[env_ids] = 0.0
+    return task.observe(sim)

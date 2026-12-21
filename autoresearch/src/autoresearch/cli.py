@@ -9,7 +9,8 @@ import sys
 from pathlib import Path
 
 from . import runner
-from .ledger import Ledger
+from .artifacts import ArtifactStore
+from .ledger import Ledger, new_id
 from .task import REPO_ROOT, Task, list_tasks
 
 
@@ -71,11 +72,15 @@ def cmd_run(a: argparse.Namespace) -> int:
         )
         return 3
 
+    run_id = new_id()
+    store_on_volume = backend == "modal" and ledger.backend == "modal"
     if backend == "modal":
         from . import modal_backend
 
         try:
-            out = modal_backend.run(task, profile, runner.bundle(task.dir))
+            out = modal_backend.run(
+                task, profile, runner.bundle(task.dir), run_id=run_id, store_on_volume=store_on_volume
+            )
         except Exception as e:  # noqa: BLE001 - infra failures are logged separately from research failures
             out = runner.Outcome("infra", log=f"modal error: {e!r}")
     else:
@@ -107,20 +112,38 @@ def cmd_run(a: argparse.Namespace) -> int:
         status = a.profile
     else:
         status = "keep" if task.better(value, prev_v) else "discard"
-    rec = ledger.append(
-        {
+
+    store = ArtifactStore(task.name, ledger.backend)
+    saved_ref = store.save(
+        run_id,
+        out.artifacts,
+        meta={
             **base,
+            "id": run_id,
             "status": status,
             "metrics": out.metrics,
-            "hidden": out.hidden,
-            "curve": out.curve,
             "seconds": round(out.seconds, 1),
-        }
+        },
+        already_on_volume=store_on_volume,
     )
+    record_fields = {
+        **base,
+        "id": run_id,
+        "status": status,
+        "metrics": out.metrics,
+        "hidden": out.hidden,
+        "curve": out.curve,
+        "seconds": round(out.seconds, 1),
+    }
+    if saved_ref is not None:
+        record_fields["artifacts"] = saved_ref
+    rec = ledger.append(record_fields)
 
     glob = ledger.best(task.metric, task.goal, setting=setting)
     print(f"run {rec['id']}  task={task.name} lane={lane} commit={commit} profile={a.profile} backend={backend}")
     print("  " + "  ".join(f"{k}={fmt(v)}" for k, v in out.metrics.items()) or "  (no metrics)")
+    if saved_ref is not None:
+        print(f"  artifacts: {saved_ref}")
     for seed, points in enumerate(out.curve):
         if points:
             curve = "  ".join(f"{p['minute']:.0f}m {fmt(p.get(task.metric))}" for p in points)
@@ -203,6 +226,27 @@ def cmd_lock(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_prune(a: argparse.Namespace) -> int:
+    task = Task.load(a.task)
+    ledger = Ledger(task.name)
+    store = ArtifactStore(task.name, ledger.backend)
+    res = store.prune(
+        ledger,
+        metric=task.metric,
+        goal=task.goal,
+        best_only=a.best_only,
+        lane=a.lane,
+        dry_run=a.dry_run,
+    )
+    verb = "would remove" if a.dry_run else "removed"
+    for run_id, status, commit, size in res.removed:
+        mb = size / (1024 * 1024)
+        print(f"  {verb} {run_id}  status={status} commit={commit} ({mb:.2f} MB)")
+    total_mb = res.bytes_freed / (1024 * 1024)
+    print(f"{verb} {len(res.removed)} run(s) ({total_mb:.2f} MB), kept {len(res.kept)}")
+    return 0
+
+
 def cmd_tasks(_: argparse.Namespace) -> int:
     for name in list_tasks():
         t = Task.load(name)
@@ -245,6 +289,15 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("lock", help="(human) record hashes of frozen files")
     s.add_argument("task")
     s.set_defaults(fn=cmd_lock)
+
+    s = sub.add_parser("prune", help="delete stored policies for discarded/failed runs")
+    s.add_argument("task")
+    s.add_argument(
+        "--best-only", action="store_true", help="also remove superseded kept runs, keeping each lane's best"
+    )
+    s.add_argument("--lane", help="only prune runs from this lane")
+    s.add_argument("--dry-run", action="store_true", help="show what would be removed without deleting anything")
+    s.set_defaults(fn=cmd_prune)
 
     sub.add_parser("tasks", help="list tasks").set_defaults(fn=cmd_tasks)
 

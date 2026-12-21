@@ -9,6 +9,7 @@ __pycache__/
 *.env.save
 .DS_Store
 # autoresearch
+autoresearch/.artifacts/
 autoresearch/.ledger/
 autoresearch/.worktrees/
 autoresearch/tasks/*/artifacts/

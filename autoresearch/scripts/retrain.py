@@ -22,7 +22,7 @@ PACKAGES_DIR = "/opt/packages"
 CACHE_VOLUME = "autoresearch-cache"
 
 
-def task_archive(task_name: str, commit: str) -> bytes:
+def task_archive(task_name: str, commit: str, *, overlay_frozen: list[str] = ()) -> bytes:
     """The task directory at `commit`, as a gzipped tar rooted at the task directory."""
     archive = subprocess.run(
         ["git", "archive", "--format=tar", f"{commit}:autoresearch/tasks/{task_name}"],
@@ -30,10 +30,18 @@ def task_archive(task_name: str, commit: str) -> bytes:
         check=True,
         capture_output=True,
     ).stdout
+    task_dir = REPO_ROOT / "autoresearch" / "tasks" / task_name
+    overrides = set(overlay_frozen)
     buffer = io.BytesIO()
     with tarfile.open(fileobj=io.BytesIO(archive)) as source, tarfile.open(fileobj=buffer, mode="w:gz") as target:
         for member in source.getmembers():
+            if member.name in overrides:
+                continue
             target.addfile(member, source.extractfile(member) if member.isfile() else None)
+        for rel in sorted(overrides):
+            path = task_dir / rel
+            if path.is_file():
+                target.add(path, arcname=rel)
     return buffer.getvalue()
 
 
@@ -44,6 +52,11 @@ def main() -> None:
     parser.add_argument("out_dir", type=Path)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--budget-s", type=int, default=2400)
+    parser.add_argument(
+        "--use-current-eval",
+        action="store_true",
+        help="overlay current working tree's frozen files (e.g. eval.py/env.py) when retraining older commits",
+    )
     args = parser.parse_args()
 
     task = Task.load(args.task)
@@ -61,7 +74,9 @@ def main() -> None:
     @app.function(
         image=image, gpu=task.compute.gpu, timeout=args.budget_s + 1800, volumes={"/cache": volume}, serialized=True
     )
-    def train(payload: bytes, train_cmd: str, eval_cmd: str, seed: int, budget_s: int) -> tuple[bytes, str]:
+    def train(
+        payload: bytes, train_cmd: str, eval_cmd: str, seed: int, budget_s: int
+    ) -> tuple[bytes, bytes | None, str]:
         import os
 
         os.makedirs("/root/task/artifacts", exist_ok=True)
@@ -84,16 +99,23 @@ def main() -> None:
             if step.returncode:
                 raise RuntimeError(f"{cmd} failed:\n{log[-4000:]}")
         volume.commit()
-        return Path("/root/task/artifacts/policy.pt").read_bytes(), log
+        examples_path = Path("/root/task/artifacts/examples.json")
+        examples = examples_path.read_bytes() if examples_path.is_file() else None
+        return Path("/root/task/artifacts/policy.pt").read_bytes(), examples, log
 
-    payload = task_archive(args.task, args.commit)
+    overlay = task.frozen if args.use_current_eval else ()
+    payload = task_archive(args.task, args.commit, overlay_frozen=overlay)
     with modal.enable_output(), app.run(detach=True):
-        policy, log = train.remote(payload, task.train_cmd, task.eval_cmd, args.seed, args.budget_s)
+        policy, examples, log = train.remote(payload, task.train_cmd, task.eval_cmd, args.seed, args.budget_s)
     args.out_dir.mkdir(parents=True, exist_ok=True)
     (args.out_dir / "policy.pt").write_bytes(policy)
+    if examples is not None:
+        (args.out_dir / "examples.json").write_bytes(examples)
     (args.out_dir / "train.log").write_text(log)
     print(log[-2000:])
     print(f"wrote {args.out_dir / 'policy.pt'}")
+    if examples is not None:
+        print(f"wrote {args.out_dir / 'examples.json'}")
 
 
 if __name__ == "__main__":
