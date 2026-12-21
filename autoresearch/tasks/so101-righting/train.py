@@ -35,6 +35,67 @@ from elbows_sim import TaskEnv, make_sim
 
 PRIVILEGED_STATE = 15  # exact [pos(3), vel(3), 0.1*angvel(3), z_axis(3), x_axis(3)] at critic[:, 54:69]
 ACTION_DIM = task_env.ACTION_DIM
+NUM_SHAPES = len(task_env.RIGHT_SHAPES)
+SHOULDER_X = 0.0388353
+AUG_DIM = 82  # 51 non-zero policy features + 31 robot-centric geometric & stillness features
+
+
+def augment_obs(obs: Tensor) -> Tensor:
+    """Deterministic robot-centric geometric & stillness features from 54-D policy obs -> 82-D."""
+    grip = obs[:, 18:21]
+    pos = obs[:, 21:24]
+    linvel = obs[:, 24:27]
+    angvel10 = obs[:, 27:30]
+    z_ax = obs[:, 30:33]
+    x_ax = obs[:, 33:36]
+    hz = 0.1 * obs[:, 43:44]
+    dp = obs[:, 48:51]
+
+    rel_x = pos[:, 0:1] - SHOULDER_X
+    rel_y = pos[:, 1:2]
+    r_obj = torch.sqrt(rel_x * rel_x + rel_y * rel_y + 1e-8)
+    rx, ry = rel_x / r_obj, rel_y / r_obj
+    r_grip = torch.sqrt((grip[:, 0:1] - SHOULDER_X) ** 2 + grip[:, 1:2] ** 2 + 1e-8)
+
+    def proj_rt(v: Tensor) -> Tensor:
+        return torch.cat([v[:, 0:1] * rx + v[:, 1:2] * ry, -v[:, 0:1] * ry + v[:, 1:2] * rx], dim=-1)
+
+    base_err = pos[:, 2:3] - hz
+    top_vec = pos + (0.35 * hz) * z_ax - grip
+    handle_vec = pos + 0.043 * x_ax - grip
+    grip_dist = dp.norm(dim=-1, keepdim=True)
+    top_dist = top_vec.norm(dim=-1, keepdim=True)
+    arm_speed = obs[:, 6:12].norm(dim=-1, keepdim=True)
+    obj_speed = linvel.norm(dim=-1, keepdim=True)
+    obj_ang_speed = angvel10.norm(dim=-1, keepdim=True)
+    upright_err = 1.0 - z_ax[:, 2:3]
+
+    return torch.cat(
+        [
+            obs[:, :51],
+            proj_rt(dp),
+            proj_rt(z_ax),
+            proj_rt(x_ax),
+            proj_rt(linvel),
+            proj_rt(angvel10),
+            proj_rt(top_vec),
+            proj_rt(handle_vec),
+            base_err,
+            top_vec,
+            handle_vec,
+            grip_dist,
+            top_dist,
+            r_obj,
+            r_grip,
+            rx,
+            ry,
+            arm_speed,
+            obj_speed,
+            obj_ang_speed,
+            upright_err,
+        ],
+        dim=-1,
+    )
 
 
 def _mat_to_quat(rot: Tensor) -> Tensor:
@@ -309,7 +370,7 @@ class Config:
     clip: float = 0.2
     lr: float = 1e-3
     desired_kl: float = 0.01
-    lr_bounds: tuple[float, float] = (1e-5, 5e-3)
+    lr_bounds: tuple[float, float] = (4e-5, 5e-3)
     ent_coef: float = 0.0002
     vf_coef: float = 0.5
     max_grad_norm: float = 0.5
@@ -328,7 +389,7 @@ class Config:
     bc_prev_noise: float = 0.25
     bc_joint_noise: float = 0.015
     dapg_init_log_std: float = -1.6
-    dapg_desired_kl: float = 0.015
+    dapg_desired_kl: float = 0.020
     dapg_max_actor_lr: float = 1e-3
     critic_warmup_iters: int = 20
     dapg_bc_coef: float = 0.10
@@ -380,10 +441,10 @@ def mlp(inputs: int, hidden: tuple[int, ...], outputs: int, out_gain: float) -> 
 class ActorCritic(nn.Module):
     def __init__(self, obs_dim: int, critic_dim: int, act_dim: int, config: Config, init_log_std: float):
         super().__init__()
-        self.norm = RunningNorm(obs_dim)
+        self.norm = RunningNorm(AUG_DIM)
         self.critic_norm = RunningNorm(critic_dim)
-        self.actor = mlp(obs_dim, config.actor_hidden, act_dim, out_gain=0.01)
-        self.critic = mlp(critic_dim, config.critic_hidden, 1, out_gain=1.0)
+        self.actor = mlp(AUG_DIM, config.actor_hidden, act_dim, out_gain=0.01)
+        self.critic = mlp(critic_dim, config.critic_hidden, NUM_SHAPES, out_gain=1.0)
         self.log_std_head = nn.Linear(config.actor_hidden[-1], act_dim)
         nn.init.orthogonal_(self.log_std_head.weight, gain=0.01)
         nn.init.constant_(self.log_std_head.bias, init_log_std)
@@ -393,10 +454,10 @@ class ActorCritic(nn.Module):
         self.state_norm = RunningNorm(PRIVILEGED_STATE)
 
     def _actor_features(self, obs: Tensor) -> Tensor:
-        return self.actor[:-1](self.norm(obs))
+        return self.actor[:-1](self.norm(augment_obs(obs)))
 
     def _std(self, features: Tensor) -> Tensor:
-        return self.log_std_head(features).clamp(-4.5, -0.3).exp()
+        return self.log_std_head(features).clamp(-4.5, -0.8).exp()
 
     def dist(self, obs: Tensor) -> torch.distributions.Normal:
         features = self._actor_features(obs)
@@ -407,10 +468,11 @@ class ActorCritic(nn.Module):
         return torch.distributions.Normal(self.actor[-1](features), self._std(features)), self.aux_head(features)
 
     def value(self, critic_obs: Tensor) -> Tensor:
-        return self.critic(self.critic_norm(critic_obs)).squeeze(-1)
+        shape_idx = critic_obs[:, -NUM_SHAPES:].argmax(dim=-1, keepdim=True)
+        return self.critic(self.critic_norm(critic_obs)).gather(-1, shape_idx).squeeze(-1)
 
     def deterministic(self, obs: Tensor) -> Tensor:
-        return self.actor(self.norm(obs)).clamp(-1.0, 1.0)
+        return self.actor(self.norm(augment_obs(obs))).clamp(-1.0, 1.0)
 
 
 class LoadedPolicy:
@@ -476,7 +538,7 @@ def pretrain_bc(model: ActorCritic, demos: dict[str, Tensor], config: Config, de
     n_eps = n_total // ep_steps
 
     states = c_obs[:, task_env.POLICY_DIM : task_env.POLICY_DIM + PRIVILEGED_STATE]
-    model.norm.update(p_obs)
+    model.norm.update(augment_obs(p_obs))
     model.critic_norm.update(c_obs)
     model.state_norm.update(states)
     norm_states = model.state_norm(states)
@@ -596,7 +658,7 @@ def train(config: Config, *, budget_s: float, seed: int, out_dir: Path, cache_di
         with torch.no_grad():
             for t in range(steps):
                 if not config.use_dapg:
-                    model.norm.update(obs)
+                    model.norm.update(augment_obs(obs))
                 model.critic_norm.update(critic_obs)
                 raw_state = critic_obs[:, obs_dim : obs_dim + PRIVILEGED_STATE]
                 model.state_norm.update(raw_state)
@@ -708,10 +770,10 @@ def train(config: Config, *, budget_s: float, seed: int, out_dir: Path, cache_di
 
                 with torch.no_grad():
                     kl = ((ratio - 1.0) - log_ratio).mean().item()
-                if kl > 2.0 * desired_kl:
-                    actor_opt.param_groups[0]["lr"] = max(config.lr_bounds[0], actor_opt.param_groups[0]["lr"] / 1.5)
-                elif kl < 0.5 * desired_kl:
-                    actor_opt.param_groups[0]["lr"] = min(max_actor_lr, actor_opt.param_groups[0]["lr"] * 1.5)
+                if kl > 1.5 * desired_kl:
+                    actor_opt.param_groups[0]["lr"] = max(config.lr_bounds[0], actor_opt.param_groups[0]["lr"] / 1.2)
+                elif kl < 0.75 * desired_kl:
+                    actor_opt.param_groups[0]["lr"] = min(max_actor_lr, actor_opt.param_groups[0]["lr"] * 1.2)
                 kl_sum += kl
                 updates += 1
 
