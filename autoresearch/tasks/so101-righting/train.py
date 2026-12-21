@@ -117,7 +117,7 @@ class Config:
     lr: float = 1e-3
     desired_kl: float = 0.01
     lr_bounds: tuple[float, float] = (1e-5, 5e-3)
-    ent_coef: float = 0.001
+    ent_coef: float = 0.0002
     vf_coef: float = 0.5
     max_grad_norm: float = 0.5
     actor_hidden: tuple[int, ...] = (512, 512, 256)
@@ -184,7 +184,9 @@ class ActorCritic(nn.Module):
         self.critic_norm = RunningNorm(critic_dim)
         self.actor = mlp(obs_dim, config.actor_hidden, act_dim, out_gain=0.01)
         self.critic = mlp(critic_dim, config.critic_hidden, 1, out_gain=1.0)
-        self.log_std = nn.Parameter(torch.full((act_dim,), init_log_std))
+        self.log_std_head = nn.Linear(config.actor_hidden[-1], act_dim)
+        nn.init.orthogonal_(self.log_std_head.weight, gain=0.01)
+        nn.init.constant_(self.log_std_head.bias, init_log_std)
         self.aux_head = nn.Sequential(
             nn.Linear(config.actor_hidden[-1], 256), nn.ELU(), nn.Linear(256, 2 * PRIVILEGED_STATE)
         )
@@ -193,14 +195,16 @@ class ActorCritic(nn.Module):
     def _actor_features(self, obs: Tensor) -> Tensor:
         return self.actor[:-1](self.norm(obs))
 
+    def _std(self, features: Tensor) -> Tensor:
+        return self.log_std_head(features).clamp(-4.0, -0.3).exp()
+
     def dist(self, obs: Tensor) -> torch.distributions.Normal:
-        mean = self.actor[-1](self._actor_features(obs))
-        return torch.distributions.Normal(mean, self.log_std.clamp(-5.0, 1.0).exp())
+        features = self._actor_features(obs)
+        return torch.distributions.Normal(self.actor[-1](features), self._std(features))
 
     def dist_and_aux(self, obs: Tensor) -> tuple[torch.distributions.Normal, Tensor]:
         features = self._actor_features(obs)
-        mean = self.actor[-1](features)
-        return torch.distributions.Normal(mean, self.log_std.clamp(-5.0, 1.0).exp()), self.aux_head(features)
+        return torch.distributions.Normal(self.actor[-1](features), self._std(features)), self.aux_head(features)
 
     def value(self, critic_obs: Tensor) -> Tensor:
         return self.critic(self.critic_norm(critic_obs)).squeeze(-1)
@@ -319,7 +323,7 @@ def train(config: Config, *, budget_s: float, seed: int, out_dir: Path, cache_di
         demo_p_obs = demos["policy_obs"].to(dev)
         demo_acts = demos["actions"].to(dev)
 
-    actor_params = [*model.actor.parameters(), model.log_std, *model.aux_head.parameters()]
+    actor_params = [*model.actor.parameters(), *model.log_std_head.parameters(), *model.aux_head.parameters()]
     critic_params = list(model.critic.parameters())
     actor_lr = min(config.lr, config.dapg_max_actor_lr) if config.use_dapg else config.lr
     actor_opt = torch.optim.Adam(actor_params, lr=actor_lr, eps=1e-5)
@@ -482,17 +486,22 @@ def train(config: Config, *, budget_s: float, seed: int, out_dir: Path, cache_di
                 succ_val = s_all.mean().item()
                 free_val = f_all.mean().item()
                 per_sh = " ".join(
-                    f"{name[:3]}:{(s_all[sh_all == idx].mean().item() if (sh_all == idx).any() else float('nan')):.2f}"
+                    f"{name[:3]}:"
+                    f"{(s_all[sh_all == idx].mean().item() if (sh_all == idx).any() else float('nan')):.2f}/"
+                    f"{(f_all[sh_all == idx].mean().item() if (sh_all == idx).any() else float('nan')):.2f}"
                     for idx, name in enumerate(task_env.RIGHT_SHAPES)
                 )
             else:
                 succ_val = free_val = float("nan")
                 per_sh = ""
+            with torch.no_grad():
+                std_sample = model.dist(obs).scale.mean(-1)
+                s10, s50, s90 = torch.quantile(std_sample, torch.tensor([0.1, 0.5, 0.9], device=dev)).tolist()
             mean_kl = kl_sum / max(updates, 1)
             print(
                 f"iter {iteration:4d} min {elapsed_min:5.1f} steps {iteration * batch:,} "
                 f"train_succ {succ_val:.3f} free {free_val:.3f} [{per_sh}] kl {mean_kl:.4f} "
-                f"actor_lr {actor_opt.param_groups[0]['lr']:.2e} std {model.log_std.exp().mean().item():.3f}",
+                f"actor_lr {actor_opt.param_groups[0]['lr']:.2e} std {s10:.3f}/{s50:.3f}/{s90:.3f}",
                 flush=True,
             )
 
