@@ -23,10 +23,86 @@ from pathlib import Path
 
 import env as task_env
 import torch
+from elbows_sim.tasks.pose import GRIPPER_FRAME
 from torch import Tensor, nn
+
+from elbows_sim import TaskEnv, make_sim
 
 PRIVILEGED_STATE = 15  # exact [pos(3), vel(3), 0.1*angvel(3), z_axis(3), x_axis(3)] at critic[:, 54:69]
 ACTION_DIM = task_env.ACTION_DIM
+
+
+class ShapedRightingTask(task_env.RightingTask):
+    """Training-only reward shaping: fixes vanishing stillness gate, zero-slope tilt at 0, and mid-episode table fear."""
+
+    def reward(self, sim, action: Tensor) -> Tensor:
+        rc = self.reward_config
+        out = self._outcome(sim)
+        pos, z_axis, tilt_cos = out["pos"], out["z_axis"], out["tilt_cos"]
+        speed, ang_speed, on_table = out["speed"], out["ang_speed"], out["on_table"]
+        self.touched |= out["touching_object"]
+
+        hz = self.half_extents[:, 2]
+        gripper = sim.frame_pos(GRIPPER_FRAME)
+        along_frac = torch.full_like(hz, 0.30)
+        along_frac = torch.where(self.shape == task_env.BOTTLE, torch.full_like(hz, 0.50), along_frac)
+        along_frac = torch.where(self.shape == task_env.CUP, torch.full_like(hz, 0.70), along_frac)
+        grasp_point = pos + (along_frac * hz)[:, None] * z_axis
+        gap = (grasp_point - gripper).norm(dim=-1)
+
+        standing_free = on_table & out["upright"] & out["base_on_table"] & ~out["any_contact"]
+        arm_speed = sim.joint_vel().norm(dim=-1)
+        still_lim = rc.still_arm_speed or 0.2
+        exact_success = standing_free & out["at_rest"] & (arm_speed < still_lim)
+
+        not_free = (~standing_free).float()
+        reach = (0.05 * torch.exp(-gap / 0.12) + 0.05 * torch.exp(-gap / 0.03)) * not_free
+
+        up = tilt_cos.clamp(min=0.0)
+        down = (-tilt_cos).clamp(min=0.0)
+        lifted = (pos[:, 2] / hz.clamp(min=0.02)).clamp(0.0, 1.0)
+        orient = ((0.20 * up + 0.30 * (up**2)) * (0.30 + 0.70 * lifted) - 0.05 * down) * on_table.float()
+
+        base_close = torch.exp(-(pos[:, 2] - hz).abs() / 0.025)
+        placed = 0.50 * (up**4) * base_close * on_table.float()
+
+        free_f = standing_free.float()
+        vert_precision = 0.30 * torch.exp(-(1.0 - tilt_cos).clamp(min=0.0) / 0.005) * free_f
+        obj_rest = torch.exp(-speed / 0.06) * torch.exp(-ang_speed / 0.30)
+        arm_calm = 0.50 * torch.exp(-arm_speed / 0.80) + 0.50 * torch.exp(-arm_speed / 0.15)
+        free_bonus = (1.20 + 0.80 * obj_rest + 1.20 * arm_calm) * free_f + 0.80 * exact_success.float()
+        clearance = 0.30 * ((pos - gripper).norm(dim=-1) / 0.08).clamp(0.0, 1.0) * free_f
+
+        table_pen_w = torch.where(out["upright"] & out["base_on_table"], 0.30, 0.05)
+        table_pen = table_pen_w * (out["other_force"] / 10.0).clamp(max=5.0)
+        vel_sq = (sim.joint_vel() ** 2).sum(-1)
+        act_diff_sq = ((action - self.previous_action) ** 2).sum(-1)
+        settle_vel_pen = 0.10 * free_f * vel_sq.clamp(max=10.0)
+        settle_act_pen = 0.05 * free_f * act_diff_sq
+
+        reward = (
+            reach
+            + orient
+            + placed
+            + vert_precision
+            + free_bonus
+            + clearance
+            - rc.fall_penalty * (~on_table).float()
+            - table_pen
+            - rc.velocity_penalty * vel_sq
+            - rc.action_rate_penalty * act_diff_sq
+            - settle_vel_pen
+            - settle_act_pen
+        )
+        self.previous_action = action.detach().clone()
+        return reward
+
+
+def make_train_env(num_envs: int, seed: int) -> TaskEnv:
+    task = ShapedRightingTask(**task_env.TASK_KWARGS)
+    backend = "mjwarp" if torch.cuda.is_available() else "mujoco"
+    dev = torch.device("cpu") if backend == "mujoco" else task_env.device()
+    return TaskEnv(task, make_sim(backend, task.scene, num_envs, dev), seed=seed)
 
 
 @dataclass
@@ -224,7 +300,7 @@ def train(config: Config, *, budget_s: float, seed: int, out_dir: Path, cache_di
 
     dev = task_env.device()
     num_envs = config.num_envs if torch.cuda.is_available() else min(config.num_envs, 64)
-    env = task_env.make_env(num_envs, seed)
+    env = make_train_env(num_envs, seed)
 
     obs_dict = env.reset(seed=seed)
     obs, critic_obs = obs_dict["policy"], obs_dict["critic"]
@@ -279,6 +355,8 @@ def train(config: Config, *, budget_s: float, seed: int, out_dir: Path, cache_di
             bc_weight = 0.0
 
         ep_succ: list[Tensor] = []
+        ep_free: list[Tensor] = []
+        ep_shape: list[Tensor] = []
         with torch.no_grad():
             for t in range(steps):
                 if not config.use_dapg:
@@ -300,7 +378,10 @@ def train(config: Config, *, budget_s: float, seed: int, out_dir: Path, cache_di
                 rewards[t] = step_res.reward
                 dones[t] = (step_res.terminated | step_res.truncated).float()
                 if "episode" in step_res.info and "success" in step_res.info["episode"]:
-                    ep_succ.append(step_res.info["episode"]["success"].reshape(-1))
+                    ep = step_res.info["episode"]
+                    ep_succ.append(ep["success"].reshape(-1))
+                    ep_free.append(ep["standing_free"].reshape(-1))
+                    ep_shape.append(ep["shape"].reshape(-1).long())
 
             next_val = model.value(critic_obs)
             advantages = torch.zeros_like(rewards)
@@ -394,12 +475,24 @@ def train(config: Config, *, budget_s: float, seed: int, out_dir: Path, cache_di
             save_checkpoint(ckpt_dir / f"policy_t{minutes:03d}.pt", model, obs_dim, critic_dim, config)
 
         if iteration % 20 == 0 or iteration == 1:
-            succ_val = torch.cat(ep_succ).mean().item() if ep_succ else float("nan")
+            if ep_succ:
+                s_all = torch.cat(ep_succ)
+                f_all = torch.cat(ep_free)
+                sh_all = torch.cat(ep_shape)
+                succ_val = s_all.mean().item()
+                free_val = f_all.mean().item()
+                per_sh = " ".join(
+                    f"{name[:3]}:{(s_all[sh_all == idx].mean().item() if (sh_all == idx).any() else float('nan')):.2f}"
+                    for idx, name in enumerate(task_env.RIGHT_SHAPES)
+                )
+            else:
+                succ_val = free_val = float("nan")
+                per_sh = ""
             mean_kl = kl_sum / max(updates, 1)
             print(
                 f"iter {iteration:4d} min {elapsed_min:5.1f} steps {iteration * batch:,} "
-                f"train_succ {succ_val:.3f} kl {mean_kl:.4f} actor_lr {actor_opt.param_groups[0]['lr']:.2e} "
-                f"bc_w {bc_weight:.2f} std {model.log_std.exp().mean().item():.3f}",
+                f"train_succ {succ_val:.3f} free {free_val:.3f} [{per_sh}] kl {mean_kl:.4f} "
+                f"actor_lr {actor_opt.param_groups[0]['lr']:.2e} std {model.log_std.exp().mean().item():.3f}",
                 flush=True,
             )
 
