@@ -302,8 +302,8 @@ def make_train_env(num_envs: int, seed: int, rsi_t_range: tuple[int, int]) -> Ta
 class Config:
     num_envs: int = 8192
     rollout_steps: int = 32
-    epochs: int = 5
-    minibatches: int = 4
+    epochs: int = 4
+    minibatches: int = 8
     gamma: float = 0.99  # 6 s (300-step) multi-stage horizon
     gae_lambda: float = 0.95
     clip: float = 0.2
@@ -328,15 +328,15 @@ class Config:
     bc_prev_noise: float = 0.25
     bc_joint_noise: float = 0.015
     dapg_init_log_std: float = -1.6
-    dapg_desired_kl: float = 0.01
+    dapg_desired_kl: float = 0.015
     dapg_max_actor_lr: float = 1e-3
     critic_warmup_iters: int = 20
-    dapg_bc_coef: float = 0.30
-    dapg_fade_fraction: float = 0.35
+    dapg_bc_coef: float = 0.10
+    dapg_fade_fraction: float = 0.12
     rsi_start_prob: float = 0.50
-    rsi_fade_fraction: float = 0.55
-    rsi_t_min: int = 30
-    rsi_t_max: int = 215
+    rsi_fade_fraction: float = 0.40
+    rsi_t_min: int = 25
+    rsi_t_max: int = 235
 
 
 class RunningNorm(nn.Module):
@@ -396,7 +396,7 @@ class ActorCritic(nn.Module):
         return self.actor[:-1](self.norm(obs))
 
     def _std(self, features: Tensor) -> Tensor:
-        return self.log_std_head(features).clamp(-4.0, -0.3).exp()
+        return self.log_std_head(features).clamp(-4.5, -0.3).exp()
 
     def dist(self, obs: Tensor) -> torch.distributions.Normal:
         features = self._actor_features(obs)
