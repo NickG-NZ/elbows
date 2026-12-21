@@ -15,6 +15,7 @@ Contract with eval.py: write `$AR_OUT_DIR/policy.pt`, define `load_policy(path, 
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import os
 import time
@@ -41,6 +42,18 @@ def to_env_action(u: Tensor) -> Tensor:
     act = u.clone()
     act[..., 5] = 0.57 * u[..., 5] - 0.43
     return act
+
+
+def shape_weights_for_progress(progress: float) -> dict[str, float]:
+    """Hard-Shapes-First curriculum: 94% solid shafts (cyl/box/bot) for 0-35%, ramping to uniform 20% by 45%."""
+    early = {"cylinder": 0.30, "box": 0.30, "bottle": 0.34, "cup": 0.03, "mug": 0.03}
+    uniform = {s: 0.20 for s in task_env.RIGHT_SHAPES}
+    if progress <= 0.35:
+        return early
+    if progress >= 0.45:
+        return uniform
+    alpha = (progress - 0.35) / 0.10
+    return {s: early[s] * (1.0 - alpha) + uniform[s] * alpha for s in task_env.RIGHT_SHAPES}
 
 
 def _geom_features(
@@ -163,12 +176,25 @@ class ShapedRightingTask(task_env.RightingTask):
         self.max_up = torch.maximum(self.max_up, up)
 
         hz = self.half_extents[:, 2]
+        r_rest = self.half_extents[:, 0]
         gripper = sim.frame_pos(GRIPPER_FRAME)
+        is_shaft = (self.shape == task_env.CYLINDER) | (self.shape == task_env.BOX) | (self.shape == task_env.BOTTLE)
+        # Exact jaw midpoint for solid shafts so reaching straddles instead of knocking/rolling; cup/mug keep exact proven reward.
+        x_g = sim.frame_rot(GRIPPER_FRAME)[:, :, 0]
+        jaw_gap = ((12.1 + 50.8 * sim.joint_pos()[:, 5]) / 1000.0).clamp(min=0.0)
+        pinch_pos = gripper - (0.5 * jaw_gap)[:, None] * x_g
+        reach_origin = torch.where(is_shaft[:, None], pinch_pos, gripper)
+
         along_frac = torch.full_like(hz, 0.30)
-        along_frac = torch.where(self.shape == task_env.BOTTLE, torch.full_like(hz, 0.50), along_frac)
+        along_frac = torch.where(
+            (self.shape == task_env.CYLINDER) | (self.shape == task_env.BOX),
+            torch.full_like(hz, 0.25),
+            along_frac,
+        )
+        along_frac = torch.where(self.shape == task_env.BOTTLE, torch.full_like(hz, 0.45), along_frac)
         along_frac = torch.where(self.shape == task_env.CUP, torch.full_like(hz, 0.70), along_frac)
         grasp_point = pos + (along_frac * hz)[:, None] * z_axis
-        gap = (grasp_point - gripper).norm(dim=-1)
+        gap = (grasp_point - reach_origin).norm(dim=-1)
 
         standing_free = on_table & out["upright"] & out["base_on_table"] & ~out["any_contact"]
         arm_speed = sim.joint_vel().norm(dim=-1)
@@ -176,7 +202,21 @@ class ShapedRightingTask(task_env.RightingTask):
         exact_success = standing_free & out["at_rest"] & (arm_speed < still_lim)
 
         not_free = (~standing_free).float()
+        not_placed_up = (~(out["upright"] & out["base_on_table"])).float()
         reach = (0.05 * torch.exp(-gap / 0.12) + 0.05 * torch.exp(-gap / 0.03)) * not_free
+
+        # Shaft-only vertical lift shaping (zero table-grinding bonus): rewards lifting +z tip & lifting object off table.
+        top_z = pos[:, 2] + hz * z_axis[:, 2]
+        top_lift = ((top_z - r_rest) / (2.0 * hz - r_rest).clamp(min=0.05)).clamp(0.0, 1.0)
+        air_lift = ((pos[:, 2] - r_rest - 0.004) / 0.06).clamp(0.0, 1.0)
+        shaft_lift = (
+            is_shaft.float()
+            * not_free
+            * (
+                0.25 * top_lift * on_table.float()
+                + 0.40 * air_lift * out["touching_object"].float() * (tilt_cos > -0.15).float() * not_placed_up
+            )
+        )
 
         lifted = (pos[:, 2] / hz.clamp(min=0.02)).clamp(0.0, 1.0)
         orient = ((0.20 * up + 0.30 * (up**2)) * (0.30 + 0.70 * lifted) - 0.05 * down) * on_table.float()
@@ -200,6 +240,7 @@ class ShapedRightingTask(task_env.RightingTask):
 
         reward = (
             reach
+            + shaft_lift
             + orient
             + placed
             + vert_precision
@@ -431,6 +472,7 @@ def train(config: Config, *, budget_s: float, seed: int, out_dir: Path, cache_di
     dev = task_env.device()
     num_envs = config.num_envs if torch.cuda.is_available() else min(config.num_envs, 64)
     env = make_train_env(num_envs, seed)
+    env.task.righting = dataclasses.replace(env.task.righting, shape_weights=shape_weights_for_progress(0.0))
 
     obs_dict = env.reset(seed=seed)
     obs, critic_obs = obs_dict["policy"], obs_dict["critic"]
@@ -481,6 +523,7 @@ def train(config: Config, *, budget_s: float, seed: int, out_dir: Path, cache_di
         iteration += 1
         elapsed = time.perf_counter() - start
         progress = min(1.0, elapsed / max(budget_s, 1.0))
+        env.task.righting = dataclasses.replace(env.task.righting, shape_weights=shape_weights_for_progress(progress))
         in_critic_warmup = config.use_dapg and (iteration <= config.critic_warmup_iters)
         if config.use_dapg and not in_critic_warmup:
             fade = max(0.0, 1.0 - progress / max(config.dapg_fade_fraction, 1e-6))
