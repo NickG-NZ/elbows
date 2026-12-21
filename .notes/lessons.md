@@ -2,6 +2,14 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-21 — Score the clone before crediting RL with intervention
+
+The goal-paired clone already made first contact on 127 of 128 threatened rolls and none
+of the matched pass rolls on fresh CPU starts. Only 40 saves also finished the reach. On the
+GPU comparison, both PPO variants made every intended contact. Fading demonstration guidance
+improved completion and preserved ordinary motion. Check first contact, object outcome, reach
+and paired goals separately. Compare the same starts on the same backend across checkpoints.
+
 ## 2026-12-20 — Test both goals from the very same handoff
 
 Assisting only saves associates a distinctive incoming arm motion with one goal. The SO-101

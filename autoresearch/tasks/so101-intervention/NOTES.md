@@ -21,7 +21,7 @@ the actor alone. See the [research log](../../../.notes/research/system-1.md) fo
   approach progress, release, joint settling, a sustained final hold, and contact, command-change
   and speed penalties. Reward measured gripper pose and opening on ordinary reaches. From launch
   on save trials, suppress this tracking term and reward endpoint recovery only once the cylinder
-  is released and at rest on the table. No action imitation loss.
+  is released and at rest on the table. The environment reward is independent of expert actions.
 - Each proxy uses 40 fresh synchronous training batches of 2,048 five-second episodes (20,480,000
   simulated training steps) with a 600 s cap after warm-up. Stop and reject an incomplete run.
   Seeds, training steps and PPO batch count are matched. Reverse curricula have fewer learner
@@ -37,6 +37,14 @@ Edit only `train.py`. Use a separate commit per candidate. During assistance sel
 trials for help. Other saves and all still, settle and pass trials run from reset unaided.
 
 - **plain** runs unassisted from reset.
+- **bc_ppo** starts from a goal-conditioned behaviour cloning checkpoint and uses ordinary
+  PPO for all 40 updates. Every action in each rollout comes from the learner.
+- **dapg** starts from exactly the same checkpoint. Each PPO minibatch also samples 1,024
+  examples from a separate demonstration dataset. Regress the six actor means against the
+  demonstrated commands with a fixed Gaussian scale of 0.08. The initial likelihood coefficient
+  of 0.1 fades linearly over 28 batches, then stays at zero. The demo gradient only trains actor
+  weights. The critic, advantage calculation, probability ratios and exploration variance use
+  learner experience. This is a PPO adaptation of DAPG.
 - **competence** (default) uses the reverse curriculum with an initial handoff ten ticks
   (200 ms) after launch. After every three updates and at the end, compare the deterministic
   actor and the initial tracker on 2,048 fresh matched save starts using the same prefix.
@@ -65,6 +73,23 @@ For `reverse` and `residual` the default fade is linear and the last 12 batches 
 With `FOCUSED = True` the reverse prefix
 ends 45 ticks after launch at batch index 0 and at launch at index 21. The residual fraction
 falls from 0.82 to 0.45 over those same updates. Both schedules reach zero by index 28.
+
+## Paired demonstrations
+
+The two demonstration methods share `paired-20261221-a` under the task's Modal cache directory.
+Both files are verified against the SHA-256 digests in `train.py`. To generate a new set, run
+`uv run python autoresearch/tasks/so101-intervention/prepare_demos.py paired-<new-name>` from
+the repo root. Use the directory name and printed hashes for both trials. Data generation and
+the single shared warm start are additional costs outside the PPO budget.
+
+Replay 1,024 initial conditions in each of five ways. On a save the catcher controls the first
+75 ticks after launch. On an abort it controls ten ticks, then the tracker must deliver a
+clean pass. The tracker handles all remaining actions, including the ordinary pass, still and
+settle episodes. Retain only starts with all five outcomes correct, contact on the save and
+zero contacts otherwise. Take 48 examples per episode, concentrating the fast-roll samples near
+launch. Never imitate the forced approach on an abort. The first command at takeover has the
+same incoming motion as a save, but the opposite goal. Fit the scene MLP for 5,000 steps while
+keeping the tracker fixed. Both paths are trainable in PPO. No expert runs at deployment.
 
 ## Scoring and artifacts
 

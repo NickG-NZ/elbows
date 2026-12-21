@@ -580,6 +580,87 @@ with uv for the paired check. Repeat with 6, 8 or 14 ticks for the other duratio
 `--noise 0.08 0.04 0.02 0.01` for the noise diagnostic. Logs, patches, trial commits and
 actors are local under `runs/reactive_execution/competence-988c100535eb/`.
 
+### Paired demonstrations and PPO (2026-12-21)
+
+**Question.** Can the same small actor learn to interrupt a reach for a keep goal, leave the
+identical roll alone for a pass goal, and recover? Does continuing imitation during PPO help
+beyond a shared behaviour cloning (BC) initialization?
+
+**Why this comparison.** [DAPG, section IV-C](https://arxiv.org/pdf/1709.10087#page=5)
+combines BC initialization with a decaying demonstration gradient. The paper used natural
+policy gradients. Its headline comparison was against RL from scratch on hand tasks.
+[Hebero, table 2](https://arxiv.org/pdf/2606.03335#page=8) compares different ways of using
+demonstrations with a shared PPO training setup. With task weighting enabled, mean success
+was 44.9% for IW-PPO, 68.5% for IW-DAPG and 90.1% for IW-ABC. These are study-specific
+variants on a 40-task benchmark. The results motivate a controlled test here.
+
+**Data budget.** I chose a pilot budget of one batch of 1,024 candidate starts at seed 271828.
+There was no sweep to choose a minimum dataset size. Keep only starts where the experts can
+solve all five cases, including avoiding contact after 200 ms of the catcher's approach.
+This retained 761 matched groups, 3,805 simulated episodes. This filter biases the dataset
+toward starts where the arm can still withdraw. Evaluation uses unfiltered starts.
+
+Store 48 state-action examples per episode. For fast rolls, sample 20 consecutive ticks at
+50 Hz from the decision and 28 further ticks at a stride of four. The decision is launch
+for save/pass and ten ticks later for abort. Exclude the forced approach in abort examples.
+Still and settle contribute 16 ticks from launch and 32 samples spread over the full episode.
+Some sampled ticks overlap. The dataset contains 182,640 correlated examples. Split or
+subsample by start, keeping all five cases together.
+
+**Shared training.** Fit the added scene MLP for 5,000 Adam updates with 2,048 examples per
+step drawn with replacement (10.24M draws, about 56 per stored example on average). Freeze
+the tracker during cloning. The [preparation run](https://modal.com/apps/nick-3/main/ap-oTSb2SaTl34SrJNX0FUNPS)
+created the common checkpoint and examples in `so101-intervention-v1/paired-20261221-a` on
+the Modal cache. Both trials verify the same file hashes. In each trial the actor starts from
+the clone, the critic starts from scratch, and the actor controls every step from reset.
+
+Both methods use the same 40 PPO batches, training seed 0, 20.48M simulated steps and initial
+standard deviation 0.08. The DAPG-style variant adds squared error on a separate batch of
+1,024 expert actions per PPO minibatch, equivalent to a fixed-variance Gaussian likelihood
+up to a constant. Its coefficient starts at 0.1 in likelihood units and reaches zero by
+batch index 28. The last 12 batches use only PPO. The demo sampler has a separate RNG.
+No expert transition enters PPO ratios, value targets or the advantage calculation.
+
+**Results.** One training seed. Each entry is a count out of 128 unassisted matched starts
+on the visible Warp evaluation (seed 31). Each start is evaluated four times with the same
+actor. The primary score requires passing all four episodes including the final 300 ms hold.
+
+| Method | Ledger ID | Still | Settle | Save | Pass | Both fast goals | All four |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| BC then PPO | `20261221-123833-8c3b38` | 81 | 73 | 72 | 66 | 49 | 46 |
+| BC then PPO with fading demonstrations | `20261221-123823-94ccc6` | 128 | 122 | 116 | 126 | 114 | 109 |
+
+Both actors touched every threatened roll and no pass rolls. The control stopped and
+released 122 cylinders but finished only 80 reaches on save trials. With fading guidance
+the counts were 119 and 127. The main benefit was finishing and preserving nominal motion.
+The control discarded one simulator-truncated batch and completed 118 PPO epochs after KL
+stopping. The guided run needed no retries and completed 120 epochs, including 4,128,768
+additional demonstration draws. Both learned from all 20.48M retained on-policy steps.
+
+**Independent CPU check.** On 128 new starts (MuJoCo, seed 6703), the clone alone already
+touched 127 threatened rolls and zero passes, stopped and released 103 cylinders and
+completed 40 saves. The all-four counts were 40 for the clone, 51 for BC then PPO and
+127 for the guided actor. Replaying the visible seed 31 on CPU gave 52 for BC then PPO
+and 125 for the guided actor, so changing the seed alone does not explain the higher CPU
+scores. Use the GPU suite for the official comparison. All inputs are still privileged.
+
+On the separate CPU probe with a shared 200 ms prefix (seed 405), the guided actor touched
+127 rolls under keep and 12 under pass. It completed 110 pairs out of 128 versus 44 for
+the clone and 50 for BC then PPO. All three started from the same incoming arm motion.
+These assisted results are diagnostic only.
+
+**Interpretation.** Paired cloning was sufficient to establish goal-selective first contact
+in this pilot. Fading supervision during PPO retained that skill and improved recovery.
+This comparison does not isolate the effect of pairing versus unpaired cloning. Repeat across
+training seeds before estimating the size of the effect. For a data-efficiency test, use
+nested subsets of the 761 matched groups at the same optimization budget. Report performance
+on the full start distribution as well as starts excluded by the expert filter.
+
+Logs, actor files, replay metrics, trial bundles and selected clips are local under
+`runs/reactive_execution/dapg-988c100535eb/`. The guided actor is also stored in the Modal
+cache at `so101-intervention-v1/actors/dapg-s0-5bff04084f.pt`. Two successful opposite-direction
+rolls were selected for the video from 24 separate starts at seed 8740.
+
 ### From state to learned perception
 
 The intended fast actor is a **visual System 0** in SuperSONIC's terminology for the control layer.

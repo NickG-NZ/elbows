@@ -9,7 +9,9 @@ from uuid import uuid4
 
 import torch
 from curriculum import Learner, collect_episode, expert, learn, optimizer_for
+from demonstrations import imitation_loss, load_data
 from elbows_learn.rl import MLPPolicy, PPOConfig
+from elbows_learn.rl.ppo_training import Rollout, advantages_and_returns
 from intervention import CACHE, DEVICE, Actor, make_worlds
 from probe import Handoff, HandoffSimulationError, replay_handoff
 
@@ -21,6 +23,72 @@ INITIAL_STD = 0.08
 BATCHES = 40
 WORLDS = 2048
 FADE = 28
+DEMO_DIR = "paired-20261221-a"
+WARM_HASH = "f70bc99b14558c68d4e216b861e733c1b5a59ffe80919feeea2f034e57e2d0bf"
+EXAMPLES_HASH = "745702eb2127ce296d736a77ea295d85e555b2ed64557105cee8c57101e43e84"
+
+
+def demo_weight(method: str, batch: int) -> float:
+    # Fixed-variance Gaussian negative log likelihood up to an additive constant.
+    if method != "dapg":
+        return 0.0
+    return 0.1 * max(0.0, 1 - batch / FADE) / (2 * INITIAL_STD**2)
+
+
+def learn_with_demos(
+    model: Learner,
+    optimizer: torch.optim.Optimizer,
+    data: Rollout,
+    cfg: PPOConfig,
+    examples: torch.Tensor,
+    weight: float,
+    generator: torch.Generator,
+) -> dict:
+    """Full-episode PPO with a separate batch of demonstrations for each actor update.
+
+    The shared PPO update accepts labels only at on-policy observations. Here the
+    expert states come from a fixed dataset and never enter PPO ratios, GAE or values.
+    """
+    if not data.dones[-1].all() or data.dones[:-1].any() or cfg.rollout_steps != len(data.rewards):
+        raise RuntimeError("Expected complete synchronous episodes")
+    advantages, returns = advantages_and_returns(model, data, data.observations[-1], cfg)
+    observations = data.observations.flatten(0, 1)
+    actions = data.actions.flatten(0, 1)
+    old_logp = data.log_probs.flatten()
+    size = len(observations) // cfg.minibatches
+    totals = torch.zeros(5, device=observations.device)
+    for epoch in range(cfg.epochs):
+        order = torch.randperm(len(observations), device=observations.device)
+        epoch_kl = 0.0
+        for idx in order[: size * cfg.minibatches].view(cfg.minibatches, size):
+            x = observations[idx]
+            dist = model.dist(x)
+            log_ratio = dist.log_prob(actions[idx]).sum(-1) - old_logp[idx]
+            ratio = log_ratio.exp()
+            adv = advantages.flatten()[idx]
+            adv = (adv - adv.mean()) / (adv.std() + 1e-8)
+            clipped = ratio.clamp(1 - cfg.clip, 1 + cfg.clip)
+            pg = -torch.minimum(ratio * adv, clipped * adv).mean()
+            vf = (model.value(x) - returns.flatten()[idx]).square().mean()
+            entropy = dist.entropy().sum(-1).mean()
+            bc = imitation_loss(model.actor, examples, 1024, generator) if weight else pg.new_zeros(())
+            loss = pg + cfg.vf_coef * vf - cfg.ent_coef * entropy + weight * bc
+            if not torch.isfinite(loss):
+                raise RuntimeError("Non-finite demonstration-augmented loss")
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_([*model.actor.parameters(), model.log_std], cfg.max_grad_norm)
+            torch.nn.utils.clip_grad_norm_(model.critic.parameters(), cfg.critic_max_grad_norm)
+            optimizer.step()
+            with torch.no_grad():
+                kl = (ratio - 1 - log_ratio).mean()
+                totals += torch.stack((pg, vf, entropy, kl, bc))
+                epoch_kl += kl.item()
+        if cfg.target_kl is not None and epoch_kl / cfg.minibatches > cfg.target_kl:
+            break
+    means = (totals / ((epoch + 1) * cfg.minibatches)).tolist()
+    stats = dict(zip(("pg_loss", "vf_loss", "entropy", "approx_kl", "demo_loss"), means, strict=True))
+    return dict(stats, epochs=epoch + 1, demo_weight=weight)
 
 
 @dataclass
@@ -123,10 +191,13 @@ def train(seed: int, out: Path, budget_s: float) -> None:
     tracker, catcher = expert("tracker"), expert("catcher")
     env = make_worlds(WORLDS)
     model = Learner(tracker, std=INITIAL_STD).to(DEVICE)
+    use_demos = METHOD in ("bc_ppo", "dapg")
+    examples = load_data(DEMO_DIR, WARM_HASH, EXAMPLES_HASH, model.actor) if use_demos else None
+    demo_rng = torch.Generator(device=DEVICE).manual_seed(seed + 80000)
     cfg = ppo_config(env.task.max_episode_steps)
     opt = optimizer_for(model, cfg, tracker_lr=1e-7)
     gate = ReverseCurriculum() if METHOD == "competence" else None
-    rollout_method = "reverse" if gate else METHOD
+    rollout_method = "plain" if use_demos else ("reverse" if gate else METHOD)
     try:
         # Compile kernels before timing the matched training batches.
         env.reset(seed=seed)
@@ -135,13 +206,18 @@ def train(seed: int, out: Path, budget_s: float) -> None:
         start = time.monotonic()
         learner_steps = 0
         for i in range(BATCHES):
-            strength = gate.strength if gate else strength_at(METHOD, i, FOCUSED)
+            strength = gate.strength if gate else strength_at(rollout_method, i, FOCUSED)
             data, valid, stats = collect_complete_batch(
                 env, model, tracker, catcher, rollout_method, strength, seed * 10000 + 1000 + i
             )
             if cfg.rollout_steps != len(data.rewards):
                 raise RuntimeError("GAE must cover every tick of the collected episode")
-            stats.update(learn(model, opt, data, valid, cfg))
+            if examples is None:
+                stats.update(learn(model, opt, data, valid, cfg))
+            else:
+                if not valid.all():
+                    raise RuntimeError("Demonstration trials require autonomous rollouts")
+                stats.update(learn_with_demos(model, opt, data, cfg, examples, demo_weight(METHOD, i), demo_rng))
             learner_steps += stats["learner_steps"]
             del data, valid
             if gate and gate.ticks is not None and ((i + 1) % 3 == 0 or i + 1 == BATCHES):
