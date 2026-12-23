@@ -48,9 +48,31 @@ def main() -> None:
     parser.add_argument("--warm-start", type=Path, default=REPO_ROOT / "runs" / "righting" / "afcae951" / "policy.pt")
     parser.add_argument("--scratch", action="store_true", help="train from scratch without warm-starting")
     parser.add_argument("--out", type=Path, default=REPO_ROOT / "runs" / "catch_righting" / "v1-warm-s0")
+    parser.add_argument("--fetch", action="store_true", help="download completed run from Modal cache volume only")
     args = parser.parse_args()
 
+    import time
+
     import modal
+
+    volume = modal.Volume.from_name(CACHE_VOLUME, create_if_missing=True)
+    remote_dir = f"catch_righting/{args.out.name}"
+
+    def download_from_volume() -> bool:
+        try:
+            args.out.mkdir(parents=True, exist_ok=True)
+            for fname in ("policy.pt", "examples.json", "eval.json", "train.log"):
+                data = b"".join(volume.read_file(f"{remote_dir}/{fname}"))
+                (args.out / fname).write_bytes(data)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    if args.fetch:
+        if not download_from_volume():
+            raise SystemExit(f"no completed artifacts found at modal://{CACHE_VOLUME}/{remote_dir}")
+        print(f"fetched {args.out}")
+        return
 
     warm_path = None if args.scratch else args.warm_start
     payload = _bundle(warm_path)
@@ -64,10 +86,9 @@ def main() -> None:
         )
     )
     app = modal.App("so101-catch-righting")
-    volume = modal.Volume.from_name(CACHE_VOLUME, create_if_missing=True)
 
     @app.function(image=image, gpu="L4", timeout=args.budget_s + 1800, volumes={"/cache": volume}, serialized=True)
-    def run_remote(payload: bytes, seed: int, budget_s: int, episodes: int) -> dict:
+    def run_remote(payload: bytes, seed: int, budget_s: int, episodes: int, vol_subdir: str) -> dict:
         import os
         import subprocess
 
@@ -94,16 +115,39 @@ def main() -> None:
             if p.returncode != 0:
                 volume.commit()
                 raise RuntimeError(f"{cmd} failed (exit {p.returncode}):\n{log[-4000:]}")
-        volume.commit()
         result_line = next(line for line in reversed(log.splitlines()) if line.startswith("RESULT "))
         metrics = json.loads(result_line[len("RESULT ") :])
         policy = Path("/root/task/artifacts/policy.pt").read_bytes()
         examples_path = Path("/root/task/artifacts/examples.json")
         examples = examples_path.read_bytes() if examples_path.is_file() else None
+
+        # Persist to the Modal volume too so outputs survive laptop sleep / client disconnects.
+        vol_dest = Path("/cache") / vol_subdir
+        vol_dest.mkdir(parents=True, exist_ok=True)
+        (vol_dest / "policy.pt").write_bytes(policy)
+        if examples is not None:
+            (vol_dest / "examples.json").write_bytes(examples)
+        (vol_dest / "eval.json").write_text(json.dumps(metrics, indent=2) + "\n")
+        (vol_dest / "train.log").write_text(log)
+        volume.commit()
         return {"metrics": metrics, "policy": policy, "examples": examples, "log": log}
 
     with modal.enable_output(), app.run(detach=True):
-        out = run_remote.remote(payload, args.seed, args.budget_s, args.episodes)
+        call = run_remote.spawn(payload, args.seed, args.budget_s, args.episodes, remote_dir)
+        print(f"spawned detached call: {call.object_id}", flush=True)
+        while True:
+            try:
+                out = call.get(timeout=60)
+                break
+            except modal.exception.FunctionTimeoutError:
+                raise
+            except (TimeoutError, modal.exception.TimeoutError):
+                continue
+            except (ConnectionError, OSError, modal.exception.ConnectionError, modal.exception.AuthError):
+                time.sleep(30)
+                if download_from_volume():
+                    print(f"recovered completed artifacts from modal://{CACHE_VOLUME}/{remote_dir}")
+                    return
 
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "policy.pt").write_bytes(out["policy"])
