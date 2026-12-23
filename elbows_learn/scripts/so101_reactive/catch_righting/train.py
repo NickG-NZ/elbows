@@ -147,14 +147,14 @@ class ShapedCatchRightingTask(cr_task.CatchRightingTask):
             [lead_pt[:, 0].clamp(*TABLE_X), lead_pt[:, 1].clamp(*TABLE_Y), upper_pt[:, 2].clamp(min=0.02)], dim=-1
         )
         lead_gap = (lead_pt - gripper).norm(dim=-1)
-        intercept_reach = 0.45 * torch.exp(-lead_gap / 0.10) * (mid_tip & ~standing_free).float()
+        intercept_reach = 0.50 * torch.exp(-lead_gap / 0.10) * (mid_tip & ~standing_free).float()
         mid_up = (
-            0.55 * tilt_cos.clamp(0.0, 1.0) * (mid_tip & on_table).float()
-            + 0.70
+            0.80 * tilt_cos.clamp(0.0, 1.0) * (mid_tip & on_table).float()
+            + 1.00
             * ((tilt_cos - cr_task.NEAR_UPRIGHT_COS) / (1.0 - cr_task.NEAR_UPRIGHT_COS)).clamp(0.0, 1.0)
             * (mid_tip & on_table & out["base_on_table"]).float()
         )
-        mid_save_bonus = 1.0 * (mid_tip & standing_free).float() * (0.4 + 0.6 * rest * calm)
+        mid_save_bonus = 1.50 * (mid_tip & standing_free).float() * (0.4 + 0.6 * rest * calm)
 
         # --- Floor-recovery righting shaping (fallen anchor OR missed tip after hitting table) ---
         floor_mode = active & self.ever_fell_flat
@@ -195,7 +195,7 @@ class ShapedCatchRightingTask(cr_task.CatchRightingTask):
             + steady_pre
             + active_free
             + clearance
-            - 4.0 * first_fall_flat.float()
+            - 2.0 * first_fall_flat.float()
             - rc.fall_penalty * (~on_table).float()
             - contact_w * (out["other_force"] / 10.0).clamp(max=5.0)
             - rc.velocity_penalty * (sim.joint_vel() ** 2).sum(-1)
@@ -223,24 +223,26 @@ class Config:
     gae_lambda: float = 0.95
     clip: float = 0.2
     value_coef: float = 1.0
-    ent_coef: float = 0.0002
+    ent_coef: float = 0.0
     aux_coef: float = 0.1
     aux_horizon: int = 10
     lr: float = 1e-3
-    actor_lr: float = 2.5e-4
-    max_actor_lr: float = 8e-4
-    desired_kl: float = 0.020
-    lr_floor: float = 4.5e-5
+    actor_lr: float = 8e-5
+    max_actor_lr: float = 1.5e-4
+    desired_kl: float = 0.010
+    lr_floor: float = 2e-5
     polish_start: float = 0.65
-    polish_final_kl: float = 0.008
-    polish_final_lr_floor: float = 8e-6
-    polish_final_max_lr: float = 6e-5
+    polish_final_kl: float = 0.005
+    polish_final_lr_floor: float = 6e-6
+    polish_final_max_lr: float = 4e-5
     critic_final_lr: float = 1.5e-4
     max_grad_norm: float = 1.0
-    critic_warmup_iters: int = 25
-    warm_log_std: float = -2.0
+    critic_warmup_iters: int = 30
+    warm_log_std_bump: float = 0.15
+    floor_anchor_coef: float = 0.25
+    floor_anchor_fade: float = 0.50
     log_std_min: float = -4.5
-    log_std_max: float = -0.8
+    log_std_max: float = -2.0
     actor_hidden: tuple[int, ...] = (512, 512, 256)
     critic_hidden: tuple[int, ...] = (512, 512, 256)
 
@@ -290,7 +292,7 @@ class ActorCritic(nn.Module):
         self.actor = mlp(AUG_DIM, config.actor_hidden, action_dim)
         self.log_std_head = nn.Linear(config.actor_hidden[-1], action_dim)
         nn.init.zeros_(self.log_std_head.weight)
-        nn.init.constant_(self.log_std_head.bias, config.warm_log_std)
+        nn.init.constant_(self.log_std_head.bias, -2.5)
         self.aux_head = nn.Linear(config.actor_hidden[-1], 2 * PRIVILEGED_STATE)
         self.critic = mlp(critic_dim, config.critic_hidden, NUM_HEADS)
         self.log_std_min = config.log_std_min
@@ -329,15 +331,18 @@ class ActorCritic(nn.Module):
         pass
 
 
-def warm_start_from_righting(model: ActorCritic, ckpt_path: Path, dev: torch.device, warm_log_std: float) -> None:
-    """Copy pretrained actor, aux_head, and observation norms from a `so101-righting` checkpoint (`afcae951`)."""
+def warm_start_from_righting(
+    model: ActorCritic, ckpt_path: Path, dev: torch.device, log_std_bump: float
+) -> ActorCritic:
+    """Copy pretrained actor, log_std_head, aux_head, and observation norms from a `so101-righting` checkpoint,
+    returning a frozen reference copy for the fading floor-recovery anchor."""
     ckpt = torch.load(ckpt_path, map_location=dev, weights_only=True)
     src = ckpt.get("model") or ckpt["state_dict"]
     dst = model.state_dict()
     copied = 0
     for key, val in src.items():
         if (
-            key.startswith(("actor.", "aux_head.", "norm.", "state_norm."))
+            key.startswith(("actor.", "log_std_head.", "aux_head.", "norm.", "state_norm."))
             and key in dst
             and dst[key].shape == val.shape
         ):
@@ -346,9 +351,22 @@ def warm_start_from_righting(model: ActorCritic, ckpt_path: Path, dev: torch.dev
     if copied == 0:
         raise RuntimeError(f"no actor/norm tensors matched from {ckpt_path}")
     model.load_state_dict(dst)
-    nn.init.zeros_(model.log_std_head.weight)
-    nn.init.constant_(model.log_std_head.bias, warm_log_std)
-    print(f"warm-started {copied} actor/norm tensors from {ckpt_path} (reset log_std={warm_log_std:.2f})", flush=True)
+
+    # Keep a frozen copy of the pretrained righting actor BEFORE bumping exploration std.
+    ref_cfg = Config()
+    ref_model = ActorCritic(ckpt["obs_dim"], model.critic_norm.mean.numel(), ckpt["act_dim"], ref_cfg).to(dev)
+    ref_model.load_state_dict(model.state_dict())
+    ref_model.eval()
+    for p in ref_model.parameters():
+        p.requires_grad_(False)
+
+    with torch.no_grad():
+        model.log_std_head.bias.add_(log_std_bump)
+    print(
+        f"warm-started {copied} actor/log_std/norm tensors from {ckpt_path} (log_std bump={log_std_bump:+.2f})",
+        flush=True,
+    )
+    return ref_model
 
 
 def save_checkpoint(path: Path, model: ActorCritic, obs_dim: int, critic_dim: int, config: Config) -> None:
@@ -403,8 +421,9 @@ def train(
     obs_dim, critic_dim = obs.shape[-1], critic_obs.shape[-1]
 
     model = ActorCritic(obs_dim, critic_dim, ACTION_DIM, config).to(dev)
+    ref_model: ActorCritic | None = None
     if warm_start is not None and warm_start.is_file():
-        warm_start_from_righting(model, warm_start, dev, config.warm_log_std)
+        ref_model = warm_start_from_righting(model, warm_start, dev, config.warm_log_std_bump)
     else:
         print("training from scratch (no warm-start checkpoint provided)", flush=True)
 
@@ -425,6 +444,8 @@ def train(
     rewards_buf = torch.zeros(steps, n, device=dev)
     dones_buf = torch.zeros(steps, n, device=dev)
     values_buf = torch.zeros(steps, n, device=dev)
+    is_floor_buf = torch.zeros(steps, n, device=dev)
+    ref_act_buf = torch.zeros(steps, n, ACTION_DIM, device=dev)
 
     ckpt_dir = out_dir / "checkpoints"
     checkpoint_min = float(os.environ.get("AR_CHECKPOINT_MIN", "10"))
@@ -485,6 +506,9 @@ def train(
                 actions_buf[t] = action
                 log_probs_buf[t] = dist.log_prob(action).sum(-1)
                 values_buf[t] = model.value(critic_obs, head_id)
+                is_floor_buf[t] = env.task.ever_fell_flat.float()
+                if ref_model is not None:
+                    ref_act_buf[t] = ref_model.actor(ref_model.norm(aug))
 
                 res = env.step(action.clamp(-1, 1))
                 rew = res.reward
@@ -545,10 +569,17 @@ def train(
         flat_st = states_buf.reshape(-1, PRIVILEGED_STATE)
         flat_fut = fut_states.reshape(-1, PRIVILEGED_STATE)
         flat_fv = fut_valid.reshape(-1)
+        flat_floor = is_floor_buf.reshape(-1)
+        flat_ref_act = ref_act_buf.reshape(-1, ACTION_DIM)
 
         batch_n = steps * n
         mb_size = batch_n // config.minibatches
         warming = warm_start is not None and iteration <= config.critic_warmup_iters
+        anchor_w = (
+            config.floor_anchor_coef * max(0.0, 1.0 - frac / max(config.floor_anchor_fade, 1e-6))
+            if ref_model is not None and config.floor_anchor_coef > 0.0
+            else 0.0
+        )
         kl_acc = 0.0
         kl_cnt = 0
 
@@ -583,6 +614,10 @@ def train(
                 f_err = (aux[:, PRIVILEGED_STATE:] - flat_fut[idx]).pow(2).mean(-1)
                 fut_aux = (f_err * flat_fv[idx]).sum() / flat_fv[idx].sum().clamp(min=1.0)
                 loss = pi_loss - cur_ent_coef * ent + config.aux_coef * (cur_aux + fut_aux)
+                if anchor_w > 0.0:
+                    fl = flat_floor[idx]
+                    anchor_mse = ((dist.loc - flat_ref_act[idx]).pow(2).mean(-1) * fl).sum() / fl.sum().clamp(min=1.0)
+                    loss = loss + anchor_w * anchor_mse
 
                 actor_opt.zero_grad()
                 loss.backward()

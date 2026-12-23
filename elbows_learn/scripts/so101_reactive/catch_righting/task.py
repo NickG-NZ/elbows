@@ -155,7 +155,7 @@ DEFAULT_REWARD = RewardConfig(
 @dataclass(frozen=True, kw_only=True)
 class CatchRightingConfig:
     scenario_weights: dict[str, float] = field(
-        default_factory=lambda: {"tip": 0.60, "wobble": 0.20, "still": 0.10, "fallen": 0.10}
+        default_factory=lambda: {"tip": 0.55, "wobble": 0.15, "still": 0.10, "fallen": 0.20}
     )
     shape_weights: dict[str, float] = field(default_factory=lambda: {s: 0.2 for s in RIGHT_SHAPES})
     # Standing spawns (tip / wobble / still): base edge this far from READY_GRIPPER_XY=(0.226, 0).

@@ -47,32 +47,40 @@ def _annotate(frame: np.ndarray, title: str, subtitle: str, ok: bool) -> np.ndar
     return np.asarray(img)
 
 
-def _compose_grid(tiles: list[np.ndarray], cols: int) -> np.ndarray:
-    h, w, c = tiles[0].shape
+def _compose_grid(tiles: list[np.ndarray | None], cols: int) -> np.ndarray:
+    sample = next(t for t in tiles if t is not None)
+    h, w, c = sample.shape
     rows = (len(tiles) + cols - 1) // cols
     canvas = np.zeros((rows * h, cols * w, c), dtype=np.uint8)
     for idx, tile in enumerate(tiles):
+        if tile is None:
+            continue
         r, col = divmod(idx, cols)
         canvas[r * h : (r + 1) * h, col * w : (col + 1) * w] = tile
     return canvas
 
 
-def _pick_showcase(episodes: list[dict], buckets: tuple[str, ...]) -> list[dict]:
-    """One episode per (bucket, shape), row-major by bucket so each column is a shape."""
+def _pick_showcase(episodes: list[dict], buckets: tuple[str, ...]) -> tuple[list[dict], list[int]]:
+    """One episode per (bucket, shape), keeping each bucket on its own 5-column shape-aligned row."""
     chosen: list[dict] = []
+    grid_slots: list[int] = []
+    ncols = len(cr_task.RIGHT_SHAPES)
+    row_idx = 0
     for bucket in buckets:
-        row: list[dict] = []
-        for shape_name in cr_task.RIGHT_SHAPES:
+        row_found = False
+        for col_idx, shape_name in enumerate(cr_task.RIGHT_SHAPES):
             cands = [
                 ep
                 for ep in episodes
                 if ep.get("shape_name") == shape_name and ep.get("outcome", {}).get("bucket") == bucket
             ]
             if cands:
-                row.append(cands[len(cands) // 2])
-        if row:
-            chosen.extend(row)
-    return chosen
+                chosen.append(cands[len(cands) // 2])
+                grid_slots.append(row_idx * ncols + col_idx)
+                row_found = True
+        if row_found:
+            row_idx += 1
+    return chosen, grid_slots
 
 
 @torch.no_grad()
@@ -89,9 +97,11 @@ def render_run(
     examples_path = run_dir / "examples.json"
     out_dir = out_dir or (run_dir / "videos")
     payload = json.loads(examples_path.read_text())
-    episodes = _pick_showcase(payload["episodes"], buckets)
+    episodes, grid_slots = _pick_showcase(payload["episodes"], buckets)
     if not episodes:
         raise ValueError(f"no episodes matched buckets {buckets} in {examples_path}")
+    ncols = len(cr_task.RIGHT_SHAPES)
+    n_slots = ((max(grid_slots) // ncols) + 1) * ncols
 
     n = len(episodes)
     dev = torch.device("cpu")
@@ -116,7 +126,7 @@ def render_run(
             raw = env.render(camera=camera, width=size, height=size).cpu().numpy()
             metrics = env.task.metrics(env.sim)
             t_s = step_idx / cr_task.CONTROL_HZ
-            tiles: list[np.ndarray] = []
+            grid_tiles: list[np.ndarray | None] = [None] * n_slots
             for i in range(n):
                 if done[i] and frozen_frames[i] is not None:
                     tile = frozen_frames[i]
@@ -134,10 +144,9 @@ def render_run(
                     sub = f"t={t_s:.2f}s  tilt={tilt:.1f}deg" + (f"  [{tag}]" if tag else "")
                     tile = _annotate(raw[i], titles[i], sub, ok=ok)
                     last_tiles[i] = tile
-                tiles.append(tile)
+                grid_tiles[grid_slots[i]] = tile
                 per_ep_frames[i].append(tile)
-            cols = min(len(cr_task.RIGHT_SHAPES), n)
-            grid_frames.append(_compose_grid(tiles, cols=cols))
+            grid_frames.append(_compose_grid(grid_tiles, cols=ncols))
 
         capture(0)
         for step in range(1, max_steps + 1):
