@@ -1,10 +1,12 @@
 """SO-101 CPU experiment. Carry a free block across a table while protecting a free cylinder."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NamedTuple
 
 import torch
+from elbows_sim.core.sim import Sim
 from elbows_sim.tasks.so101_catch_roll import So101CatchRoll
 from torch import Tensor
 
@@ -183,39 +185,61 @@ def simulate(
     n = len(trials.tick)
     if weights.shape != (n, PARAMETERS) or trials.speed.shape != (n,):
         raise ValueError("Expected a speed and one policy parameter vector per rollout")
+    if plan is None:
+        plan = transfer()
+    if plan.ndim == 2:
+        plan = plan[:, None, :].expand(-1, n, -1)
+    if grip_gain is None:
+        grip_gain = torch.zeros(n)
+    if grip_gain.shape != (n,) or plan.shape[1:] != (n, 6):
+        raise ValueError("Expected one grip gain and one six-joint plan per rollout")
+    control = CarryPolicy(weights, plan[0], grip_gain)
+
+    def act(tick: int, sim: Sim, support: Tensor) -> tuple[Tensor, Tensor]:
+        command, pan = control(plan[tick], sim.joint_pos(), sim.body_state("post"), sim.body_state("block")[:, 2])
+        return sim.action_of(command), pan
+
+    return rollout(trials, plan, act, record=record)
+
+
+@torch.no_grad()
+def rollout(
+    trials: Trials,
+    plan: Tensor,
+    act: Callable[[int, Sim, Tensor], tuple[Tensor, Tensor]],
+    *,
+    record: bool = False,
+) -> dict[str, Tensor]:
+    """Hold one normalized action for eight substeps. Only past support readings reach the policy."""
+    n = len(trials.tick)
+    if plan.ndim != 3 or plan.shape[1:] != (n, 6) or trials.speed.shape != (n,):
+        raise ValueError("Expected time × worlds × six joint targets and one push per world")
     sim = world(n, single_step=True)
     try:
-        if plan is None:
-            plan = transfer()
-        if plan.ndim == 2:
-            plan = plan[:, None, :].expand(-1, n, -1)
-        if grip_gain is None:
-            grip_gain = torch.zeros(n)
-        if grip_gain.shape != (n,) or plan.shape[1:] != (n, 6):
-            raise ValueError("Expected one grip gain and one six-joint plan per rollout")
         ids = torch.arange(n)
         sim.reset(ids)
         initial = plan[0].contiguous()
         sim.set_joint_state(ids, initial, torch.zeros_like(initial))
-        control = CarryPolicy(weights, initial, grip_gain)
         probe = Contacts(sim)
         trace = []
         physics = []
-        for t, ref in enumerate(plan):
+        support = torch.zeros(n, 2, dtype=torch.bool)
+        for t in range(len(plan)):
             hit = ids[(trials.tick == t) & (trials.speed != 0)]
             if len(hit):
                 post = sim.body_state("post")[hit].clone()
                 post[:, 8] += trials.speed[hit]
                 post[:, 10] -= trials.speed[hit] / 0.15
                 sim.set_body_state("post", hit, post)
-            command, pan = control(ref, sim.joint_pos(), sim.body_state("post"), sim.body_state("block")[:, 2])
-            sim.set_action(sim.action_of(command))
+            action, pan = act(t, sim, support)
+            sim.set_action(action)
             # Hold a single 50 Hz command. Sampling only at the end misses short drops.
             readings = []
             for _ in range(SUBSTEPS):
                 sim.step()
                 readings.append([probe.read(d) for d in sim.datas])
             physics.append(torch.tensor(readings, dtype=torch.bool))
+            support = physics[-1][-1, :, :2]  # bilateral jaw contact and table contact
             sample = {
                 "block": sim.body_state("block").clone(),
                 "post": sim.body_state("post").clone(),
@@ -223,7 +247,9 @@ def simulate(
             }
             if record:
                 sample.update(
-                    q=sim.joint_pos().clone(), tip=sim.frame_pos("gripper_frame_link").clone(), command=command
+                    q=sim.joint_pos().clone(),
+                    tip=sim.frame_pos("gripper_frame_link").clone(),
+                    command=sim.target_of(action),
                 )
             trace.append(sample)
         log = {key: torch.stack([step[key] for step in trace]) for key in trace[0]}
@@ -310,6 +336,7 @@ def score(trials: Trials, log: dict[str, Tensor]) -> dict[str, Tensor]:
         **support,
         "success": success,
         "delivery": delivery,
+        "pickup": lifted,
         "carry": carry,
         "upright": upright,
         "forearm": forearm.any(0),

@@ -2,6 +2,14 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-23 — Keep safe deliveries after a missed brace in the cloning data
+
+Filtering carry demonstrations to successes on both objects removed every recovery after a
+fallen cylinder. The first neural clone could pick up the block yet lose it well after contact.
+Include safe deliveries even when the cylinder falls, and score delivery conditional on the
+miss. Track pickup too. The unmodified reach actor recorded zero drops because it never lifted
+the block.
+
 ## 2026-12-21 — Check the handoff at physics rate
 
 The SO-101 block could finish on target even after the jaws opened early. In one replay a jaw lost

@@ -761,6 +761,60 @@ Run `uv run python elbows_learn/scripts/so101_reactive_execution/carry_search.py
 for the push, wobble and still comparison. Its `--train` refits only the shoulder. Pass the resulting
 `policy.json` to `grip_search.py --policy` with `--train` to fit the jaw gain on top.
 
+### Carry with the goal-conditioned reach actor (2026-12-23)
+
+**Warm start.** [PayloadActor](../../elbows_learn/scripts/so101_reactive_execution/carry_actor.py)
+loads the earlier goal-conditioned actor from `runs/reactive_execution/dapg-988c100535eb/dapg.pt`.
+Its original weights and statistics stay frozen. The existing 322-value observation still follows
+the original reach path. For a payload task, append 19 privileged features for the entire episode.
+These describe the block position, velocity and displacement from the hand, the goal offset, the
+previous physics step's bilateral jaw and table contacts and six bins of cylinder angular velocity.
+The cylinder has keep intent throughout the carry. A 256–128 SiLU MLP takes the shared plan and
+history embeddings, current arm state, scene and payload features and adds six corrections to the
+actor outputs. All six joint targets come from the network at 50 Hz. No time of impact, scenario
+label, expert command or release threshold is supplied to the actor.
+
+**Data.** CPU MuJoCo, 24 launches (seed 26101) repeated under five conditions. For demonstrations
+only, the existing carry pilot flexed the wrist an extra 0.05 rad near placement to allow more
+contact overlap. The network saw the original reference throughout. All 120 deliveries passed the
+400 Hz support checks. Keep the 12 missed braces too, so there are examples of completing a carry
+after the cylinder falls. Clone 86,520 pre-action observation and command pairs with 7,200 Adam
+updates of 512 samples, seed 101. Half of each minibatch gets small observation perturbations.
+Only the added 81,798 parameters train. This checkpoint has had no carry PPO updates.
+
+**Paired test.** 32 new pushes (seed 31001) with the same timing and speed in each of the first
+three rows. Each count is out of 32. The pilot column uses the original wrist motion. All policies
+see the same requested plan. The unchanged reach actor never picked up the block.
+
+| Condition | Neural delivery | Neural unsafe release | Neural both goals | Pilot delivery | Pilot both goals |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordinary carry with push | 30 | 1 | 23 | 32 | 23 |
+| Open request near push | 30 | 1 | 23 | 32 | 23 |
+| Open request during descent | 27 | 5 | 22 | 30 | 22 |
+| Weak wobble | 32 | 0 | 32 | 32 | 32 |
+| Still | 32 | 0 | 32 | 32 | 32 |
+
+On ordinary pushes the network finished delivery on seven of the nine missed braces. Across the
+three push conditions it delivered all three times on 26/32 matched starts. Clean-input cloning
+with the same data and optimizer delivered all three on 23/32. One training seed and one physical
+transfer path limit what can be inferred. The still controls repeat the same start.
+
+**Does cylinder feedback matter?** Repeat the ordinary pushes with cylinder observations from an
+undisturbed world, recomputing hand-relative position and rate history. The real push, arm state,
+contact feedback and block observations remain live. Commands were identical before each push.
+Eight starts met both goals in both runs, 15 only with live observations and nine in neither.
+No reference cylinder was touched. The original CPU rolling suite (seed 6703) matched every saved
+metric, including 127/128 all-four successes.
+
+**Limit.** The carry actor can still lose support after a missed brace or release early on descent.
+It has no learned choice to put down, intercept with the gripper and regrasp. Keep measuring delivery
+on failed saves separately, especially before starting PPO.
+
+Local checkpoint and paired results are in `runs/reactive_execution/carry-neural/v1/`. Refit with
+`uv run python elbows_learn/scripts/so101_reactive_execution/carry_transfer.py runs/reactive_execution/carry-neural/refit --train`.
+Pass `--source` for a different original reach checkpoint. To evaluate without training, replace
+`--train` with `--checkpoint runs/reactive_execution/carry-neural/v1/warm.pt`.
+
 ### From state to learned perception
 
 The intended fast actor is a **visual System 0** in SuperSONIC's terminology for the control layer.
