@@ -2,6 +2,15 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-24 — Check the grasp at disturbance onset
+
+Changing the upright post to a stationary sideways cylinder broke pickup before any roll.
+The payload head had seen a single object pose during pickup. A count of missed stops alone
+hid that failure. Report the full episode from reset, then replay a successful pickup and
+hand control back before launch. Check the block is actually airborne and gripped at onset.
+Separate immediate loss of support from an unsafe final handoff. Replay the entire nominal
+carry too, to check that an unattended fast object really reaches the tray.
+
 ## 2026-12-23 — Keep safe deliveries after a missed brace in the cloning data
 
 Filtering carry demonstrations to successes on both objects removed every recovery after a

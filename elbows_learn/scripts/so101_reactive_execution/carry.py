@@ -24,14 +24,15 @@ BINS = 6
 BIN_STEPS = 5
 WINDOW = BINS * BIN_STEPS
 PARAMETERS = 2 * BINS + 2
+CARRY_SCENE = Path(__file__).with_name("carry.xml")
 
 
-def world(count: int, *, single_step: bool = False):
+def world(count: int, *, single_step: bool = False, mjcf: Path = CARRY_SCENE):
     # Same arm, jaws and calibrated setpoint response as the rolling-cylinder experiment.
     scene = replace(
         So101CatchRoll().scene,
         name="carry_and_brace",
-        assets={"mjcf": Path(__file__).with_name("carry.xml")},
+        assets={"mjcf": mjcf},
         bodies=("block", "post"),
         cameras=("angled", "main", "aux"),
         physics_dt=1 / (HZ * SUBSTEPS),
@@ -131,6 +132,9 @@ class ContactSample(NamedTuple):
     other_contact: bool
     slow: bool
     on_target: bool
+    post_on_table: bool
+    in_tray: bool
+    payload_contact: bool
 
 
 class Contacts:
@@ -145,6 +149,8 @@ class Contacts:
         self.target_x, self.target_y = DESTINATION.tolist()
         self.post = m.geom("cylinder").id
         self.table = m.geom("table").id
+        self.trays = {i for i, body in enumerate(self.geoms) if m.body(body).name in ("left_tray", "right_tray")}
+        self.environment = self.trays | {i for i in range(m.ngeom) if m.geom(i).name in ("table", "floor")}
         self.jaws = {m.geom(name).id for name in ("fixed_jaw", "moving_jaw")}
         self.forearm = m.body("lower_arm_link").id
 
@@ -156,7 +162,9 @@ class Contacts:
                 block.add(b if a == self.block else a)
             if a == self.post or b == self.post:
                 post.add(b if a == self.post else a)
-        post.discard(self.table)
+        post_on_table = self.table in post
+        in_tray = bool(post & self.trays)
+        post.difference_update(self.environment)
         links = {self.geoms[g] for g in post - self.jaws}
         x, y, _ = data.geom_xpos[self.block]
         v = data.qvel[self.velocity : self.velocity + 3]
@@ -169,6 +177,9 @@ class Contacts:
             bool(links - {self.forearm}),
             bool(v @ v <= MAX_LANDING_SPEED**2),
             bool((x - self.target_x) ** 2 + (y - self.target_y) ** 2 < TARGET_RADIUS**2),
+            post_on_table,
+            in_tray,
+            self.block in post,
         )
 
 
@@ -209,15 +220,25 @@ def rollout(
     act: Callable[[int, Sim, Tensor], tuple[Tensor, Tensor]],
     *,
     record: bool = False,
+    mjcf: Path = CARRY_SCENE,
+    initial_post: Tensor | None = None,
+    velocity_delta: Tensor | None = None,
 ) -> dict[str, Tensor]:
     """Hold one normalized action for eight substeps. Only past support readings reach the policy."""
     n = len(trials.tick)
     if plan.ndim != 3 or plan.shape[1:] != (n, 6) or trials.speed.shape != (n,):
         raise ValueError("Expected time × worlds × six joint targets and one push per world")
-    sim = world(n, single_step=True)
+    if velocity_delta is None:
+        velocity_delta = plan.new_zeros(n, 6)
+        velocity_delta[:, 1] = trials.speed
+        velocity_delta[:, 3] = -trials.speed / 0.15
+    moving = (velocity_delta != 0).any(1)
+    sim = world(n, single_step=True, mjcf=mjcf)
     try:
         ids = torch.arange(n)
         sim.reset(ids)
+        if initial_post is not None:
+            sim.set_body_state("post", ids, initial_post)
         initial = plan[0].contiguous()
         sim.set_joint_state(ids, initial, torch.zeros_like(initial))
         probe = Contacts(sim)
@@ -225,11 +246,10 @@ def rollout(
         physics = []
         support = torch.zeros(n, 2, dtype=torch.bool)
         for t in range(len(plan)):
-            hit = ids[(trials.tick == t) & (trials.speed != 0)]
+            hit = ids[(trials.tick == t) & moving]
             if len(hit):
                 post = sim.body_state("post")[hit].clone()
-                post[:, 8] += trials.speed[hit]
-                post[:, 10] -= trials.speed[hit] / 0.15
+                post[:, 7:] += velocity_delta[hit]
                 sim.set_body_state("post", hit, post)
             action, pan = act(t, sim, support)
             sim.set_action(action)
@@ -294,12 +314,39 @@ def support_outcomes(log: dict[str, Tensor]) -> dict[str, Tensor]:
     }
 
 
+def payload_outcomes(trials: Trials, log: dict[str, Tensor]) -> dict[str, Tensor]:
+    """Judge the block independently of the other object's goal."""
+    block = log["block"]
+    support = support_outcomes(log)
+    tail = slice(-(HZ // 2), None)
+    last_half_second = slice(-(HZ // 2) * SUBSTEPS, None)
+    distance = (block[:, :, :2] - DESTINATION).norm(dim=-1)
+    # Require an actual pickup before the disturbance, independent of the planned opening tick.
+    airborne = (log["gripped"] & ~log["on_table"]).unflatten(0, (-1, SUBSTEPS)).all(1)
+    before = torch.arange(len(block))[:, None] < trials.tick
+    lifted = (before & airborne & (block[:, :, 2] > 0.03)).any(0)
+    carry = lifted & ~support["unsafe_release"]
+    delivery = (
+        carry
+        & support["landed_at_target"]
+        & log["table_only"][last_half_second].all(0)
+        & ((distance[tail] < TARGET_RADIUS) & (block[tail, :, 7:10].norm(dim=-1) < 0.01)).all(0)
+    )
+    return {
+        **support,
+        "delivery": delivery,
+        "pickup": lifted,
+        "carry": carry,
+        "error_mm": 1000 * distance[-1],
+    }
+
+
 def score(trials: Trials, log: dict[str, Tensor]) -> dict[str, Tensor]:
     """Require continuous support and simultaneous rest after the arm withdraws."""
     post = log["post"]
-    block = log["block"]
     forearm, jaw, other = log["forearm_contact"], log["jaw_contact"], log["other_contact"]
-    support = support_outcomes(log)
+    support = payload_outcomes(trials, log)
+    delivery = support["delivery"]
     unsafe = support["unsafe_release"]
     # Contact traces use physics time. Kinematic observations use controller time.
     last_half_second = slice(-(HZ // 2) * SUBSTEPS, None)
@@ -317,38 +364,22 @@ def score(trials: Trials, log: dict[str, Tensor]) -> dict[str, Tensor]:
         & ~jaw[last_half_second].any(0)
         & ~other[last_half_second].any(0)
     )
-    distance = (block[:, :, :2] - DESTINATION).norm(dim=-1)
-    # Require an actual pickup before the disturbance, independent of the planned opening tick.
-    airborne = (log["gripped"] & ~log["on_table"]).unflatten(0, (-1, SUBSTEPS)).all(1)
-    before = torch.arange(len(block))[:, None] < trials.tick
-    lifted = (before & airborne & (block[:, :, 2] > 0.03)).any(0)
-    carry = lifted & ~unsafe
-    delivery = (
-        carry
-        & support["landed_at_target"]
-        & log["table_only"][last_half_second].all(0)
-        & ((distance[tail] < TARGET_RADIUS) & (block[tail, :, 7:10].norm(dim=-1) < 0.01)).all(0)
-    )
     early = torch.arange(len(forearm))[:, None] < trials.tick * SUBSTEPS
     valid = ~((forearm | jaw) & early).any(0) & ~other.any(0) & ~support["occupied_jaw_contact"]
     success = upright & delivery & valid
     return {
         **support,
         "success": success,
-        "delivery": delivery,
-        "pickup": lifted,
-        "carry": carry,
         "upright": upright,
         "forearm": forearm.any(0),
         "jaw_on_post": jaw.any(0),
         "clean_contacts": valid,
         "peak": tilt.amax(0),
         "final": tilt[-1],
-        "error_mm": 1000 * distance[-1],
         # Dropping the block always loses, even if the post is saved or the block is recovered.
         "reward": torch.where(
             unsafe,
-            -torch.ones_like(distance[-1]),
+            -torch.ones_like(tilt[-1]),
             success.float()
             - 0.18 * log["pan"].abs().sum(0) / 25
             + 0.2 * delivery.float()

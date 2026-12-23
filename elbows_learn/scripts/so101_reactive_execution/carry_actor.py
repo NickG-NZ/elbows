@@ -66,7 +66,9 @@ class PayloadActor(Actor):
 class CarryInputs:
     """Build the intervention observation before each action, with the original units and history order."""
 
-    def __init__(self, plan: Tensor):
+    def __init__(self, plan: Tensor, *, size: tuple[float, float] = (0.022, 0.15), pass_goal: Tensor | None = None):
+        self.shape = plan.new_tensor([10 * size[0], 10 * size[1], 0.0]).expand(plan.shape[1], -1)
+        self.goal = plan.new_zeros(plan.shape[1], 1) if pass_goal is None else pass_goal[:, None].to(plan)
         padded = torch.cat((plan[:1], plan, plan[-1:]))
         velocity = (padded[2:] - padded[:-2]) * (HZ / 2)
         self.motion = torch.cat((plan, velocity), dim=-1)
@@ -89,8 +91,7 @@ class CarryInputs:
         if post is None:
             post = sim.body_state("post")
         block = sim.body_state("block")
-        # Same cylinder features as So101CatchRoll.observation. No mass, keep intent throughout.
-        shape = post.new_tensor([0.22, 1.5, 0.0]).expand(len(q), -1)
+        # Match the reach actor: decimetres, hidden mass and one keep/pass bit.
         scene = torch.cat(
             (
                 hand,
@@ -98,9 +99,9 @@ class CarryInputs:
                 post[:, 7:10],
                 0.1 * post[:, 10:],
                 body_z_axis(post[:, 3:7]),
-                shape,
+                self.shape,
                 post[:, :3] - hand,
-                post.new_zeros(len(q), 1),
+                self.goal,
             ),
             dim=-1,
         )

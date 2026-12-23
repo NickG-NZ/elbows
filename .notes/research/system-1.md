@@ -815,6 +815,66 @@ Local checkpoint and paired results are in `runs/reactive_execution/carry-neural
 Pass `--source` for a different original reach checkpoint. To evaluate without training, replace
 `--train` with `--checkpoint runs/reactive_execution/carry-neural/v1/warm.pt`.
 
+### Rolling and sliding objects during a carry (2026-12-24)
+
+[Carry crossings](../../elbows_learn/scripts/so101_reactive_execution/carry_crossing.py)
+uses the same 14.42 s transfer, a finite tabletop and the reach task's collection trays.
+The frozen `carry-neural/v1/warm.pt` actor gets the actual object pose, motion, dimensions and
+keep/pass bit from reset. It sees no launch time or scenario label. Each of 16 starts per event
+has four versions. Stop and pass have identical physical initial conditions and impulses. Slow
+and stationary objects retain the keep goal and must be left alone. Launch ticks are sampled
+from 230–410 at 50 Hz with travel in both directions. Seed 41201 shares the lane and timing
+draws across events. These are 48 matched event configurations on one nominal plan.
+
+* Straight and diagonal rolls use a 32 mm radius, 100 mm long cylinder with initial no-slip
+  spin, 0.40–0.46 m/s fast and 0.045–0.08 m/s slow. The diagonal heading differs by 0.12 rad.
+* The upright can has a 36 mm radius and 80 mm height. Its sliding friction is 0.05.
+  It starts without spin at 0.84–0.966 m/s or 0.36–0.465 m/s. The goal concerns where
+  it comes to rest. Upright orientation after impact is unconstrained.
+
+Success requires the block held clear of the table for the full control tick before launch,
+continuous safe support through delivery and the requested object outcome. A stop requires
+post-launch contact with the forearm or an empty jaw and a final half second resting unassisted
+on the table. Contact with the payload or another link invalidates it. A pass requires the
+opposite tray with no intervention. Contact and support checks run at 400 Hz.
+
+**From reset**, the actor failed to pick up the block in all 192 episodes, even with stationary
+objects. Replaying its entire undisturbed upright-post carry delivered all 192 blocks. All 48
+fast trajectories reached the intended tray untouched. All slow and stationary objects stayed
+on the table, though the delivery motion brushed six of them. Keep the no-touch criterion.
+
+**After pickup**, replay only the first 4.20 s of that same carry, then give control to the actor
+before any launch. All 192 episodes have a live grasp at launch. Counts below are out of 48 per
+row. Loss in the first second means at least one physics step without bilateral grip or table
+support. The full delivery test also rejects unsafe touchdown.
+
+| Command and motion | Lost support within 1 s | Safe delivery | Both goals |
+| --- | ---: | ---: | ---: |
+| Stop fast | 38 | 0 | 0 |
+| Pass fast | 16 | 0 | 0 |
+| Let settle | 0 | 5 | 5 |
+| Leave still | 0 | 0 | 0 |
+
+On stop commands, early support loss occurred on 15/16 straight rolls, 15/16 diagonal rolls
+and 8/16 slides. The five successful slow cases were slides. The actor has problems with
+pickup and final handoff even without a disturbance. First restore these on a mixture of
+object poses and goals. Preserve tip performance and safe delivery after missed saves.
+
+**Scripted feasibility check.** [One early roll](../../elbows_learn/scripts/so101_reactive_execution/carry_setdown.py)
+starts at 2.92 s, just after lift, at 0.40 m/s. A hand-tuned trajectory returns the block to the
+pickup pad, opens, stops the cylinder with a free jaw, regrasps and delivers within 20.5 mm
+of the target. The table alone supports the block during every jaw–cylinder contact. On the
+same launch the unmodified transfer passes to the tray and delivers. This example uses the
+known timing and a selected plan. Feasibility later in the carry remains open. Even on this
+early launch the neural actor failed both commands when given the first 2.80 s of pickup replay.
+
+Run from the repository root. Local traces and summaries are in `runs/reactive_execution/carry-events/final/`.
+
+```sh
+uv run python elbows_learn/scripts/so101_reactive_execution/carry_crossing.py runs/reactive_execution/carry-events/recheck --record
+uv run python elbows_learn/scripts/so101_reactive_execution/carry_setdown.py runs/reactive_execution/carry-events/recheck
+```
+
 ### From state to learned perception
 
 The intended fast actor is a **visual System 0** in SuperSONIC's terminology for the control layer.
