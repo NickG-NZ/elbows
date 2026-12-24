@@ -113,7 +113,7 @@ def write_scene(batch: Crossing, path: Path) -> None:
 
 
 def run(
-    batch: Crossing, actor: PayloadActor, *, replay: Tensor | None = None, record: bool = False
+    batch: Crossing, actor: Callable[[Tensor], Tensor], *, replay: Tensor | None = None, record: bool = False
 ) -> dict[str, Tensor]:
     plan = transfer()[:, None].expand(-1, len(batch.pass_goal), -1)
     inputs = CarryInputs(plan, size=batch.size, pass_goal=batch.pass_goal)

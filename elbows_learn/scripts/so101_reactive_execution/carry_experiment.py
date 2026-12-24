@@ -1,0 +1,117 @@
+"""Train the mixed carry policy and run unassisted, matched CPU MuJoCo tests."""
+
+import argparse
+import json
+from pathlib import Path
+
+import torch
+from carry_choice import CHOICE_EVENTS, CHOICE_SEED, collect_choices, fit_choice
+from carry_crossing import CASES, CHECKPOINT, EVENTS, crossings, outcomes, run
+from carry_mixed import MixedActor
+from carry_mixed_data import TRAIN_SEED, collect, early_crossings, lift_crossings
+from carry_mixed_train import FIT_SEED, warm_start
+from carry_transfer import CASES as TIP_CASES
+from carry_transfer import EVAL_SEED as TIP_SEED
+from carry_transfer import run as tip_run
+from carry_transfer import scenarios
+from torch import Tensor
+
+EARLY_SEED = 75113
+CROSSING_SEED = 41201
+SUITES = (*CHOICE_EVENTS, "tip")
+
+
+def evaluate(
+    actor: MixedActor, event: str, output: Path, count: int, record: bool, seed: int | None = None
+) -> dict[str, object]:
+    actor.reset()
+    actor.eval()
+    if event == "tip":
+        seed = TIP_SEED if seed is None else seed
+        cases = TIP_CASES
+        metrics, _ = tip_run(*scenarios(seed, count), actor)
+        trace = None
+    else:
+        cases = CASES
+        if event in ("early", "early_diagonal"):
+            seed = EARLY_SEED if seed is None else seed
+            batch = early_crossings(seed, count, "roll" if event == "early" else "diagonal")
+        elif event == "lift":
+            seed = EARLY_SEED if seed is None else seed
+            batch = lift_crossings(seed, count)
+        else:
+            seed = CROSSING_SEED if seed is None else seed
+            batch = crossings(event, seed, count)
+        decisions = []
+
+        def act(obs: Tensor) -> Tensor:
+            action = actor(obs)
+            assert actor.committed is not None
+            decisions.append(actor.committed.flatten())
+            return action
+
+        trace = run(batch, act, record=record)
+        metrics = outcomes(batch, trace)
+        committed = torch.stack(decisions)
+        metrics["interrupted"] = committed.any(0)
+        metrics["anticipated"] = (committed & (torch.arange(len(trace["post"]))[:, None] < batch.trials.tick)).any(0)
+        if record:
+            trace["committed"] = committed
+            trace["launch"] = batch.trials.tick
+
+    result = {k: v.view(len(cases), count).sum(1).tolist() for k, v in metrics.items() if v.dtype == torch.bool}
+    summary: dict[str, object] = {"seed": seed, "starts": count, "cases": cases, **result}
+    if event != "tip":
+        summary["stop_and_pass"] = int(metrics["success"].view(len(cases), count)[:2].all(0).sum())
+    torch.save({"metrics": metrics, "trace": trace if record else None}, output / f"{event}.pt")
+    (output / f"{event}.json").write_text(json.dumps(summary, indent=2) + "\n")
+    print(event, json.dumps(summary), flush=True)
+    return summary
+
+
+def train(output: Path, source: Path, seed: int) -> MixedActor:
+    data = output / "data"
+    data.mkdir(exist_ok=True)
+    for name in (*EVENTS, "tip", "early"):
+        collect(data, name, 12 if name == "early" else 6)
+    actor = warm_start(data, output, 16000, source=source, fit_seed=seed)
+    for event in CHOICE_EVENTS:
+        count = {"early": 24, "early_diagonal": 8, "lift": 8}.get(event, 4)
+        collect_choices(actor.eval(), output, event, count)
+    fit_choice(actor, data, output)
+    config = {"source": str(source), "fit_seed": seed, "demonstrations": TRAIN_SEED, "choices": CHOICE_SEED}
+    (output / "train.json").write_text(json.dumps(config, indent=2) + "\n")
+    return actor
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--train", action="store_true")
+    mode.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--source", type=Path, default=CHECKPOINT)
+    parser.add_argument("--fit-seed", type=int, default=FIT_SEED)
+    parser.add_argument("--event", choices=SUITES)
+    parser.add_argument("--count", type=int)
+    parser.add_argument("--seed", type=int, help="Override the benchmark seeds for a new evaluation")
+    parser.add_argument("--record", action="store_true")
+    args = parser.parse_args()
+    if args.seed in (CHOICE_SEED, TRAIN_SEED):
+        parser.error("Use an evaluation seed distinct from training")
+    if args.count is not None and args.count < 1:
+        parser.error("Use at least one start")
+    torch.set_num_threads(1)
+    args.output.mkdir(parents=True, exist_ok=True)
+    if args.train:
+        actor = train(args.output, args.source, args.fit_seed)
+    else:
+        actor = MixedActor()
+        actor.load_state_dict(torch.load(args.checkpoint, map_location="cpu", weights_only=True))
+    for event in (args.event,) if args.event else SUITES:
+        count = args.count or (32 if event == "tip" else 16)
+        evaluate(actor, event, args.output, count, args.record, args.seed)
+
+
+if __name__ == "__main__":
+    main()

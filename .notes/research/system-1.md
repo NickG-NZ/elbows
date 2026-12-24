@@ -875,6 +875,84 @@ uv run python elbows_learn/scripts/so101_reactive_execution/carry_crossing.py ru
 uv run python elbows_learn/scripts/so101_reactive_execution/carry_setdown.py runs/reactive_execution/carry-events/recheck
 ```
 
+### Learned set-down and resumption during an early roll (2026-12-24)
+
+[MixedActor](../../elbows_learn/scripts/so101_reactive_execution/carry_mixed.py) runs
+from reset at 50 Hz. Its only plan is the ordinary 14.42 s transfer. It receives the same
+341 privileged inputs including the keep/pass bit. There is no replay prefix, time of impact,
+scenario label, demonstration trajectory or external switch at inference.
+
+* A learned linear classifier uses radius and half-length to route the tall cylinder to the
+  frozen tipping actor. The 322-input empty-hand path is also frozen. Geometry separates
+  the current scenes perfectly, so this says little about unfamiliar shapes.
+* For crossings, a shared 128–128–64 SiLU MLP predicts six normalized actions for continuing
+  and six for setting down, intercepting and finishing. It sees the nominal preview, current
+  joints, velocities, previous action and 13 payload features. It does not see the cylinder.
+* A 41–48–1 network sees the cylinder, intent, hand, payload and current reference and
+  decides whether to start the second response. A positive logit commits it for the rest
+  of the episode. The motor keeps using live state. The actor can make one diversion and
+  cannot cancel it or retarget the interception based on subsequent cylinder motion.
+
+**Training.** CPU MuJoCo. Six starts each for straight, diagonal and sliding crossings with
+four matched conditions, six starts with the five original tipping conditions and 12 early
+starts with the four conditions. Seed 52203. The script starts at tick 146, exactly when the
+object moves. Eight of 12 scripted stops met all criteria. Clone only clean interventions
+and safe ordinary carries, including deliveries following missed saves. The motor saw
+5,768 intervention samples and 77,147 ordinary samples, with equal sampling of the two
+responses in each 512-example batch. Adam with cosine decay over 16,000 updates. Of three
+seeds (550, 211, 333), 550 delivered safely on all six validation interventions (seed 53301)
+with the choice forced at launch. Four met both goals. Use 550 for the following tests.
+
+[Choice training](../../elbows_learn/scripts/so101_reactive_execution/carry_choice.py)
+freezes the motors and estimates the return of each choice by running two worlds with the
+same learned carry up to the disturbance, then forcing opposite choices at onset. The
+decision receives the pre-action observation. Across 208 contexts (seed 61203), optimize
+the exact expected return of the binary choice. Unsafe release earns −2, a safe delivery
+earns 1 and meeting both goals earns 2. This is a contextual bandit. It samples decisions
+at onset during training and runs the decision every tick during evaluation. The auxiliary
+imitation loss fades linearly to zero over 400 updates. The last 200 use only outcomes.
+No joint-level PPO update was made. Executing the second response remains an imitation skill.
+
+**Evaluation from reset.** The development runs used seed 75113 for the new timing cases and
+41201 for the original crossings. Early launches span ticks 143–148 (2.86–2.96 s) with speeds
+0.38–0.42 m/s coming toward the pickup pad. Lift uses ticks 150–229, then the original
+crossings use ticks 230–410 and both directions. Each entry below is out of 16. The last
+five columns use a separate seed, 81323, after fixing false decisions on tray impacts.
+
+| Scene | Development stop | Fresh stop | Fresh pass | Fresh settle | Fresh still | Fresh safe deliveries on stop |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Early straight roll | 7 | 9 | 16 | 16 | 16 | 15 |
+| Early diagonal roll | 0 | 0 | 16 | 16 | 7 | 16 |
+| Straight roll during lift | 0 | 0 | 16 | 16 | 16 | 16 |
+| Later straight roll | 0 | 0 | 16 | 14 | 16 | 16 |
+| Later diagonal roll | 0 | 0 | 16 | 16 | 12 | 16 |
+| Later sliding can | 0 | 0 | 16 | 16 | 14 | 16 |
+
+The fresh run had 384/384 blocks in hand at onset, 380/384 safe deliveries and four unsafe
+releases, three on stationary diagonal controls. All 96 passes succeeded. The 96 stop/pass
+pairs had identical motor commands before motion. The actor committed immediately on all 16
+early straight stop trials and on no other trials. Every one of those cylinders stayed on
+the table. Six interventions had 5–45 ms of contact overlap between jaw–cylinder and
+gripper–block contact. The table supported the block throughout that overlap, but we require
+the gripper to be clear. The remaining failure lost support during final placement. On the
+original tip suite (seed 31001), every Boolean result matched the old actor across all 160
+episodes, including 23/32 ordinary pushes meeting both goals.
+
+**Next.** Increase jaw clearance before contact while preserving gentle touchdown. Measure
+the margin between the last block contact and the first cylinder contact. A later save needs
+a different trajectory or a different contact point. Committing to this same response during
+the high carry caused unsafe releases in the paired training worlds.
+
+The local checkpoint is `runs/reactive_execution/carry-mixed/v3/mixed.pt`. Results are in
+`eval/` and `fresh/` next to it. The video uses paired development start 1 and later misses
+at start 6. To refit from the original tipping checkpoint and repeat the fresh crossing tests,
+run the first command and then run the second with each crossing event.
+
+```sh
+uv run python elbows_learn/scripts/so101_reactive_execution/carry_experiment.py runs/reactive_execution/carry-mixed/refit --train --record
+uv run python elbows_learn/scripts/so101_reactive_execution/carry_experiment.py runs/reactive_execution/carry-mixed/recheck --checkpoint runs/reactive_execution/carry-mixed/refit/mixed.pt --seed 81323 --event early --record
+```
+
 ### From state to learned perception
 
 The intended fast actor is a **visual System 0** in SuperSONIC's terminology for the control layer.

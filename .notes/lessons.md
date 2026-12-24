@@ -2,6 +2,15 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-24 — Test a learned intervention decision throughout the transfer
+
+Training on paired decisions at object launch missed a second source of triggers. The
+network could interpret a cylinder bouncing in the far tray as a new threat. In six later
+episodes this led to a set-down attempt after the object had left the table. Including
+full-rate falling and bouncing examples in the negative set and using transverse speed
+and axis deviation magnitudes removed these triggers on both evaluation seeds. Log the
+first decision tick and compare it to launch, tray contact and delivery.
+
 ## 2026-12-24 — Check the grasp at disturbance onset
 
 Changing the upright post to a stationary sideways cylinder broke pickup before any roll.
