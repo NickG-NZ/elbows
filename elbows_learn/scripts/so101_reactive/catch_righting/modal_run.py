@@ -30,9 +30,8 @@ def _dependencies() -> list[str]:
 def _bundle(warm_start: Path | None) -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        for name in ("task.py", "train.py", "eval_and_examples.py"):
+        for name in ("task.py", "train.py", "eval_and_examples.py", "righting_tabletop.xml"):
             tar.add(HERE / name, arcname=name)
-        tar.add(RIGHTING_TASK / "righting_tabletop.xml", arcname="righting_tabletop.xml")
         if warm_start is not None:
             if not warm_start.is_file():
                 raise FileNotFoundError(f"warm-start checkpoint not found: {warm_start}")

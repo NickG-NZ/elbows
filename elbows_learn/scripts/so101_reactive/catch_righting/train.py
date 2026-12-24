@@ -506,7 +506,9 @@ def train(
                 actions_buf[t] = action
                 log_probs_buf[t] = dist.log_prob(action).sum(-1)
                 values_buf[t] = model.value(critic_obs, head_id)
-                is_floor_buf[t] = env.task.ever_fell_flat.float()
+                # Anchor floor-recovery on unchanged shapes (cylinder, box, bottle); let cup/mug adapt freely to fixed walls.
+                unchanged_shape = (sh_id != cr_task.CUP) & (sh_id != cr_task.MUG)
+                is_floor_buf[t] = (env.task.ever_fell_flat & unchanged_shape).float()
                 if ref_model is not None:
                     ref_act_buf[t] = ref_model.actor(ref_model.norm(aug))
 
