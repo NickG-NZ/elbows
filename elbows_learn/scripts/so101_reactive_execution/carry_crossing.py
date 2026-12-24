@@ -30,6 +30,7 @@ class Crossing:
     pass_goal: Tensor
     size: tuple[float, float]
     sliding: bool
+    brake_tick: Tensor | None = None
 
 
 def crossings(event: str, seed: int, count: int) -> Crossing:
@@ -133,11 +134,29 @@ def run(
 def simulate_crossing(
     batch: Crossing, plan: Tensor, act: Callable[[int, Sim, Tensor], tuple[Tensor, Tensor]], *, record: bool
 ) -> dict[str, Tensor]:
+    def before_control(tick: int, sim: Sim, support: Tensor) -> tuple[Tensor, Tensor]:
+        if batch.brake_tick is not None:
+            ids = torch.where(batch.brake_tick == tick)[0]
+            if len(ids):
+                # A second external impulse cancels the straight roll. Keep the current pose
+                # and let gravity and contacts act normally thereafter.
+                state = sim.body_state("post")[ids].clone()
+                state[:, 8] = 0
+                state[:, 10] = 0
+                sim.set_body_state("post", ids, state)
+        return act(tick, sim, support)
+
     with TemporaryDirectory() as folder:
         path = Path(folder) / "crossing.xml"
         write_scene(batch, path)
         return rollout(
-            batch.trials, plan, act, record=record, mjcf=path, initial_post=batch.initial, velocity_delta=batch.delta
+            batch.trials,
+            plan,
+            before_control,
+            record=record,
+            mjcf=path,
+            initial_post=batch.initial,
+            velocity_delta=batch.delta,
         )
 
 

@@ -590,3 +590,10 @@ through the object on the first step. Gaussian action noise also kept the stiff 
 episode met a stillness objective (< 0.2 rad/s). The stock servos' speed limit and response had been filtering both.
 When an actuator gets faster, start the actor at the rest pose and filter or correlate exploration. Also, the
 SO-101 URDF's effort limit (10 N m) silently caps joint torque in MuJoCo whatever the actuator file says.
+
+## 2026-12-24 — Score the whole carry after a diversion
+
+On the first unified carry policy, all five unsafe early straight stops lost support near final
+placement, roughly nine seconds after the cylinder contact. Log the first unsupported physics
+step and test the full delivery. Selecting on just five straight starts also missed frequent
+unsafe releases on diagonal starts. Include those in the safety checks during training.

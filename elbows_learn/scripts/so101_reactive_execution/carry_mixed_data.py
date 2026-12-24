@@ -47,7 +47,13 @@ def demonstrations(batch: Crossing, *, interrupt: bool) -> tuple[dict[str, Tenso
     if interrupt:
         if (batch.trials.tick != LAUNCH).any():
             raise ValueError("The set-down demonstration must start at launch")
-        targets[:, : n // len(CASES)] = set_down_plan()[:, None]
+        diversion = set_down_plan()[:, None]
+        targets[:, : n // len(CASES)] = diversion
+        if batch.brake_tick is not None:
+            # The demonstration follows the same diversion until the roll stops.
+            brake = batch.brake_tick
+            diverting = (brake >= 0) & (torch.arange(len(targets))[:, None] < brake)
+            targets = torch.where(diverting[..., None], diversion, targets)
     tracker = CarryPolicy(torch.zeros(n, PARAMETERS), nominal[0], torch.zeros(n))
     samples = []
 

@@ -5,26 +5,31 @@ import json
 from pathlib import Path
 
 import torch
+from carry_brake import BRAKE_CASES, brake_trials, response
 from carry_choice import CHOICE_EVENTS, CHOICE_SEED, collect_choices, fit_choice
 from carry_crossing import CASES, CHECKPOINT, EVENTS, crossings, outcomes, run
 from carry_mixed import MixedActor
 from carry_mixed_data import TRAIN_SEED, collect, early_crossings, lift_crossings
 from carry_mixed_train import FIT_SEED, warm_start
+from carry_policy_search import SEARCH_SEED
 from carry_transfer import CASES as TIP_CASES
 from carry_transfer import EVAL_SEED as TIP_SEED
 from carry_transfer import run as tip_run
 from carry_transfer import scenarios
+from carry_unified import UnifiedActor
 from torch import Tensor
 
 EARLY_SEED = 75113
 CROSSING_SEED = 41201
-SUITES = (*CHOICE_EVENTS, "tip")
+SUITES = (*CHOICE_EVENTS, "tip", "brake")
 
 
+@torch.no_grad()
 def evaluate(
-    actor: MixedActor, event: str, output: Path, count: int, record: bool, seed: int | None = None
+    actor: MixedActor | UnifiedActor, event: str, output: Path, count: int, record: bool, seed: int | None = None
 ) -> dict[str, object]:
-    actor.reset()
+    if isinstance(actor, MixedActor):
+        actor.reset()
     actor.eval()
     if event == "tip":
         seed = TIP_SEED if seed is None else seed
@@ -33,7 +38,11 @@ def evaluate(
         trace = None
     else:
         cases = CASES
-        if event in ("early", "early_diagonal"):
+        if event == "brake":
+            seed = EARLY_SEED if seed is None else seed
+            batch = brake_trials(seed, count)
+            cases = BRAKE_CASES
+        elif event in ("early", "early_diagonal"):
             seed = EARLY_SEED if seed is None else seed
             batch = early_crossings(seed, count, "roll" if event == "early" else "diagonal")
         elif event == "lift":
@@ -46,21 +55,34 @@ def evaluate(
 
         def act(obs: Tensor) -> Tensor:
             action = actor(obs)
-            assert actor.committed is not None
-            decisions.append(actor.committed.flatten())
+            if isinstance(actor, MixedActor):
+                assert actor.committed is not None
+                decisions.append(actor.committed.flatten())
             return action
 
-        trace = run(batch, act, record=record)
+        trace = run(batch, act, record=record or event == "brake")
         metrics = outcomes(batch, trace)
-        committed = torch.stack(decisions)
-        metrics["interrupted"] = committed.any(0)
-        metrics["anticipated"] = (committed & (torch.arange(len(trace["post"]))[:, None] < batch.trials.tick)).any(0)
+        if decisions:
+            committed = torch.stack(decisions)
+            metrics["interrupted"] = committed.any(0)
+            metrics["anticipated"] = (committed & (torch.arange(len(trace["post"]))[:, None] < batch.trials.tick)).any(
+                0
+            )
+            if record:
+                trace["committed"] = committed
         if record:
-            trace["committed"] = committed
             trace["launch"] = batch.trials.tick
+            if batch.brake_tick is not None:
+                trace["brake"] = batch.brake_tick
 
     result = {k: v.view(len(cases), count).sum(1).tolist() for k, v in metrics.items() if v.dtype == torch.bool}
     summary: dict[str, object] = {"seed": seed, "starts": count, "cases": cases, **result}
+    if event == "brake":
+        assert trace is not None
+        fork = response(batch, trace, metrics)
+        metrics.update(fork)
+        for name in ("cancelled", "stop_and_cancel"):
+            summary[name] = int(fork[name].sum())
     if event != "tip":
         summary["stop_and_pass"] = int(metrics["success"].view(len(cases), count)[:2].all(0).sum())
     torch.save({"metrics": metrics, "trace": trace if record else None}, output / f"{event}.pt")
@@ -97,7 +119,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, help="Override the benchmark seeds for a new evaluation")
     parser.add_argument("--record", action="store_true")
     args = parser.parse_args()
-    if args.seed in (CHOICE_SEED, TRAIN_SEED):
+    if args.seed in (CHOICE_SEED, TRAIN_SEED, SEARCH_SEED):
         parser.error("Use an evaluation seed distinct from training")
     if args.count is not None and args.count < 1:
         parser.error("Use at least one start")
@@ -106,8 +128,9 @@ def main() -> None:
     if args.train:
         actor = train(args.output, args.source, args.fit_seed)
     else:
-        actor = MixedActor()
-        actor.load_state_dict(torch.load(args.checkpoint, map_location="cpu", weights_only=True))
+        weights = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
+        actor = UnifiedActor() if "history.0.weight" in weights else MixedActor()
+        actor.load_state_dict(weights)
     for event in (args.event,) if args.event else SUITES:
         count = args.count or (32 if event == "tip" else 16)
         evaluate(actor, event, args.output, count, args.record, args.seed)

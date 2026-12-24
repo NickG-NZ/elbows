@@ -953,6 +953,93 @@ uv run python elbows_learn/scripts/so101_reactive_execution/carry_experiment.py 
 uv run python elbows_learn/scripts/so101_reactive_execution/carry_experiment.py runs/reactive_execution/carry-mixed/recheck --checkpoint runs/reactive_execution/carry-mixed/refit/mixed.pt --seed 81323 --event early --record
 ```
 
+### One carry policy that can cancel a diversion (2026-12-24)
+
+The previous motor stopped receiving cylinder feedback once the choice latched. Can the
+arm change course a second time while carrying the block? Keep the original 14.42 s
+transfer, the keep/pass goal and the same 341 privileged inputs. Run a single
+[UnifiedActor](../../elbows_learn/scripts/so101_reactive_execution/carry_unified.py)
+from reset at 50 Hz. All six normalized targets come from one output layer. There is no
+router, latch, rescue plan, event label or teacher at inference. This is a carry specialist.
+Empty-hand reach and vision remain outside the experiment.
+
+The network has 75,366 parameters. A 48–24 encoder sees ten proprioception and action
+samples. A 64–24 encoder sees the live scene, goal, payload and six 100 ms bins of object
+angular velocity. A 160–128–64 SiLU MLP combines both encodings with the nominal preview,
+latest proprioception, previous action and 13 payload features.
+
+**Paired test.** Launch the same early straight roll twice with the same keep goal. In
+one world cancel the cylinder's rolling velocity and spin with a second impulse 460–560 ms
+later. Its pose stays continuous. The actor only sees the resulting state. Reject any pair
+whose commanded targets differ by more than 1e-5 rad before the second impulse. Count a
+cancellation when the arm had already diverted by >0.03 rad relative to the matched pass
+control, the two keep commands separate by >0.03 rad within ten ticks before contact, and
+the braked world succeeds without a set-down and regrasp. Solving both also requires a
+clean stop and safe delivery on the continuing roll.
+
+**Training.** Use the same demonstrations as for the mixed controller plus 12 successful
+examples of abandoning the diversion after braking (seed 52203). The teacher switches
+back to the ordinary plan at the second impulse. Only the ordinary plan is in the inputs.
+Balance each batch across 21,630 tip samples, 5,768 successful set-down samples, 77,147
+ordinary samples and 1,968 samples around cancellation. Perturb half the observations.
+Use 18,000 Adam updates of 384 samples, cosine decay from 0.002 to 0.00001. Select seed
+550 over 211 on four development starts (53301).
+
+After imitation, [search](../../elbows_learn/scripts/so101_reactive_execution/carry_policy_search.py)
+two directions in the last layer. Regress the approximate change for advancing the
+demonstrated approach by one tick on the learned features, separately for arm and jaw.
+Evaluate 20 coefficient pairs including zero on five starts × four conditions (68011).
+Rank by fewest unsafe releases, most pairs solved, most successes and smallest adjustment.
+The selected coefficients (1, 0.5) solved 4/5 pairs with zero unsafe releases on this small
+search set. The final selection uses rollout outcomes only. There was no PPO update.
+
+**Results from reset in CPU MuJoCo.** The brake test uses seed 90123. The six original
+crossing suites use 81323 and tipping uses 31001, the same starts as above.
+
+| Metric | Mixed | Unified after imitation | Unified after search |
+| --- | ---: | ---: | ---: |
+| Cancelled after braking | 0/16 | 16/16 | 16/16 |
+| Safe delivery after braking | 12/16 | 16/16 | 16/16 |
+| Clean stop on the continuing twin | 7/16 | 2/16 | 7/16 |
+| Both twins solved including cancellation | 0/16 | 2/16 | 7/16 |
+| Original early straight saves | 9/16 | 4/16 | 8/16 |
+| Other crossing saves combined | 0/80 | 0/80 | 0/80 |
+| Requested passes | 96/96 | 96/96 | 96/96 |
+| Safe block deliveries across original crossings | 380/384 | 358/384 | 360/384 |
+| Unsafe releases across original crossings | 4/384 | 25/384 | 22/384 |
+| Ordinary tip pushes solved | 23/32 | 24/32 | 24/32 |
+| Safe deliveries across all tipping conditions | 151/160 | 160/160 | 160/160 |
+
+The new arm commands diverged by 0.061–0.107 rad on the first observation after braking,
+before contact. All 16 braked carries maintained bilateral grip from 3 to 10 s. This
+demonstrates feedback within a narrow, demonstrated family. The training data and
+architecture both changed. The result cannot isolate their effects or establish an
+advantage over a reversible hierarchy.
+
+**Keep the mixed checkpoint as baseline.** Of 22 unsafe releases, 11 occurred on early
+diagonal stops, two on stationary diagonal controls, four on lift stops and five on early
+straight stops. The last five all lost support during delivery at 12.99–13.23 s. Next
+train recovery and placement from states the policy actually visits after a diversion.
+Include diagonal and lift starts in safety selection. Require a safe miss over an unsafe
+attempt and keep the paired cancellation check. Hold out new starts and vary the second
+impulse timing and magnitude to test generalization.
+
+Local files are under `runs/reactive_execution/carry-unified/`. The selected checkpoint is
+`j550/unified.pt`. Results are in `eval/`, `warm-eval/` and `baseline/` (brake only). The
+paired replay uses zero-based start 2. To reproduce from the repository root, run
+
+```sh
+scripts=elbows_learn/scripts/so101_reactive_execution
+out=runs/reactive_execution/carry-unified/refit
+uv run python "$scripts/carry_unified_train.py" "$out"
+for event in early early_diagonal lift roll diagonal slide
+do
+    uv run python "$scripts/carry_experiment.py" "$out/eval" --checkpoint "$out/unified.pt" --event "$event" --seed 81323
+done
+uv run python "$scripts/carry_experiment.py" "$out/eval" --checkpoint "$out/unified.pt" --event brake --seed 90123 --record
+uv run python "$scripts/carry_experiment.py" "$out/eval" --checkpoint "$out/unified.pt" --event tip --seed 31001
+```
+
 ### From state to learned perception
 
 The intended fast actor is a **visual System 0** in SuperSONIC's terminology for the control layer.

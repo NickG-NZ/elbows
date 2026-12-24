@@ -26,6 +26,7 @@ def duplicate(batch: Crossing) -> Crossing:
         initial=batch.initial.repeat_interleave(2, dim=0),
         delta=batch.delta.repeat_interleave(2, dim=0),
         pass_goal=batch.pass_goal.repeat_interleave(2),
+        brake_tick=None if batch.brake_tick is None else batch.brake_tick.repeat_interleave(2),
     )
 
 
