@@ -73,6 +73,15 @@ def test_cannot_prop_post_or_use_occupied_gripper_or_other_links(comparison, tic
     assert not score(trials, {**trace, field: altered})["success"][0]
 
 
+def test_report_final_block_orientation_independently_of_delivery(comparison):
+    trials, trace = comparison
+    block = trace["block"].clone()
+    block[-1, 0, 3:7] = torch.tensor([0.5**0.5, 0.5**0.5, 0, 0])
+    result = score(trials, {**trace, "block": block})
+    assert result["final_block_tilt_deg"][0].item() == pytest.approx(90)
+    assert result["delivery"][0]
+
+
 @pytest.mark.parametrize("tick", [300, RELEASE + 1])
 def test_even_one_unsupported_substep_fails_despite_recovery(comparison, tick):
     trials, trace = comparison

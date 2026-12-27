@@ -1,0 +1,168 @@
+"""Full-episode PPO for the privileged SO-101 carry actor, with optional fading demonstrations."""
+
+import math
+
+import torch
+from carry import SUBSTEPS, transfer
+from carry_actor import INPUT_DIM
+from carry_brake import brake_trials
+from carry_choice import reward
+from carry_crossing import CASES, crossings, outcomes, run
+from carry_mixed_data import early_crossings, lift_crossings
+from carry_transfer import CASES as TIP_CASES
+from carry_transfer import run as tip_run
+from carry_transfer import scenarios
+from carry_unified import UnifiedActor
+from elbows_learn.rl.ppo import ActorCritic, PPOConfig
+from elbows_learn.rl.ppo_training import Rollout, advantages_and_returns
+from torch import Tensor, nn
+
+# Every cycle includes late placement after a rescue, matched controls, and tipping.
+EVENTS = ("brake", "early_diagonal", "early", "lift", "tip", "roll", "brake", "early_diagonal", "early", "slide")
+
+
+def worlds(event: str, count: int) -> int:
+    return count * len(TIP_CASES if event == "tip" else CASES)
+
+
+def configuration(lr: float, std: float, fade: int) -> PPOConfig:
+    return PPOConfig(
+        rollout_steps=len(transfer()),
+        lr=lr,
+        critic_lr=5e-4,
+        critic_max_grad_norm=1.0,
+        init_log_std=math.log(std),
+        epochs=4,
+        minibatches=4,
+        gamma=1.0,
+        gae_lambda=0.997,
+        target_kl=0.015,
+        imitation_coef=0.1 if fade else 0.0,
+        imitation_fade_iterations=fade,
+    )
+
+
+def learner(actor: UnifiedActor, cfg: PPOConfig) -> tuple[ActorCritic, torch.optim.Optimizer]:
+    model = ActorCritic(INPUT_DIM, 6, hidden=cfg.hidden, init_log_std=cfg.init_log_std)
+    # The clone expects raw observations. Keep the exploration scale fixed during this pilot.
+    model.actor = actor
+    model.norm = nn.Identity()
+    model.log_std.requires_grad_(False)
+    nn.init.zeros_(model.critic[-1].weight)
+    optimizer = torch.optim.Adam(
+        [
+            {"params": model.actor.parameters(), "lr": cfg.lr},
+            {"params": model.critic.parameters(), "lr": cfg.critic_lr},
+        ]
+    )
+    return model, optimizer
+
+
+def finish(data: Rollout, metrics: dict[str, Tensor]) -> None:
+    """Pay once at the first unsafe action or at the end of the complete transfer."""
+    step = metrics["first_unsafe_step"]
+    if not torch.equal(step >= 0, metrics["unsafe_release"]):
+        raise ValueError("Inconsistent support and termination")
+    terminal = torch.where(step >= 0, step // SUBSTEPS, len(data.rewards) - 1)
+    data.rewards[terminal, torch.arange(len(step))] = reward(metrics)
+    # The simulator finishes every world. Exclude all samples after the first failure.
+    data.dones.copy_(torch.arange(len(data.dones))[:, None] >= terminal)
+
+
+@torch.no_grad()
+def collect(model: ActorCritic, event: str, seed: int, count: int) -> tuple[Rollout, dict[str, Tensor]]:
+    """Store pre-action inputs and the raw Gaussian samples. Only the simulator clips the command."""
+    data = Rollout.allocate(len(transfer()), worlds(event, count), INPUT_DIM, 6, torch.device("cpu"))
+    tick = 0
+
+    def act(obs: Tensor) -> Tensor:
+        nonlocal tick
+        dist = model.dist(obs)
+        action = dist.sample()
+        data.observations[tick] = obs
+        data.actions[tick] = action
+        data.log_probs[tick] = dist.log_prob(action).sum(-1)
+        data.values[tick] = model.value(obs)
+        tick += 1
+        return action
+
+    if event == "tip":
+        metrics, _ = tip_run(*scenarios(seed, count), act)
+    else:
+        if event == "brake":
+            batch = brake_trials(seed, count)
+        elif event == "lift":
+            batch = lift_crossings(seed, count)
+        elif event in ("early", "early_diagonal"):
+            batch = early_crossings(seed, count, "roll" if event == "early" else "diagonal")
+        else:
+            batch = crossings(event, seed, count)
+        metrics = outcomes(batch, run(batch, act))
+    if tick != len(data.rewards):
+        raise RuntimeError("Incomplete transfer")
+    finish(data, metrics)
+    return data, metrics
+
+
+def targets(model: ActorCritic, data: Rollout, cfg: PPOConfig) -> tuple[Tensor, Tensor, Tensor]:
+    if len(data.rewards) != cfg.rollout_steps or not data.dones[-1].all() or (data.dones.diff(dim=0) < 0).any():
+        raise ValueError("Expected one complete episode per world")
+    adv, returns = advantages_and_returns(model, data, data.observations[-1], cfg)
+    keep = torch.ones_like(data.dones, dtype=torch.bool)
+    keep[1:] = ~data.dones[:-1].bool()
+    return keep, adv[keep], returns[keep]
+
+
+def imitation(model: ActorCritic, groups: list[Tensor], rng: torch.Generator) -> Tensor:
+    # These offline samples enter only the auxiliary Gaussian negative log likelihood.
+    batch = torch.cat([g[torch.randint(len(g), (128,), generator=rng)] for g in groups])
+    error = model.actor(batch[:, :INPUT_DIM]) - batch[:, INPUT_DIM:]
+    return 0.5 * (error / model.log_std.exp()).square().sum(-1).mean()
+
+
+def update(
+    model: ActorCritic,
+    optimizer: torch.optim.Optimizer,
+    data: Rollout,
+    cfg: PPOConfig,
+    weight: float,
+    groups: list[Tensor],
+    demo_rng: torch.Generator,
+) -> dict[str, float]:
+    """Clipped PPO on live actions with a separate, balanced sample of expert states."""
+    keep, adv, returns = targets(model, data, cfg)
+    x, action, old = data.observations[keep], data.actions[keep], data.log_probs[keep]
+    adv = (adv - adv.mean()) / (adv.std(unbiased=False) + 1e-8)
+    totals = torch.zeros(4)
+    steps = 0
+    for epoch in range(cfg.epochs):
+        for idx in torch.randperm(len(x)).chunk(cfg.minibatches):
+            dist = model.dist(x[idx])
+            delta = dist.log_prob(action[idx]).sum(-1) - old[idx]
+            ratio = delta.exp()
+            clipped = ratio.clamp(1 - cfg.clip, 1 + cfg.clip)
+            pg = -torch.minimum(adv[idx] * ratio, adv[idx] * clipped).mean()
+            vf = (model.value(x[idx]) - returns[idx]).square().mean()
+            bc = imitation(model, groups, demo_rng) if weight else pg.new_zeros(())
+            loss = pg + cfg.vf_coef * vf + weight * bc
+            if not torch.isfinite(loss):
+                raise RuntimeError("Non-finite PPO loss")
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            nn.utils.clip_grad_norm_(model.actor.parameters(), cfg.max_grad_norm, error_if_nonfinite=True)
+            nn.utils.clip_grad_norm_(model.critic.parameters(), cfg.critic_max_grad_norm, error_if_nonfinite=True)
+            optimizer.step()
+            with torch.no_grad():
+                totals += torch.stack((pg, vf, bc, ((ratio - 1).abs() > cfg.clip).float().mean()))
+            steps += 1
+        with torch.no_grad():
+            delta = model.dist(x).log_prob(action).sum(-1) - old
+            kl = (delta.expm1() - delta).mean().item()
+        if not math.isfinite(kl):
+            raise RuntimeError("Non-finite PPO likelihood ratio")
+        if cfg.target_kl is not None and kl > cfg.target_kl:
+            break
+    stats = dict(
+        zip(("policy_loss", "value_loss", "demo_loss", "clip_fraction"), (totals / steps).tolist(), strict=True)
+    )
+    return dict(stats, kl=kl, epochs=epoch + 1, samples=len(x), demo_weight=weight)

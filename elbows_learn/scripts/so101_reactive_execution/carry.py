@@ -7,7 +7,7 @@ from typing import NamedTuple
 
 import torch
 from elbows_sim.core.sim import Sim
-from elbows_sim.tasks.so101_catch_roll import So101CatchRoll
+from elbows_sim.tasks.so101_catch_roll import So101CatchRoll, body_z_axis
 from torch import Tensor
 
 from elbows_sim import make_sim
@@ -298,7 +298,9 @@ def support_outcomes(log: dict[str, Tensor]) -> dict[str, Tensor]:
     unsupported = lifted & ~jaws & ~table
     touchdown = ~table[:-1] & table[1:] & lifted[:-1]
     # Require overlap, and use the speed before impact rather than the post-impact reading.
-    unsafe = (touchdown & (~jaws[1:] | ~slow[:-1])).any(0) | unsupported.any(0)
+    violation = unsupported.clone()
+    violation[1:] |= touchdown & (~jaws[1:] | ~slow[:-1])
+    unsafe = violation.any(0)
     # A temporary set-down followed by another lift is allowed. Sliding into the goal
     # after releasing elsewhere is not a delivery.
     released = lifted & log["table_only"]
@@ -308,6 +310,7 @@ def support_outcomes(log: dict[str, Tensor]) -> dict[str, Tensor]:
     landed_at_target = target.gather(0, last_landing[None]).squeeze(0) & (last_landing > 0)
     return {
         "unsafe_release": unsafe,
+        "first_unsafe_step": torch.where(unsafe, violation.int().argmax(0), -1),
         "set_down_and_regrasp": lifted_again.any(0) & ~unsafe,
         "landed_at_target": landed_at_target,
         "occupied_jaw_contact": (log["jaw_contact"] & ~released).any(0),
@@ -338,6 +341,8 @@ def payload_outcomes(trials: Trials, log: dict[str, Tensor]) -> dict[str, Tensor
         "pickup": lifted,
         "carry": carry,
         "error_mm": 1000 * distance[-1],
+        # A stable delivery can end on a different face. Track it without changing the task.
+        "final_block_tilt_deg": body_z_axis(block[-1, :, 3:7])[:, 2].clamp(-1, 1).acos().rad2deg(),
     }
 
 

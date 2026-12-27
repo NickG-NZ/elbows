@@ -1040,6 +1040,84 @@ uv run python "$scripts/carry_experiment.py" "$out/eval" --checkpoint "$out/unif
 uv run python "$scripts/carry_experiment.py" "$out/eval" --checkpoint "$out/unified.pt" --event tip --seed 31001
 ```
 
+### Full-episode carry PPO (2026-12-24, reviewed 2026-12-28)
+
+**Keep the pre-PPO unified checkpoint.** Neither final policy improved overall block
+safety. Both retained the ability to cancel a diversion in this test. All three failed
+the diagonal stop task. These are two small runs with one matched training seed.
+
+[Carry PPO](../../elbows_learn/scripts/so101_reactive_execution/carry_ppo.py) updates all
+three parts of the 75,366-parameter actor from the same post-search weights. Each run has a
+new 128–128 value network. The actor controls every step from reset. Store the original
+Gaussian sample for the PPO ratio and feed the clipped action back into the arm history.
+The fixed action standard deviation is 0.0025 in normalized units. Measure contacts at
+400 Hz. End learning on the first control tick with an unsafe release, including that
+tick. It earns −2. Otherwise pay at termination, with 0 for no delivery, 1 for delivery
+alone and 2 for delivery with the requested object outcome. The auxiliary imitation
+term samples separate demonstration states. The paired cancellation diagnostic never
+enters the reward.
+
+Both CPU MuJoCo pilots used seed 120, 20 batches of four starts per condition, 328
+episodes and 236,488 simulated control steps. The ten-batch cycle included early rolls,
+braking, diagonals, lifts, tips, later rolls and slides. Only 32 episodes per run asked for
+the early straight stop with the cylinder continuing to roll. Use γ = 1, λ = 0.997,
+clip 0.2, four epochs of four minibatches, actor LR 1e-6 and critic LR 5e-4. The two runs
+used identical starts and exploration draws. PPO alone kept 230,123 steps through first
+failure. The guided run kept 226,423. Its extra Gaussian imitation loss used 128 samples
+from each of four groups per minibatch. The weight started at 0.1 and reached zero at
+batch 13. Report the final actor after eight batches of pure PPO.
+
+| Deterministic evaluation from reset | Before PPO | PPO alone | PPO with fading demos |
+| --- | ---: | ---: | ---: |
+| Safe deliveries across six crossing suites | 360/384 | 357/384 | 349/384 |
+| Unsafe releases in those suites | 22/384 | 26/384 | 33/384 |
+| Early straight stops with safe delivery | 8/16 | 7/16 | 0/16 |
+| Other crossing stops with safe delivery | 0/80 | 0/80 | 0/80 |
+| Requested passes | 96/96 | 95/96 | 96/96 |
+| Ordinary tip pushes solved | 24/32 | 24/32 | 23/32 |
+| Cancelled when the roll stopped | 16/16 | 16/16 | 16/16 |
+| Both continuing and braked twins solved | 7/16 | 8/16 | 0/16 |
+| Fresh cancellations | 32/32 | 32/32 | 32/32 |
+| Fresh pairs solved | 19/32 | 20/32 | 3/32 |
+| Fresh early diagonal stops with safe delivery | 0/32 | 0/32 | 0/32 |
+
+The original suites use the preceding experiment's seeds. The fresh check uses 171403
+for both braking and early diagonals. On the 32 fresh pairs, PPO alone gained three
+successes and lost two compared with the initial actor. There is little evidence of
+improvement. On fresh diagonal stops the policies made only 3, 4 and 2 safe block
+deliveries respectively, even allowing missed saves.
+
+**Where the regressions happened.** Replay of the original 16 early straight stops showed
+that all three actors kept every cylinder on the table. All 16 guided trials still had
+both jaws in contact at first touchdown at the destination. The block then lost support
+for a total of 2.5–7.5 ms per trial and finished on its side in all 16. This is different
+from dropping it during interception. The guided actor solved 4, 7, 1, 4 and 0 of these
+starts at updates 5, 10, 12, 15 and 20. The regression was already visible before
+imitation reached zero.
+
+Final block orientation is a diagnostic. The delivery rule measures continuous support,
+target position and settling speed. The block finished on its side in 6/16, 14/16 and
+16/16 early stops respectively, including five of the seven PPO-only successes. The
+actor sees cylinder orientation and spin but lacks direct measurements of block
+orientation and spin. Next test those block observations and short placement practice
+from actual post-intervention grasps. Keep the full transfer safety test and compare
+upright placement separately from the original score.
+
+The original local runs are under `runs/reactive_execution/carry-ppo/{fade0,fade12}/`.
+Use `final.pt` with `carry_experiment.py` as above. The fresh checks use `--count 32
+--seed 171403` with events `brake` and `early_diagonal`. For a new run after the unified
+refit above, use
+
+```sh
+scripts=elbows_learn/scripts/so101_reactive_execution
+base=runs/reactive_execution/carry-unified/refit
+for fade in 0 12
+do
+    uv run python "$scripts/carry_ppo_train.py" "runs/reactive_execution/carry-ppo/refit-$fade" \
+        --checkpoint "$base/unified.pt" --data "$base/data" --brake "$base/brake-demo.pt" --fade "$fade"
+done
+```
+
 ### From state to learned perception
 
 The intended fast actor is a **visual System 0** in SuperSONIC's terminology for the control layer.

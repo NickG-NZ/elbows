@@ -2,6 +2,14 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-28 — Separate a lost grasp from a block tipping after touchdown
+
+On 16 early straight stops the guided PPO actor got the block to the table in the jaws
+every time. All 16 then lost support for 2.5–7.5 ms in total and finished on their side.
+PPO alone also delivered five blocks on their side in seven successful trials. Report
+first support loss relative to touchdown and final orientation alongside the existing
+delivery score. A stable block inside the target can be lying on another face.
+
 ## 2026-12-24 — Test a learned intervention decision throughout the transfer
 
 Training on paired decisions at object launch missed a second source of triggers. The
