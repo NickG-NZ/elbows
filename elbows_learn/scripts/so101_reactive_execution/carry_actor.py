@@ -26,6 +26,15 @@ SOURCE = ROOT / "runs/reactive_execution/dapg-988c100535eb/dapg.pt"
 # Block centre, velocity, hand-relative position, goal offset, two contact bits, post rate history.
 PAYLOAD_DIM = 3 + 3 + 3 + 2 + 2 + BINS
 INPUT_DIM = OBS_DIM + PAYLOAD_DIM
+ROTATION_DIM = 9
+
+
+def block_rotation(block: Tensor) -> Tensor:
+    """World x and z axes of the payload plus angular velocity, independent of quaternion sign."""
+    quaternion = block[:, 3:7]
+    w, x, y, z = quaternion.unbind(-1)
+    axis_x = torch.stack((1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)), dim=-1)
+    return torch.cat((axis_x, body_z_axis(quaternion), 0.1 * block[:, 10:13]), dim=1)
 
 
 class PayloadActor(Actor):
@@ -66,7 +75,15 @@ class PayloadActor(Actor):
 class CarryInputs:
     """Build the intervention observation before each action, with the original units and history order."""
 
-    def __init__(self, plan: Tensor, *, size: tuple[float, float] = (0.022, 0.15), pass_goal: Tensor | None = None):
+    def __init__(
+        self,
+        plan: Tensor,
+        *,
+        size: tuple[float, float] = (0.022, 0.15),
+        pass_goal: Tensor | None = None,
+        rotation: bool = False,
+    ):
+        self.rotation = rotation
         self.shape = plan.new_tensor([10 * size[0], 10 * size[1], 0.0]).expand(plan.shape[1], -1)
         self.goal = plan.new_zeros(plan.shape[1], 1) if pass_goal is None else pass_goal[:, None].to(plan)
         padded = torch.cat((plan[:1], plan, plan[-1:]))
@@ -119,4 +136,7 @@ class CarryInputs:
             ),
             dim=-1,
         )
-        return torch.cat((preview.flatten(1), self.history.flatten(1), scene, payload), dim=-1)
+        parts = [preview.flatten(1), self.history.flatten(1), scene, payload]
+        if self.rotation:
+            parts.append(block_rotation(block))
+        return torch.cat(parts, dim=-1)

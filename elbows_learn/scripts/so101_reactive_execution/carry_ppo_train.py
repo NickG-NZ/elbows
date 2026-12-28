@@ -18,6 +18,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--checkpoint", type=Path, required=True, help="Unified actor state dict")
+    parser.add_argument("--upright", action="store_true", help="Require settled upright delivery for full reward")
     parser.add_argument("--data", type=Path, help="Directory of carry demonstrations")
     parser.add_argument("--brake", type=Path, help="Braking demonstration file")
     parser.add_argument("--iterations", type=int, default=20)
@@ -35,8 +36,12 @@ def main() -> None:
         parser.error("Supply --data and --brake for fading demonstrations, or use --fade 0")
     torch.set_num_threads(1)
     torch.manual_seed(args.seed)
-    actor = UnifiedActor()
-    actor.load_state_dict(torch.load(args.checkpoint, weights_only=True, map_location="cpu"))
+    weights = torch.load(args.checkpoint, weights_only=True, map_location="cpu")
+    rotation = "rotation.weight" in weights
+    if rotation and args.fade:
+        parser.error("The saved demonstrations lack block rotation. Use --fade 0 with a rotation checkpoint")
+    actor = UnifiedActor(rotation=rotation)
+    actor.load_state_dict(weights)
     groups = demonstrations(args.data, args.brake) if args.fade else []
     cfg = configuration(args.lr, args.std, args.fade)
     schedule = [EVENTS[i % len(EVENTS)] for i in range(args.iterations)]
@@ -52,10 +57,13 @@ def main() -> None:
             # Match starts and Gaussian innovations across variants even with different epoch counts.
             seed = TRAIN_SEED + 10 * i
             torch.manual_seed(args.seed + 1000 + i)
-            data, metrics = collect(model, event, seed, args.count)
+            data, metrics = collect(model, event, seed, args.count, upright=args.upright)
             weight = cfg.imitation_weight(i + 1)
             stats = update(model, optimizer, data, cfg, weight, groups, demo_rng)
-            counts = {k: int(metrics[k].sum()) for k in ("success", "delivery", "unsafe_release", "pickup")}
+            counts = {
+                k: int(metrics[k].sum())
+                for k in ("success", "delivery", "upright_success", "upright_delivery", "unsafe_release", "pickup")
+            }
             row = dict(
                 iteration=i + 1,
                 event=event,

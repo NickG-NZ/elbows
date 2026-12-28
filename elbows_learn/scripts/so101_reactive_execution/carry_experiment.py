@@ -12,6 +12,7 @@ from carry_mixed import MixedActor
 from carry_mixed_data import TRAIN_SEED, collect, early_crossings, lift_crossings
 from carry_mixed_train import FIT_SEED, warm_start
 from carry_policy_search import SEARCH_SEED
+from carry_recovery import stop_trials
 from carry_transfer import CASES as TIP_CASES
 from carry_transfer import EVAL_SEED as TIP_SEED
 from carry_transfer import run as tip_run
@@ -31,14 +32,19 @@ def evaluate(
     if isinstance(actor, MixedActor):
         actor.reset()
     actor.eval()
+    rotation = isinstance(actor, UnifiedActor) and actor.rotation is not None
     if event == "tip":
         seed = TIP_SEED if seed is None else seed
         cases = TIP_CASES
-        metrics, _ = tip_run(*scenarios(seed, count), actor)
+        metrics, _ = tip_run(*scenarios(seed, count), actor, rotation=rotation)
         trace = None
     else:
         cases = CASES
-        if event == "brake":
+        if event == "early_stop":
+            seed = EARLY_SEED if seed is None else seed
+            batch = stop_trials(seed, count)
+            cases = ("stop",)
+        elif event == "brake":
             seed = EARLY_SEED if seed is None else seed
             batch = brake_trials(seed, count)
             cases = BRAKE_CASES
@@ -60,8 +66,8 @@ def evaluate(
                 decisions.append(actor.committed.flatten())
             return action
 
-        trace = run(batch, act, record=record or event == "brake")
-        metrics = outcomes(batch, trace)
+        trace = run(batch, act, record=record or event == "brake", rotation=rotation)
+        metrics = outcomes(batch, trace, stop_only=event == "early_stop")
         if decisions:
             committed = torch.stack(decisions)
             metrics["interrupted"] = committed.any(0)
@@ -80,10 +86,12 @@ def evaluate(
     if event == "brake":
         assert trace is not None
         fork = response(batch, trace, metrics)
+        fork["upright_cancelled"] = fork["cancelled"] & metrics["upright_delivery"][2 * count : 3 * count]
+        fork["upright_stop_and_cancel"] = fork["upright_cancelled"] & metrics["upright_success"][:count]
         metrics.update(fork)
-        for name in ("cancelled", "stop_and_cancel"):
+        for name in ("cancelled", "stop_and_cancel", "upright_cancelled", "upright_stop_and_cancel"):
             summary[name] = int(fork[name].sum())
-    if event != "tip":
+    if event not in ("tip", "early_stop"):
         summary["stop_and_pass"] = int(metrics["success"].view(len(cases), count)[:2].all(0).sum())
     torch.save({"metrics": metrics, "trace": trace if record else None}, output / f"{event}.pt")
     (output / f"{event}.json").write_text(json.dumps(summary, indent=2) + "\n")
@@ -114,7 +122,7 @@ def main() -> None:
     mode.add_argument("--checkpoint", type=Path)
     parser.add_argument("--source", type=Path, default=CHECKPOINT)
     parser.add_argument("--fit-seed", type=int, default=FIT_SEED)
-    parser.add_argument("--event", choices=SUITES)
+    parser.add_argument("--event", choices=(*SUITES, "early_stop"))
     parser.add_argument("--count", type=int)
     parser.add_argument("--seed", type=int, help="Override the benchmark seeds for a new evaluation")
     parser.add_argument("--record", action="store_true")
@@ -129,7 +137,7 @@ def main() -> None:
         actor = train(args.output, args.source, args.fit_seed)
     else:
         weights = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
-        actor = UnifiedActor() if "history.0.weight" in weights else MixedActor()
+        actor = UnifiedActor(rotation="rotation.weight" in weights) if "history.0.weight" in weights else MixedActor()
         actor.load_state_dict(weights)
     for event in (args.event,) if args.event else SUITES:
         count = args.count or (32 if event == "tip" else 16)

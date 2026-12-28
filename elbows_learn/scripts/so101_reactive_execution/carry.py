@@ -335,14 +335,20 @@ def payload_outcomes(trials: Trials, log: dict[str, Tensor]) -> dict[str, Tensor
         & log["table_only"][last_half_second].all(0)
         & ((distance[tail] < TARGET_RADIUS) & (block[tail, :, 7:10].norm(dim=-1) < 0.01)).all(0)
     )
+    # Score the final half second, so a block that tips during withdrawal cannot pass.
+    axis = body_z_axis(block[tail, :, 3:7].flatten(0, 1)).view(len(block[tail]), -1, 3)
+    tilt = axis[:, :, 2].clamp(-1, 1).acos().rad2deg()
+    spin = block[tail, :, 10:13].norm(dim=-1)
+    upright_delivery = delivery & (tilt <= 10).all(0) & (spin <= 0.2).all(0)
     return {
         **support,
         "delivery": delivery,
+        "upright_delivery": upright_delivery,
         "pickup": lifted,
         "carry": carry,
         "error_mm": 1000 * distance[-1],
         # A stable delivery can end on a different face. Track it without changing the task.
-        "final_block_tilt_deg": body_z_axis(block[-1, :, 3:7])[:, 2].clamp(-1, 1).acos().rad2deg(),
+        "final_block_tilt_deg": tilt[-1],
     }
 
 
@@ -375,6 +381,7 @@ def score(trials: Trials, log: dict[str, Tensor]) -> dict[str, Tensor]:
     return {
         **support,
         "success": success,
+        "upright_success": success & support["upright_delivery"],
         "upright": upright,
         "forearm": forearm.any(0),
         "jaw_on_post": jaw.any(0),

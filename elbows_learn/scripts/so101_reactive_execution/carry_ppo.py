@@ -42,37 +42,47 @@ def configuration(lr: float, std: float, fade: int) -> PPOConfig:
     )
 
 
-def learner(actor: UnifiedActor, cfg: PPOConfig) -> tuple[ActorCritic, torch.optim.Optimizer]:
-    model = ActorCritic(INPUT_DIM, 6, hidden=cfg.hidden, init_log_std=cfg.init_log_std)
+def learner(
+    actor: UnifiedActor, cfg: PPOConfig, *, rotation_lr: float | None = None
+) -> tuple[ActorCritic, torch.optim.Optimizer]:
+    model = ActorCritic(actor.input_dim, 6, hidden=cfg.hidden, init_log_std=cfg.init_log_std)
     # The clone expects raw observations. Keep the exploration scale fixed during this pilot.
     model.actor = actor
     model.norm = nn.Identity()
     model.log_std.requires_grad_(False)
     nn.init.zeros_(model.critic[-1].weight)
-    optimizer = torch.optim.Adam(
-        [
-            {"params": model.actor.parameters(), "lr": cfg.lr},
-            {"params": model.critic.parameters(), "lr": cfg.critic_lr},
-        ]
-    )
+    shared = [p for name, p in actor.named_parameters() if not name.startswith("rotation.")]
+    groups = [{"params": shared, "lr": cfg.lr}, {"params": model.critic.parameters(), "lr": cfg.critic_lr}]
+    if actor.rotation is not None:
+        groups.append({"params": actor.rotation.parameters(), "lr": cfg.lr if rotation_lr is None else rotation_lr})
+    optimizer = torch.optim.Adam(groups)
     return model, optimizer
 
 
-def finish(data: Rollout, metrics: dict[str, Tensor]) -> None:
+def finish(data: Rollout, metrics: dict[str, Tensor], *, upright: bool = False) -> None:
     """Pay once at the first unsafe action or at the end of the complete transfer."""
     step = metrics["first_unsafe_step"]
     if not torch.equal(step >= 0, metrics["unsafe_release"]):
         raise ValueError("Inconsistent support and termination")
     terminal = torch.where(step >= 0, step // SUBSTEPS, len(data.rewards) - 1)
-    data.rewards[terminal, torch.arange(len(step))] = reward(metrics)
+    if upright:
+        # A supported miss beats a drop. Full credit requires a stable, upright block.
+        placement = 0.25 * metrics["delivery"].float() + 0.75 * metrics["upright_delivery"].float()
+        payoff = torch.where(metrics["unsafe_release"], -2.0, placement + metrics["upright_success"].float())
+    else:
+        payoff = reward(metrics)
+    data.rewards[terminal, torch.arange(len(step))] = payoff
     # The simulator finishes every world. Exclude all samples after the first failure.
     data.dones.copy_(torch.arange(len(data.dones))[:, None] >= terminal)
 
 
 @torch.no_grad()
-def collect(model: ActorCritic, event: str, seed: int, count: int) -> tuple[Rollout, dict[str, Tensor]]:
+def collect(
+    model: ActorCritic, event: str, seed: int, count: int, *, upright: bool = False
+) -> tuple[Rollout, dict[str, Tensor]]:
     """Store pre-action inputs and the raw Gaussian samples. Only the simulator clips the command."""
-    data = Rollout.allocate(len(transfer()), worlds(event, count), INPUT_DIM, 6, torch.device("cpu"))
+    rotation = model.actor.rotation is not None
+    data = Rollout.allocate(len(transfer()), worlds(event, count), model.actor.input_dim, 6, torch.device("cpu"))
     tick = 0
 
     def act(obs: Tensor) -> Tensor:
@@ -87,7 +97,7 @@ def collect(model: ActorCritic, event: str, seed: int, count: int) -> tuple[Roll
         return action
 
     if event == "tip":
-        metrics, _ = tip_run(*scenarios(seed, count), act)
+        metrics, _ = tip_run(*scenarios(seed, count), act, rotation=rotation)
     else:
         if event == "brake":
             batch = brake_trials(seed, count)
@@ -97,10 +107,10 @@ def collect(model: ActorCritic, event: str, seed: int, count: int) -> tuple[Roll
             batch = early_crossings(seed, count, "roll" if event == "early" else "diagonal")
         else:
             batch = crossings(event, seed, count)
-        metrics = outcomes(batch, run(batch, act))
+        metrics = outcomes(batch, run(batch, act, rotation=rotation))
     if tick != len(data.rewards):
         raise RuntimeError("Incomplete transfer")
-    finish(data, metrics)
+    finish(data, metrics, upright=upright)
     return data, metrics
 
 

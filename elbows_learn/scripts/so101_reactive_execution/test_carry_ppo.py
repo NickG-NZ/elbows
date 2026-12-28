@@ -65,7 +65,8 @@ def test_raw_samples_and_on_policy_updates_after_fade(monkeypatch):
     with torch.no_grad():
         model.actor.motor[-1].bias[0] = 2.0
 
-    def rollout(batch, act):
+    def rollout(batch, act, *, rotation):
+        assert not rotation
         obs = torch.randn(4, INPUT_DIM)
         for _ in range(cfg.rollout_steps):
             act(obs)

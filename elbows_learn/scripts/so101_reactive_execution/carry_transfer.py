@@ -47,12 +47,17 @@ def demonstration_targets(plan: Tensor) -> Tensor:
 
 
 def run(
-    trials: Trials, plan: Tensor, actor: Callable[[Tensor], Tensor] | None, *, collect: bool = False
+    trials: Trials,
+    plan: Tensor,
+    actor: Callable[[Tensor], Tensor] | None,
+    *,
+    collect: bool = False,
+    rotation: bool = False,
 ) -> tuple[dict[str, Tensor], Tensor | None]:
     """Without an actor, run the original pilot or collect demonstrations with a deeper handoff."""
     if collect and actor is not None:
         raise ValueError("Collect demonstrations with the teacher alone")
-    inputs = CarryInputs(plan)
+    inputs = CarryInputs(plan, rotation=rotation)
     expert = teacher(plan) if actor is None else None
     targets = demonstration_targets(plan) if collect else plan
     samples = []

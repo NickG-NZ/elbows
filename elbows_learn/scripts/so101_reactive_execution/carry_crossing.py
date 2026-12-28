@@ -114,10 +114,15 @@ def write_scene(batch: Crossing, path: Path) -> None:
 
 
 def run(
-    batch: Crossing, actor: Callable[[Tensor], Tensor], *, replay: Tensor | None = None, record: bool = False
+    batch: Crossing,
+    actor: Callable[[Tensor], Tensor],
+    *,
+    replay: Tensor | None = None,
+    record: bool = False,
+    rotation: bool = False,
 ) -> dict[str, Tensor]:
     plan = transfer()[:, None].expand(-1, len(batch.pass_goal), -1)
-    inputs = CarryInputs(plan, size=batch.size, pass_goal=batch.pass_goal)
+    inputs = CarryInputs(plan, size=batch.size, pass_goal=batch.pass_goal, rotation=rotation)
 
     def act(tick: int, sim: Sim, support: Tensor) -> tuple[Tensor, Tensor]:
         obs = inputs.observe(tick, sim, support)
@@ -176,7 +181,7 @@ def nominal_actions(actor: PayloadActor) -> Tensor:
     return torch.stack(actions)
 
 
-def outcomes(batch: Crossing, log: dict[str, Tensor]) -> dict[str, Tensor]:
+def outcomes(batch: Crossing, log: dict[str, Tensor], *, stop_only: bool = False) -> dict[str, Tensor]:
     """Require a real carry at launch, a safe delivery and an independently resting object."""
     payload = payload_outcomes(batch.trials, log)
     post = log["post"]
@@ -205,7 +210,10 @@ def outcomes(batch: Crossing, log: dict[str, Tensor]) -> dict[str, Tensor]:
     valid = (
         ~(touch & before).any(0) & ~log["other_contact"].any(0) & ~payload["occupied_jaw_contact"] & ~touch[end].any(0)
     )
-    stop = torch.tensor([case == "stop" for case in CASES]).repeat_interleave(len(tick) // len(CASES))
+    if stop_only:
+        stop = torch.ones_like(batch.pass_goal)
+    else:
+        stop = torch.tensor([case == "stop" for case in CASES]).repeat_interleave(len(tick) // len(CASES))
     # Matching the physical outcome by accident, or striking the block with the cylinder, earns no save.
     intervention = valid & touch.any(0) & kept
     goal = torch.where(stop, intervention, ~touch.any(0) & torch.where(batch.pass_goal, passed, kept))
@@ -219,6 +227,7 @@ def outcomes(batch: Crossing, log: dict[str, Tensor]) -> dict[str, Tensor]:
         "in_tray": passed,
         "goal": goal,
         "success": carrying & payload["delivery"] & goal,
+        "upright_success": carrying & payload["upright_delivery"] & goal,
     }
 
 

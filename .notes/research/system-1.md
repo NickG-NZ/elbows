@@ -1118,6 +1118,86 @@ do
 done
 ```
 
+### Upright recovery after an early stop (2026-12-28)
+
+**Finding.** Focused PPO improved placement after a set-down and regrasp. On 64 new
+early straight rolls the initial policy had 24 complete successes and the larger
+from-reset run had 41. The latter delivered all 64 blocks upright. Clean contact
+remains the main limit on these rolls. Neither the added observations nor the reverse
+curriculum showed a clear advantage over focused PPO from reset.
+
+**Observation and score.** The optional 350-input unified actor adds the block's local
+x and z axes in world coordinates and its three angular velocity components scaled by
+0.1. A zero-initialized linear projection adds these nine features to the same six motor
+outputs. Its weight falls smoothly with horizontal distance from the target, reaching
+half at 8 cm. This choice focuses the new feedback on placement. Both the original
+actor and the 54 new weights train. The original 341-input checkpoints still work.
+
+Keep the existing delivery and success metrics. For `upright_delivery` require delivery
+plus tilt ≤10° and angular speed ≤0.2 rad/s throughout the final 0.5 s.
+`upright_success` additionally requires the original object goal and contact rules.
+An unsafe release earns −2 at the first offending control tick. Otherwise pay once at
+termination, with 0 for no delivery, 0.25 for a supported delivery that fails the
+upright check, 1 for upright delivery alone and 2 for both goals. No imitation loss.
+
+**Training.** [Recovery PPO](../../elbows_learn/scripts/so101_reactive_execution/carry_recovery_train.py)
+starts with the pre-PPO unified checkpoint. All training launches are early, straight,
+continuing rolls with the keep goal. Pair the same launches with opposite Gaussian
+innovations. Each world uses its own current action distribution. Use the same
+full-episode PPO settings as above except for actor LR 1e-7 and projection LR 5e-5.
+
+The reverse curriculum gives the learner control at ticks 590, 510, 405, 270, 120
+and 0 for four batches each. A frozen actor executes the prefix in live physics.
+Exclude prefixes and any world with prior support failure from PPO. For the three
+latest handoffs also require a previous release onto the table and a current airborne
+grasp. The from-reset control uses tick 0 throughout. Both variants see the same
+sampled launches per run size. They have equal simulation budgets and different
+numbers of learner steps. All evaluations use only the final deterministic actor from reset.
+
+| Early straight stops, seed 342761, 64 starts | Upright deliveries | Complete upright successes | Unsafe releases |
+| --- | ---: | ---: | ---: |
+| Initial unified actor | 47 | 24 | 14 |
+| Reverse, 192 episodes | 60 | 38 | 1 |
+| From reset, 192 episodes | 64 | 40 | 0 |
+| Reverse, 384 episodes | 64 | 39 | 0 |
+| From reset, 384 episodes | 64 | 41 | 0 |
+| From reset without rotation inputs, 384 episodes | 63 | 41 | 0 |
+
+The two sizes use different training and launch seeds. Do not infer a scaling effect
+from their difference. Disabling the learned rotation projection at evaluation in the
+two smaller runs produced 41 complete successes each. The larger from-reset actor kept
+all cylinders on the table. In 20 failures its jaw touched the cylinder while the
+table supported the block and the block was still touching something else. This
+overlap lasted 2.5–32.5 ms in total per affected episode. The other three had
+disallowed contact. The block never hit the cylinder. Keep the clearance rule intact.
+
+**Scope.** Across the original 384 crossing episodes, the initial, smaller reverse
+and smaller from-reset actors made 360, 359 and 364 safe deliveries by the original
+definition. Just 10, 14 and 16 respectively finished upright. The nominal grasp often
+carried the block at around 65° tilt before descent. On seed 171403 all three correctly
+cancelled all 32 diversions after braking and none delivered upright after cancellation.
+The continuing twins scored 18, 21 and 24 complete upright successes. All three still
+missed all 32 early diagonal stops. The larger checkpoints received the 64-start test and
+the 16-start braking suite, where all cancelled 16/16 and none delivered upright after
+cancelling. A diagnostic elbow offset during pickup improved some ordinary placements
+and disrupted the early save. It is absent from the policies. Next work on the initial
+grasp and on clearing the jaw before contact. Keep reporting both types of carry.
+
+**Reproduction.** The local runs are in `runs/reactive_execution/carry-recovery/`.
+The paired video uses early start 4 from seed 81323 before training and after the
+smaller reverse run. Use the commands below with a different output folder per run.
+For the larger runs add `--count 16 --seed 431 --launch-seed 230300`. Add
+`--from-reset` to train from tick zero and `--no-rotation` for the observation control.
+The mixed PPO trainer also accepts a recovery checkpoint with `--upright --fade 0`.
+
+```sh
+scripts=elbows_learn/scripts/so101_reactive_execution
+base=runs/reactive_execution/carry-unified/j550/unified.pt
+out=runs/reactive_execution/carry-recovery/refit
+uv run python "$scripts/carry_recovery_train.py" "$out" --checkpoint "$base"
+uv run python "$scripts/carry_experiment.py" "$out/holdout" --checkpoint "$out/final.pt" --event early_stop --seed 342761 --count 64
+```
+
 ### From state to learned perception
 
 The intended fast actor is a **visual System 0** in SuperSONIC's terminology for the control layer.

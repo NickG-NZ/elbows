@@ -2,6 +2,14 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-28 — Compare the first grasp with the regrasp
+
+After focused PPO the arm delivered all 64 blocks upright following an early straight
+stop, yet none of the 16 matched braking controls finished upright after cancellation.
+The same actor reached the destination with very different block orientations depending
+on whether it had regrasped. Score placement separately for each grasp history and
+measure tilt before descent. A successful recovery can hide an unreliable initial grasp.
+
 ## 2026-12-28 — Separate a lost grasp from a block tipping after touchdown
 
 On 16 early straight stops the guided PPO actor got the block to the table in the jaws
