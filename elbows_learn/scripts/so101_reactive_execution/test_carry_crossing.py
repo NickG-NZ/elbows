@@ -61,6 +61,7 @@ def test_free_jaw_intercept_regrasp_and_delivery(early_trace):
     assert metrics["in_tray"].tolist() == [False, True, False, False]
     assert metrics["set_down_and_regrasp"].tolist() == [True, False, False, False]
     assert not metrics["payload_hit"].any()
+    assert metrics["clean_touch"].tolist() == [True, False, False, False]
     assert not metrics["unsafe_release"].any()
     contact = trace["jaw_contact"][:, 0]
     assert contact.any()
@@ -87,6 +88,8 @@ def test_no_credit_for_accidental_or_unsafe_stop(early_trace, fault):
         trace["forearm_contact"][-1, 0] = True
     metrics = outcomes(early_roll(), trace)
     assert not metrics["success"][int(fault == "pass_touch")]
+    if fault in ("early", "no_contact", "occupied", "propped"):
+        assert not metrics["clean_touch"][0]
     assert bool(metrics["lost_support_within_second"][0]) == (fault == "lost_support")
 
 

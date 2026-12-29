@@ -23,7 +23,7 @@ def early_roll() -> Crossing:
     )
 
 
-def set_down_plan() -> Tensor:
+def set_down_plan(*, regrasp_hold: int = 22) -> Tensor:
     """Lower to the pickup pad, open, block with the free jaw, regrasp and resume within the original deadline."""
     nominal = transfer()
     # Reuse the pickup and delivery waypoints of the original transfer.
@@ -42,7 +42,7 @@ def set_down_plan() -> Tensor:
         (opened, 6, 10),
         (intercept, 12, 33),
         (pick, 25, 25),
-        (closed, 30, 22),
+        (closed, 30, regrasp_hold),
         (lift, 65, 0),
         (middle, 71, 0),
         (over, 81, 0),
@@ -59,19 +59,26 @@ def set_down_plan() -> Tensor:
     return torch.cat((motion, motion[-1:].expand(len(nominal) - len(motion), -1)))
 
 
-def scripted_roll(*, record: bool = False) -> dict[str, Tensor]:
+def scripted_roll(*, record: bool = False, regrasp_hold: int = 22) -> dict[str, Tensor]:
     batch = early_roll()
     n = len(batch.pass_goal)
     plan = transfer()[:, None].repeat(1, n, 1)
-    plan[:, 0] = set_down_plan()
+    plan[:, 0] = set_down_plan(regrasp_hold=regrasp_hold)
+    actions = []
     # Use the existing servo tracker with both learned corrections disabled.
     tracker = CarryPolicy(torch.zeros(n, PARAMETERS), plan[0], torch.zeros(n))
 
     def act(tick: int, sim: Sim, support: Tensor) -> tuple[Tensor, Tensor]:
         command, pan = tracker(plan[tick], sim.joint_pos(), sim.body_state("post"), sim.body_state("block")[:, 2])
-        return sim.action_of(command), pan
+        action = sim.action_of(command)
+        if record:
+            actions.append(action)
+        return action, pan
 
-    return simulate_crossing(batch, plan, act, record=record)
+    log = simulate_crossing(batch, plan, act, record=record)
+    if record:
+        log["action"] = torch.stack(actions)
+    return log
 
 
 if __name__ == "__main__":

@@ -113,12 +113,17 @@ def collect(
     return data, metrics
 
 
-def targets(model: ActorCritic, data: Rollout, cfg: PPOConfig) -> tuple[Tensor, Tensor, Tensor]:
+def targets(
+    model: ActorCritic, data: Rollout, cfg: PPOConfig, *, starts: Tensor | None = None
+) -> tuple[Tensor, Tensor, Tensor]:
     if len(data.rewards) != cfg.rollout_steps or not data.dones[-1].all() or (data.dones.diff(dim=0) < 0).any():
         raise ValueError("Expected one complete episode per world")
     adv, returns = advantages_and_returns(model, data, data.observations[-1], cfg)
     keep = torch.ones_like(data.dones, dtype=torch.bool)
     keep[1:] = ~data.dones[:-1].bool()
+    if starts is not None:
+        # GAE recurs backwards, so the prefix cannot affect any retained suffix target.
+        keep &= torch.arange(len(keep), device=keep.device)[:, None] >= starts.to(keep.device)
     return keep, adv[keep], returns[keep]
 
 
@@ -138,15 +143,19 @@ def update(
     weight: float,
     groups: list[Tensor],
     demo_rng: torch.Generator,
+    *,
+    starts: Tensor | None = None,
 ) -> dict[str, float]:
     """Clipped PPO on live actions with a separate, balanced sample of expert states."""
-    keep, adv, returns = targets(model, data, cfg)
+    keep, adv, returns = targets(model, data, cfg, starts=starts)
+    if not adv.numel():
+        return {"samples": 0, "epochs": 0, "kl": 0.0, "demo_weight": 0.0}
     x, action, old = data.observations[keep], data.actions[keep], data.log_probs[keep]
     adv = (adv - adv.mean()) / (adv.std(unbiased=False) + 1e-8)
-    totals = torch.zeros(4)
+    totals = torch.zeros(4, device=x.device)
     steps = 0
     for epoch in range(cfg.epochs):
-        for idx in torch.randperm(len(x)).chunk(cfg.minibatches):
+        for idx in torch.randperm(len(x), device=x.device).chunk(cfg.minibatches):
             dist = model.dist(x[idx])
             delta = dist.log_prob(action[idx]).sum(-1) - old[idx]
             ratio = delta.exp()

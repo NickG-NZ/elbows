@@ -17,6 +17,7 @@ from ..core.sim import Sim
 from ..core.spec import SceneSpec
 from .mjwarp_fields import WorldFields, quaternion_matrix
 from .mjwarp_servos import Servos
+from .mjwarp_trace import SubstepTrace
 from .mujoco_cpu import MujocoSim
 
 
@@ -81,6 +82,7 @@ class MjWarpSim(Sim):
                 self._frames[name] = wp.to_torch(pos)[:, index], wp.to_torch(rot)[:, index]
         self._reset_mask = torch.zeros(num_envs, dtype=torch.bool, device=dev)
         self._reset_mask_wp = wp.from_torch(self._reset_mask)
+        self._trace: SubstepTrace | None = None
         self._dirty = True
         self._body_states: dict[str, Tensor] = {}  # each free body's state, as read since the state last changed
         # CUDA graphs of whole operations (a control step, a forward pass, a reset), each captured after one eager run.
@@ -121,11 +123,20 @@ class MjWarpSim(Sim):
             raise ValueError("no actuator in this scene has a response stage to scale")
         self._servos.set_response(env_ids, frequency, damping)
 
+    def trace_substeps(self, labels: Tensor, geom: str, body: str) -> SubstepTrace:
+        """Opt into per-physics-step contact flags, geometry position and linear velocity."""
+        with self._scope():
+            self._trace = SubstepTrace(self, labels, geom, body)
+        self._forget_graphs()
+        return self._trace
+
     def _advance(self) -> None:
         for i in range(self.scene.decimation):
             if self._servos is not None:
                 self._servos.apply(i, self.data.ctrl)
             mjw.step(self._model, self.data)
+            if self._trace is not None:
+                self._trace.record(self.data, i)
         mjw.kinematics(self._model, self.data)
 
     def _launch(self, name: str, operation) -> None:

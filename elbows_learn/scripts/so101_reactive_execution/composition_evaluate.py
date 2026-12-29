@@ -84,6 +84,8 @@ def score(
         scores["diversion_joint"] = active["diversion_joint"]
     if "pass" in controls:
         scores["stop_and_pass_joint"] = active["joint"] & after["pass"]["joint"]
+        if "diversion_joint" in active:
+            scores["diversion_and_pass_joint"] = active["diversion_joint"] & after["pass"]["joint"]
     if pair.payload:
         for name in ("pickup", "delivery"):
             scores[name] = torch.cat([case[name] for case in after.values()])

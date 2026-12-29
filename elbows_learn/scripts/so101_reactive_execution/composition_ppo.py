@@ -28,6 +28,7 @@ def learner(actor: CompositionActor, cfg: PPOConfig) -> tuple[ActorCritic, torch
     model.norm = nn.Identity()  # The actor already contains the original tracker's fixed normalisation.
     model.log_std.requires_grad_(False)
     nn.init.zeros_(model.critic[-1].weight)
+    model.to(next(actor.parameters()).device)
     optimizer = torch.optim.Adam(
         [
             {"params": actor.feedback.parameters(), "lr": cfg.lr},
@@ -48,8 +49,10 @@ def finish(data: Rollout, metrics: dict[str, Tensor]) -> None:
             raise ValueError("Inconsistent payload support trace")
         terminal = torch.where(unsafe, step // SUBSTEPS, terminal)
         payoff = torch.where(unsafe, -2.0, payoff)
-    data.rewards[terminal, torch.arange(len(payoff))] = payoff
-    data.dones.copy_(torch.arange(len(data.rewards))[:, None] >= terminal)
+    device = data.rewards.device
+    terminal = terminal.to(device)
+    data.rewards[terminal, torch.arange(len(payoff), device=device)] = payoff.to(device)
+    data.dones.copy_(torch.arange(len(data.rewards), device=device)[:, None] >= terminal)
 
 
 @torch.no_grad()
@@ -62,24 +65,53 @@ def collect(
     fold: int,
     overhead: str | None = None,
     resistance: float = 1.0,
+    reference: CompositionActor | None = None,
+    handoff: int | None = None,
+    simulate_fn: Callable = simulate,
 ) -> tuple[Rollout, dict[str, Tensor]]:
     if pair not in matrix(fold, "train"):
         raise ValueError("Pair excluded from this training fold")
     batch = scenarios(pair, count, seed, overhead=overhead)
     steps, n, _ = batch[0].shape
-    data = Rollout.allocate(steps, n, STATE_DIM, 6, torch.device("cpu"))
+    device = model.log_std.device
+    data = Rollout.allocate(steps, n, STATE_DIM, 6, device)
+    starts = torch.zeros_like(batch[1].tick)
+    if handoff is not None:
+        if reference is None:
+            raise ValueError("A prefix requires the frozen initial actor")
+        starts = (batch[1].tick + handoff).clamp_min(0)
+        first, last = int(starts.min()), int(starts.max())
+        if last >= steps:
+            raise ValueError("Handoff must leave at least one action")
+        starts_device = starts.to(device)
 
     def sample(tick: int, obs: Tensor) -> Tensor:
+        if handoff is not None and tick < first:
+            return reference(obs)
         distribution = model.dist(obs)
         action = distribution.sample()
         data.observations[tick] = obs
         data.actions[tick] = action
         data.log_probs[tick] = distribution.log_prob(action).sum(-1)
         data.values[tick] = model.value(obs)
+        if handoff is not None and tick < last:
+            return torch.where((tick >= starts_device)[:, None], action, reference(obs))
         return action
 
-    metrics = run_policy(pair, batch, seed, sample, resistance=resistance)
+    metrics = run_policy(pair, batch, seed, sample, resistance=resistance, device=device, simulate_fn=simulate_fn)
     finish(data, metrics)
+    # Check progress at launch only if that point was still in the frozen prefix.
+    if handoff is not None and handoff >= 0 and "in_progress" in metrics:
+        starts = torch.where(metrics["in_progress"], starts, steps)
+    if "sim_failed" in metrics:
+        # A corrupted velocity or sensor may be absent from the task telemetry.
+        failed = ~torch.isfinite(data.observations).all(dim=(0, 2))
+        failed |= ~torch.isfinite(data.actions).all(dim=(0, 2))
+        failed |= ~torch.isfinite(data.log_probs).all(0) | ~torch.isfinite(data.values).all(0)
+        metrics["sim_failed"] |= failed.cpu()
+        starts = torch.where(metrics["sim_failed"], steps, starts)
+    if handoff is not None or "sim_failed" in metrics:
+        metrics["policy_start"] = starts
     return data, metrics
 
 
@@ -92,22 +124,28 @@ def run_policy(
     *,
     perturb_carry: bool = False,
     resistance: float = 1.0,
+    device: torch.device | str = "cpu",
+    simulate_fn: Callable = simulate,
 ) -> dict[str, Tensor]:
     """Apply the same action limits, initial states and sensors in training and evaluation."""
     plan, trials, crossing = batch
     n = plan.size(1)
     count = n // len(cases(pair))
     perturbation = carry_noise(len(plan), count, n // count, seed) if perturb_carry and pair.payload else None
+    if perturbation is not None:
+        offset, noise = perturbation
+        perturbation = offset.to(device), noise.to(device)
     fixture = pair.task in FIXTURES
     initial = None
     if fixture:
         rng = torch.Generator().manual_seed(1_000_000 + seed)
         joint_offset = 0.04 * torch.rand(count, 6, generator=rng) - 0.02
         initial = plan[0] + joint_offset.repeat(n // count, 1)
+    device_plan = plan.to(device)
     inputs = Inputs(
-        plan,
+        device_plan,
         size=crossing.size if crossing else (0.022, 0.15),
-        pass_goal=crossing.pass_goal if crossing else torch.zeros(n, dtype=torch.bool),
+        pass_goal=crossing.pass_goal if crossing else None,
         upright=crossing is None,
         payload=pair.payload,
         handle=fixture,
@@ -118,17 +156,20 @@ def run_policy(
             offset, _ = perturbation
             block = sim.body_state("block").clone()
             block[:, :2] += offset
-            sim.set_body_state("block", torch.arange(n), block)
+            sim.set_body_state("block", torch.arange(n, device=device), block)
         obs = inputs.observe(tick, sim, support)
         command = policy(tick, obs).clamp(-1, 1)
         inputs.carry.previous_action = command
         if perturbation is not None:
             _, noise = perturbation
             command = sim.action_of(sim.target_of(command) + noise[tick]).clamp(-1, 1)
-        return command, sim.target_of(command)[:, 0] - plan[tick, :, 0]
+        return command, sim.target_of(command)[:, 0] - device_plan[tick, :, 0]
 
-    log = simulate(pair, plan, trials, crossing, act, initial_joints=initial, resistance=resistance)
-    return measure(pair, plan, trials, crossing, log)
+    log = simulate_fn(pair, plan, trials, crossing, act, initial_joints=initial, resistance=resistance)
+    metrics = measure(pair, plan, trials, crossing, log)
+    if "sim_failed" in log:
+        metrics["sim_failed"] = log["sim_failed"]
+    return metrics
 
 
 def carry_noise(steps: int, count: int, repeats: int, seed: int) -> tuple[Tensor, Tensor]:
@@ -160,6 +201,10 @@ def quiet_replay(
 
 def counts(pair: Pair, metrics: dict[str, Tensor]) -> dict[str, dict[str, int]]:
     names = cases(pair)
+    if "sim_failed" in metrics:
+        failed = metrics["sim_failed"]
+        metrics = {k: v & ~failed for k, v in metrics.items() if v.dtype == torch.bool}
+        metrics["sim_failed"] = failed
     return {
         name: {k: int(v.view(len(names), -1)[i].sum()) for k, v in metrics.items() if v.dtype == torch.bool}
         for i, name in enumerate(names)

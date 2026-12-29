@@ -2,15 +2,18 @@
 
 import argparse
 import json
+from contextlib import ExitStack
+from copy import deepcopy
 from dataclasses import asdict, replace
 from pathlib import Path
 
 import torch
 from carry_ppo import configuration, update
-from composition import FIXTURES, HOLDOUTS, nominal_plan
+from composition import FIXTURES, HOLDOUTS, nominal_plan, simulate
 from composition_clone import demonstrations
 from composition_policy import CompositionActor
 from composition_ppo import cases, collect, counts, learner, schedule
+from composition_warp import WarpRollouts
 
 
 def main() -> None:
@@ -27,7 +30,15 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=1229)
     parser.add_argument("--lr", type=float, default=1e-5)
     parser.add_argument("--std", type=float, default=0.012)
+    parser.add_argument("--mjwarp", action="store_true", help="Batched CUDA simulation and PPO")
+    parser.add_argument(
+        "--reverse",
+        action="store_true",
+        help="Hand off 12 ticks after launch, at launch, 90 ticks before, then from reset",
+    )
     args = parser.parse_args()
+    if args.reverse and (not args.warm or args.cycles < 4):
+        parser.error("Reverse curriculum requires --warm and at least four cycles")
     if min(args.cycles, args.count, args.lr, args.std) <= 0:
         parser.error("Expected positive cycles, count, lr and std")
     if args.reach and HOLDOUTS[args.fold][1] == "general":
@@ -63,6 +74,13 @@ def main() -> None:
     steps = {task: len(nominal_plan(task, 1, 0)) for task in {p.task for p in batches}}
     total = sum(steps[p.task] * len(cases(p)) * args.count for p in batches)
     cfg = replace(configuration(args.lr, args.std, args.fade), total_steps=total)
+    if args.mjwarp:
+        actor.cuda()
+        groups = [group.cuda() for group in groups]
+        cfg = replace(cfg, minibatches=8)
+        # Avoid two CPU synchronizations per GPU action. Loss and gradient checks remain enabled.
+        torch.distributions.Distribution.set_default_validate_args(False)
+    reference = deepcopy(actor).eval().requires_grad_(False) if args.reverse else None
     model, optimizer = learner(actor, cfg)
     args.out.mkdir(parents=True)
     config = {
@@ -77,34 +95,66 @@ def main() -> None:
     (args.out / "config.json").write_text(json.dumps(config, default=str, indent=2))
     torch.save(actor.state_dict(), args.out / "initial.pt")
     rng = torch.Generator().manual_seed(args.seed)
-    with (args.out / "train.jsonl").open("w") as log:
+    with ExitStack() as stack:
+        simulate_fn = simulate
+        if args.mjwarp:
+            pool = WarpRollouts()
+            stack.callback(pool.close)
+            simulate_fn = pool.simulate
+        log = stack.enter_context((args.out / "train.jsonl").open("w"))
         for i, pair in enumerate(batches):
             cycle = i // (len(batches) // args.cycles)
             resistance = (1, 4, 16)[min(cycle // 2, 2)] if pair.task in FIXTURES else 1
             seed = args.seed + i
+            handoff = (12, 0, -90)[cycle] if args.reverse and cycle < 3 else None
             data, metrics = collect(
-                model, pair, seed, args.count, fold=args.fold, resistance=resistance, overhead=overhead
+                model,
+                pair,
+                seed,
+                args.count,
+                fold=args.fold,
+                resistance=resistance,
+                overhead=overhead,
+                handoff=handoff,
+                reference=reference,
+                simulate_fn=simulate_fn,
             )
             batch_cfg = replace(cfg, rollout_steps=steps[pair.task])
-            stats = update(model, optimizer, data, batch_cfg, cfg.imitation_weight(i + 1), groups, rng)
+            starts = metrics.pop("policy_start", None)
+            stats = update(model, optimizer, data, batch_cfg, cfg.imitation_weight(i + 1), groups, rng, starts=starts)
+            eligible = data.rewards.size(1)
+            if starts is not None:
+                eligible = int((starts <= (1 - data.dones).sum(0).cpu()).sum())
+            failures = int(metrics["sim_failed"].sum()) if "sim_failed" in metrics else 0
             row = dict(
+                sim_failed=failures,
                 **asdict(pair),
                 iteration=i + 1,
                 seed=seed,
                 resistance=resistance,
+                handoff=handoff,
+                eligible=eligible,
                 transitions=data.rewards.numel(),
                 cases=counts(pair, metrics),
                 **stats,
             )
             print(json.dumps(row), file=log, flush=True)
-            successes = int(metrics["joint"][: args.count].sum())
+            successes = row["cases"][cases(pair)[0]]["joint"]
             print(
-                f"{i + 1}/{len(batches)} {pair} active_joint={successes}/{args.count} kl={stats['kl']:.5g}",
+                f"{i + 1}/{len(batches)} {pair} eligible={eligible} sim_failed={failures} "
+                f"active_joint={successes}/{args.count} kl={stats['kl']:.5g}",
                 flush=True,
             )
+            if (i + 1) % (len(batches) // args.cycles) == 0:
+                torch.save(actor.state_dict(), args.out / f"cycle-{cycle + 1}.pt")
     torch.save(actor.state_dict(), args.out / "final.pt")
     torch.save(
-        {"model": model.state_dict(), "optimizer": optimizer.state_dict(), "rng": torch.get_rng_state()},
+        {
+            "model": model.state_dict(),
+            "optimizer": optimizer.state_dict(),
+            "rng": torch.get_rng_state(),
+            "cuda_rng": torch.cuda.get_rng_state() if args.mjwarp else None,
+        },
         args.out / "training.pt",
     )
 

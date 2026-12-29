@@ -27,7 +27,15 @@ PARAMETERS = 2 * BINS + 2
 CARRY_SCENE = Path(__file__).with_name("carry.xml")
 
 
-def world(count: int, *, single_step: bool = False, mjcf: Path = CARRY_SCENE, frames: tuple[str, ...] = ()):
+def world(
+    count: int,
+    *,
+    single_step: bool = False,
+    mjcf: Path = CARRY_SCENE,
+    frames: tuple[str, ...] = (),
+    backend: str = "mujoco",
+    device: str = "cpu",
+):
     # Same arm, jaws and calibrated setpoint response as the rolling-cylinder experiment.
     base = So101CatchRoll().scene
     scene = replace(
@@ -41,7 +49,7 @@ def world(count: int, *, single_step: bool = False, mjcf: Path = CARRY_SCENE, fr
         decimation=1 if single_step else SUBSTEPS,
         max_constraint_rows=256,
     )
-    return make_sim("mujoco", scene, count, "cpu")
+    return make_sim(backend, scene, count, device)
 
 
 def transfer() -> Tensor:

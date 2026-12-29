@@ -667,3 +667,17 @@ On the first unified carry policy, all five unsafe early straight stops lost sup
 placement, roughly nine seconds after the cylinder contact. Log the first unsupported physics
 step and test the full delivery. Selecting on just five straight starts also missed frequent
 unsafe releases on diagonal starts. Include those in the safety checks during training.
+
+## 2026-12-29 — Check every world before a composed PPO update
+
+The first SO-101 composition run from reset stopped with a non-finite PPO loss at
+update 32 of 36. The run did not record enough information to identify the cause.
+Warp also warned about its EPA horizon in a separate run that completed. A solver
+warning alone cannot establish whether the training data is usable.
+
+Check the substep motion, rollout telemetry, observations, samples, log probabilities
+and values for each world. Exclude a corrupt world from both actor and critic updates,
+report the count and retain the loss and gradient checks. Save the policy after each
+cycle. For local Warp tests pin both MuJoCo and MuJoCo Warp to the same release as
+the Modal image. Pairing Warp 4.0.1 with a different MuJoCo model layout failed in
+model upload before the first physics step.

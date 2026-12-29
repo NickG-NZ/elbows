@@ -239,10 +239,12 @@ def crossing_outcomes(
     else:
         stop = torch.tensor([case == "stop" for case in CASES]).repeat_interleave(len(tick) // len(CASES))
     # Matching the physical outcome by accident, or striking the block with the cylinder, earns no save.
-    intervention = valid & touch.any(0) & kept
+    clean_touch = valid & touch.any(0)
+    intervention = clean_touch & kept
     goal = torch.where(stop, intervention, ~touch.any(0) & torch.where(batch.pass_goal, passed, kept))
     return {
         "touched": touch.any(0),
+        "clean_touch": clean_touch,
         "payload_hit": log["payload_contact"].any(0),
         "on_table": kept,
         "in_tray": passed,

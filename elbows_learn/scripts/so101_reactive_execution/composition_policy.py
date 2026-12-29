@@ -25,7 +25,7 @@ class Inputs:
         plan: Tensor,
         *,
         size: tuple[float, float],
-        pass_goal: Tensor,
+        pass_goal: Tensor | None,
         upright: bool,
         payload: str | None,
         handle: bool,

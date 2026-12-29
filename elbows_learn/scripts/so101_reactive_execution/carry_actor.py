@@ -89,10 +89,11 @@ class CarryInputs:
         padded = torch.cat((plan[:1], plan, plan[-1:]))
         velocity = (padded[2:] - padded[:-2]) * (HZ / 2)
         self.motion = torch.cat((plan, velocity), dim=-1)
-        self.offsets = torch.tensor(PREVIEW)
+        self.destination = DESTINATION.to(plan)
+        self.offsets = torch.tensor(PREVIEW, device=plan.device)
         self.history = None
         self.previous_action = None
-        self.rates = torch.zeros(plan.shape[1], WINDOW)
+        self.rates = plan.new_zeros(plan.shape[1], WINDOW)
 
     def observe(self, tick: int, sim: Sim, support: Tensor, *, post: Tensor | None = None) -> Tensor:
         q = sim.joint_pos()
@@ -130,7 +131,7 @@ class CarryInputs:
                 5 * block[:, :3],
                 3 * block[:, 7:10],
                 5 * (block[:, :3] - hand),
-                5 * (DESTINATION - block[:, :2]),
+                5 * (self.destination - block[:, :2]),
                 support,
                 rates,
             ),

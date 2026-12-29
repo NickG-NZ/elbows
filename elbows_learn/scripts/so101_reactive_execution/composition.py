@@ -95,7 +95,7 @@ def nominal_plan(task: str, count: int, seed: int) -> Tensor:
     return torch.cat([*segments, points[:, -1].expand(60, -1, -1)])
 
 
-def scene(pair: Pair, crossing: Crossing | None) -> ET.ElementTree:
+def scene(pair: Pair, crossing: Crossing | None, *, resistance: float = 1.0) -> ET.ElementTree:
     task = pair.task
     tree = tabletop_scene() if crossing is None else crossing_scene(crossing)
     world = tree.find("worldbody")
@@ -114,6 +114,8 @@ def scene(pair: Pair, crossing: Crossing | None) -> ET.ElementTree:
         fixtures = ET.parse(Path(__file__).with_name("fixtures.xml"))
         body = fixtures.find(f"body[@name='{task}']")
         body.extend(fixtures.find("handle"))
+        joint = body.find("joint")
+        joint.set("frictionloss", str(float(joint.get("frictionloss")) * resistance))
         world.append(body)
     return tree
 
@@ -143,10 +145,7 @@ def simulate(
     initial_joints: Tensor | None = None,
     resistance: float = 1.0,
 ) -> dict[str, Tensor]:
-    tree = scene(pair, crossing)
-    if pair.task in FIXTURES:
-        joint = tree.find(f"worldbody/body[@name='{pair.task}']/joint")
-        joint.set("frictionloss", str(float(joint.get("frictionloss")) * resistance))
+    tree = scene(pair, crossing, resistance=resistance)
     with TemporaryDirectory() as folder:
         path = Path(folder) / "composition.xml"
         tree.write(path)
@@ -240,6 +239,15 @@ def measure(
     else:
         outcome = crossing_outcomes(crossing, log, occupied)
         metrics["protected"] = outcome["on_table"]
+        if pair.payload:
+            # Separate a miss from a collision that stops the object by striking the payload.
+            metrics.update(
+                forearm_contact=log["forearm_contact"].any(0),
+                occupied_jaw_contact=occupied,
+                other_contact=log["other_contact"].any(0),
+                payload_hit=outcome["payload_hit"],
+                clean_touch=outcome["clean_touch"],
+            )
         goal = outcome["goal"]
     return {**metrics, "nominal": nominal, "touched": touched, "goal": goal, "joint": nominal & goal}
 
