@@ -47,9 +47,10 @@ servo torque_limit 600, max_speed 2000 steps/s, acceleration 50 (the servos cap 
 (driver default, in EEPROM; factory 32 is shakier). Estimator differentiates positions (40 Hz
 low-pass) rather than reading Present_Speed (lags ~20 ms).
 
-Known issue: the lidar's serial line went silent twice on the desk Mac (2026-12-29, after ~45 s and ~13 s of
-running; other runs lasted 10 min): 10 read timeouts in a row, no bad packets, rotor at speed. robotd then exits
-(2 s without a sample). Cause unknown; keep the lidar off robots that move until it is.
+Known issue: the lidar's serial line went silent three times on the desk Mac (2026-12-29, 11 to 45 s into a run;
+other runs lasted 5 to 10 min): read timeouts only, no bad packets, rotor at speed. Cause unknown. `ldrobot` now
+reopens the port after 0.3 s of silence, before robotd's 2 s limit. Unit-tested; not yet seen to recover a real
+dropout (its log says "silent for", then "streaming again after"). Keep the lidar off robots that move until it has.
 
 Known issue: `setup::tests::each_setup_is_its_own_file` is flaky (~1 in 4 runs), pre-existing.
 

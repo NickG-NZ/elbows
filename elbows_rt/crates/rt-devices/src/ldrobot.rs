@@ -46,6 +46,9 @@ const HEADER: [u8; 2] = [0x54, 0x2C];
 const DEVICE_CLOCK_WRAP_MS: u32 = 30_000;
 /// Packets come every 2.4 ms; a read this long without one lets `run` check `stop`.
 const READ_TIMEOUT: Duration = Duration::from_millis(100);
+/// Reopen the port after this many read timeouts in a row: some USB adapters go silent until reopened.
+/// Soon enough to be streaming again before robotd gives up on the device (2 s).
+const TIMEOUTS_BEFORE_REOPEN: u32 = 3;
 /// Say what is arriving after this long without a full turn: before robotd gives up on the device (2 s).
 const STALL_REPORT: Duration = Duration::from_secs(1);
 /// Fail after this long without a valid packet.
@@ -287,23 +290,8 @@ impl Lidar {
             cfg,
         })
     }
-}
 
-impl StreamDevice for Lidar {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn kind(&self) -> StreamKind {
-        StreamKind::Lidar
-    }
-
-    fn run(
-        &mut self,
-        node: &rt_node::Node,
-        stop: &AtomicBool,
-        published: &dyn Fn(),
-    ) -> Result<(), DeviceError> {
+    fn open_port(&self) -> Result<SerialTransport, DeviceError> {
         let path = match &self.cfg.port {
             PortSelector::Path(path) => path.clone(),
             PortSelector::UsbSerial(serial) => {
@@ -313,22 +301,31 @@ impl StreamDevice for Lidar {
         let mut port = SerialTransport::open(&path, self.cfg.baud)?;
         port.discard_input()?;
         eprintln!("{}: lidar on {path} at {} baud", self.name, self.cfg.baud);
-        let publisher = node
-            .publisher(&topics::scan(&self.name))
-            .map_err(|e| DeviceError::Protocol(format!("publishing: {e}")))?;
+        Ok(port)
+    }
 
+    /// Read packets until `stop`, passing each full turn (and when its last packet arrived) to `publish`.
+    fn stream<T: Transport>(
+        &self,
+        open: impl Fn() -> Result<T, DeviceError>,
+        stop: &AtomicBool,
+        mut publish: impl FnMut(&Turn, u64, &[Point]) -> Result<(), DeviceError>,
+    ) -> Result<(), DeviceError> {
+        let mut port = open()?;
         let mut builder = ScanBuilder::new();
         let mut buf = [0u8; PACKET_BYTES];
         let mut kept = 0;
         let mut aligned = false;
         let mut bad_packets = 0u64;
         let mut last_packet = Instant::now();
+        let mut timeouts_in_a_row = 0;
+        let mut reopened = false;
         let mut last_turn = Instant::now();
         let mut since_turn = SinceTurn::default();
         while !stop.load(Ordering::Relaxed) {
             if last_packet.elapsed() > SILENCE_LIMIT {
                 return Err(DeviceError::Protocol(format!(
-                    "no valid packet on {path} for {SILENCE_LIMIT:?}: is the lidar powered and \
+                    "no valid packet for {SILENCE_LIMIT:?}: is the lidar powered and \
                      spinning, and is this its port and baud rate?"
                 )));
             }
@@ -347,6 +344,18 @@ impl StreamDevice for Lidar {
                     kept = 0;
                     aligned = false;
                     builder.restart();
+                    timeouts_in_a_row += 1;
+                    if timeouts_in_a_row == TIMEOUTS_BEFORE_REOPEN {
+                        eprintln!(
+                            "{}: silent for {:?}: reopening the port",
+                            self.name,
+                            last_packet.elapsed()
+                        );
+                        drop(port); // it is held exclusively
+                        port = open()?;
+                        timeouts_in_a_row = 0;
+                        reopened = true;
+                    }
                     continue;
                 }
                 Err(e) => return Err(e.into()),
@@ -367,14 +376,20 @@ impl StreamDevice for Lidar {
             };
             kept = 0;
             aligned = true;
+            timeouts_in_a_row = 0;
+            if reopened {
+                reopened = false;
+                eprintln!(
+                    "{}: streaming again after {:?}",
+                    self.name,
+                    last_packet.elapsed()
+                );
+            }
             last_packet = Instant::now();
             since_turn.packets += 1;
             since_turn.speed_deg_s = packet.speed_deg_s;
             builder.add(&packet, |turn, points| {
-                publisher
-                    .publish_with(|scan| fill_scan(scan, turn, end_ns, points))
-                    .map_err(|e| DeviceError::Protocol(format!("publishing: {e}")))?;
-                published();
+                publish(turn, end_ns, points)?;
                 last_turn = Instant::now();
                 since_turn = SinceTurn::default();
                 Ok::<(), DeviceError>(())
@@ -386,6 +401,39 @@ impl StreamDevice for Lidar {
             }
         }
         Ok(())
+    }
+}
+
+impl StreamDevice for Lidar {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn kind(&self) -> StreamKind {
+        StreamKind::Lidar
+    }
+
+    fn run(
+        &mut self,
+        node: &rt_node::Node,
+        stop: &AtomicBool,
+        published: &dyn Fn(),
+    ) -> Result<(), DeviceError> {
+        let publisher = node
+            .publisher(&topics::scan(&self.name))
+            .map_err(|e| DeviceError::Protocol(format!("publishing: {e}")))?;
+
+        self.stream(
+            || self.open_port(),
+            stop,
+            |turn, end_ns, points| {
+                publisher
+                    .publish_with(|scan| fill_scan(scan, turn, end_ns, points))
+                    .map_err(|e| DeviceError::Protocol(format!("publishing: {e}")))?;
+                published();
+                Ok(())
+            },
+        )
     }
 }
 
@@ -510,6 +558,57 @@ mod tests {
         assert!(x.abs() < 1e-5 && (y + 1.5).abs() < 1e-5, "{x} {y}");
         assert_eq!(intensity, 200.0);
         assert!(scan.range[1].is_nan());
+    }
+
+    /// Streams 12°-long packets until `silent_after` of them, then times out until reopened.
+    struct FakePort {
+        sent: u16,
+        silent_after: u16,
+    }
+
+    impl Transport for FakePort {
+        fn write_all(&mut self, _: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+        fn read_exact_timeout(&mut self, buf: &mut [u8], _: Duration) -> io::Result<()> {
+            if self.sent == self.silent_after {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            buf.copy_from_slice(&packet(12 * (self.sent % 30), 3 * self.sent, 1000));
+            self.sent += 1;
+            Ok(())
+        }
+        fn discard_input(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn reopens_a_silent_port_and_never_publishes_a_turn_with_a_hole() {
+        let lidar = Lidar {
+            name: "fake".into(),
+            cfg: Config::from_table(&"port = \"fake\"".parse().unwrap()).unwrap(),
+        };
+        let opened = std::cell::Cell::new(0);
+        let stop = AtomicBool::new(false);
+        let mut turns = Vec::new();
+        let open = || {
+            opened.set(opened.get() + 1);
+            Ok(FakePort {
+                sent: 0,
+                // Mid-turn, after one full turn on each opening.
+                silent_after: 75,
+            })
+        };
+        lidar
+            .stream(open, &stop, |turn, _, points| {
+                turns.push((turn.seq, points.len()));
+                stop.store(turns.len() == 3, Ordering::Relaxed);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(opened.get(), 3);
+        assert_eq!(turns, [(1, 360), (2, 360), (3, 360)]);
     }
 
     #[test]
