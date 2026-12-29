@@ -194,6 +194,8 @@ uv run --no-sync python "$scripts/composition_evaluate.py" "$out/f0-reach-s1229"
 
 ### Shared policy with a demonstration warm start (2026-12-29)
 
+[Technical report · Demonstration 1, stop the cylinder or let it pass](../technical-report/reactive-manipulation/report.md)
+
 **Result.** One privileged actor learned to interrupt a door pull, stop a rolling cylinder,
 regrasp and finish opening the door. On the same starts it could also let the cylinder pass.
 The warm start accounts for the observed saves. The next 36 PPO updates added no verified
