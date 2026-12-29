@@ -6,7 +6,7 @@ from itertools import product
 import pytest
 import torch
 from carry_crossing import CASES, EVENTS
-from composition import HOLDOUTS, TIP_CASES, Pair, matrix, measure, playback, scenarios, scene
+from composition import HOLDOUTS, TIP_CASES, Pair, door_angle_deg, matrix, measure, playback, scenarios, scene
 from elbows_sim.tasks.so101_motions import FAMILIES
 from elbows_sim.tasks.so101_tracking import PREVIEW
 from evaluate_fixtures import evaluate, motion_previews
@@ -80,6 +80,8 @@ def test_friction_probe_separates_fixture_resistance_from_motor_friction(task, u
     assert nominal["unit"] == unit
     assert 0 < nominal["sampled_peak_friction_exact_start"] <= nominal["frictionloss"] + 1e-6
     assert nominal["success"] == [True]
+    if task == "door":
+        assert nominal["angle_deg"][0] >= 90 and nominal["withdrawn"] == [True]
 
 
 @pytest.mark.parametrize("task,event", [("door", "tip"), ("drawer", "roll")])
@@ -96,7 +98,22 @@ def test_physical_pulls_and_disturbed_controls(task, event):
         # Stop and pass have identical physics. Unmodified playback succeeds only at passing.
         torch.testing.assert_close(log["post"][:, 0], log["post"][:, 1])
         assert result["joint"][1]
+    if task == "door":
+        # In the still control the arm lets go after the initial pull and then
+        # contacts the panel again. The first pull alone used to pass.
+        angle = door_angle_deg(log["handle_rot"][:, -1])
+        assert 20 < angle[545] < 45
+        assert log["handle"][0, -1, 0] - log["handle"][545, -1, 0] > 0.065
+        assert not log["environment_contact"][545:600, -1].any()
+        assert log["environment_contact"][700:975, -1].any()
+        assert result["angle_deg"][-1] >= 90
+        # Neither an arm still bracing the panel nor a door swinging shut passes.
+        for key, value in (("environment_contact", True), ("handle_rot", log["handle_rot"][545])):
+            changed = {**log, key: log[key].clone()}
+            changed[key][-2] = value
+            assert not measure(pair, plan, trials, crossing, changed)["nominal"].any()
     # Even perfect reference tracking cannot pass if the fixture stayed shut.
     log["q"] = plan
     log["handle"] = log["handle"][:1].expand_as(log["handle"])
+    log["handle_rot"] = log["handle_rot"][:1].expand_as(log["handle_rot"])
     assert not measure(pair, plan, trials, crossing, log)["nominal"].any()

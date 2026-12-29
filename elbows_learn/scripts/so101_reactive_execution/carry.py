@@ -270,6 +270,9 @@ def rollout(
             }
             for name in frames:
                 sample[name] = sim.frame_pos(name).clone()
+                sample[f"{name}_rot"] = sim.frame_rot(name).clone()
+            if frames:
+                sample["environment_contact"] = sim.robot_contacts()[:, 1] > 0
             if record:
                 sample.update(
                     q=sim.joint_pos().clone(),

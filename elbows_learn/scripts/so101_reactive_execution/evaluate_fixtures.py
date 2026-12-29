@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 
 import torch
 from carry import HZ, PARAMETERS, CarryPolicy, world
-from composition import FIXTURES, Pair, nominal_plan, scene
+from composition import DOOR_OPEN_DEG, DRAWER_OPEN_M, FIXTURES, Pair, door_angle_deg, nominal_plan, scene
 from elbows_learn.rl import MLPPolicy
 from elbows_sim.tasks.so101_tracking import HISTORY, PREVIEW
 from torch import Tensor
@@ -60,6 +60,7 @@ def evaluate(task: str, multiplier: float, offsets: Tensor, policy: MLPPolicy | 
             action = sim.action_of(initial)
             history = None
             handles, tips, joints = [], [], []
+            angles, contacts = [], []
             for tick, target in enumerate(plan):
                 q = sim.joint_pos()
                 if policy is None:
@@ -79,13 +80,21 @@ def evaluate(task: str, multiplier: float, offsets: Tensor, policy: MLPPolicy | 
                     handles.append(sim.frame_pos("handle").clone())
                     tips.append(sim.frame_pos("gripper_frame_link").clone())
                     joints.append(sim.joint_pos().clone())
+                    if task == "door":
+                        angles.append(door_angle_deg(sim.frame_rot("handle")))
+                        contacts.append(sim.robot_contacts()[:, 1] > 0)
         finally:
             sim.close()
 
     handle = torch.stack(handles)
     travel = start - handle[:, :, 0].amax(0)
-    opened = travel >= 0.065
     withdrawn = ((torch.stack(tips) - handle).norm(dim=-1) > 0.05).all(0)
+    if task == "door":
+        angle = torch.stack(angles).amin(0)
+        opened = angle >= DOOR_OPEN_DEG
+        withdrawn &= ~torch.stack(contacts).any(0)
+    else:
+        opened = travel >= DRAWER_OPEN_M
     settled = ((torch.stack(joints) - plan[-1]).abs() < 0.12).all((0, 2))
     return {
         "task": task,
@@ -94,6 +103,8 @@ def evaluate(task: str, multiplier: float, offsets: Tensor, policy: MLPPolicy | 
         "sampled_peak_friction_exact_start": peak_friction,
         "unit": "N" if task == "drawer" else "N m",
         "travel_mm": (1000 * travel).tolist(),
+        "angle_deg": angle.tolist() if task == "door" else None,
+        "withdrawn": withdrawn.tolist(),
         "opened": opened.tolist(),
         "success": (opened & withdrawn & settled).tolist(),
     }

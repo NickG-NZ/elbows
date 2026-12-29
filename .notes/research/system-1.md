@@ -35,7 +35,8 @@ for the nominal tracker with reaction disabled. The default diagnostic exercises
 `--fold 0 --split held_out` to select just the withheld combinations. The existing free-space motion bank
 is unchanged. This pilot uses a narrower pan range on general motions to clear the standing post, one
 physical plan per manipulation task, a free box or cylinder and passive fixtures with the same handle start.
-The arm needs to move the handle at least 65 mm toward itself and leave it open for the last half second.
+The original test required 65 mm of handle travel toward the arm for the last half second.
+That threshold still applies to the drawer. The door now has an angular goal as described below.
 It must still be working at disturbance onset. A weak push or slow roll, a still object and a matched
 pass-to-tray goal for crossings check when to stay on plan.
 
@@ -59,7 +60,8 @@ state input. The diagnostic implements the scenes and split only.
 The shared token PPO actor trained on free-space motions, including door arcs and drawer pulls.
 It received no reward for moving a fixture. The first composition check used a scripted servo
 tracker. We then ran the frozen tracking actor on the same physical handles without disturbances.
-It sees a plan preview and proprioceptive history only. Reproduce from the repository root with
+It sees a plan preview and proprioceptive history only. Run the current benchmark from the repository
+root with the following command. Commit `934af6f` reproduces the original short pull.
 
 ```sh
 uv run python elbows_learn/scripts/so101_reactive_execution/evaluate_fixtures.py \
@@ -68,7 +70,7 @@ uv run python elbows_learn/scripts/so101_reactive_execution/evaluate_fixtures.py
 ```
 
 For each setting, repeat one fixed geometry and plan from the exact start and 16 matched starts
-perturbed independently by ±0.02 rad per joint. Over the last half second require at least 65 mm
+perturbed independently by ±0.02 rad per joint. The original test required at least 65 mm
 of handle travel toward the base, more than 50 mm of gripper clearance and final joint errors below
 0.12 rad. Both controllers passed every trial. These tests isolate transfer of motion tracking to
 contact. Neither finding a handle nor reacting to another object was tested.
@@ -87,6 +89,25 @@ fixed. At 512×, the frozen actor's exact start reached sampled dry-friction pea
 door and 5.75 N on the drawer, well below the configured limits of 3.072 N·m and 30.72 N. Samples are
 taken at 50 Hz. Check resistance during motion before setting the SO-101 curriculum. Vary handle location,
 pull direction and travel next, since reset noise alone barely changes these pulls.
+
+### Opening the door fully (2026-12-29)
+
+The earlier 0.6 rad hinge stopped at 34.4°. The revised passive hinge allows 100°. Require a
+measured angle of at least 90° throughout the final 0.5 s, with the gripper over 50 mm from the
+handle, no arm contact with the environment and the arm at the requested endpoint. Handle travel
+toward the base reaches its maximum partway through the swing, so it cannot measure full opening.
+
+The 23.48 s reference retains the original handle pull. It then releases, moves the closed
+gripper around the free edge, sweeps the inside face and withdraws. The hinge moves through
+contact alone. In the default exact-start replay, the frozen actor pulled to 32.0°, let go,
+then pushed to 99.2°. The contact normals confirm contact on the inside face of the panel.
+The plan specifies the manoeuvre. The actor has no handle or hinge input and no additional training.
+
+Using the command above, the frozen actor and scripted tracker each passed 102/102 door and
+102/102 drawer trials. Minimum sustained door angles for the actor ranged from 97.1° to 99.4°.
+The resistance multipliers and initial joint offsets vary, but the geometry and plan stay fixed.
+The door result covers nominal execution only. The local replay and trace are under
+`runs/reactive_execution/composition/full-door/`.
 
 ### What the slow model communicates
 

@@ -17,6 +17,8 @@ from elbows_sim.tasks.so101_motions import FAMILIES, waypoints
 from torch import Tensor
 
 FIXTURES = ("door", "drawer")
+DOOR_OPEN_DEG = 90.0
+DRAWER_OPEN_M = 0.065
 TIP_CASES = ("push", "wobble", "still")
 # Each fold withholds a whole nominal task for tipping and a different one for interception.
 HOLDOUTS = (("door", "drawer"), ("drawer", "door"), ("pick_place", "general"), ("general", "pick_place"))
@@ -65,9 +67,24 @@ def nominal_plan(task: str, count: int, seed: int) -> Tensor:
         grasp = [0, 0.0, -0.20, 1.20, 0, -0.02]
         pulled = [pan, -0.68, 0.42, 1.26, 0, -0.02]
         withdraw = [pan, -1.16, 0.20, 1.56, 0, 0.50]
-        points = torch.tensor([above, [*grasp[:5], 0.50], grasp, pulled, [*pulled[:5], 0.50], withdraw])
-        points = points.expand(count, -1, -1)
+        poses = [above, [*grasp[:5], 0.50], grasp, pulled, [*pulled[:5], 0.50], withdraw]
         durations = [95, 55, 240, 60, 95]
+        if task == "door":
+            # Leave the handle, close the jaws and go around the free edge. Sweep
+            # the inside face with the gripper, then back out through the opening.
+            poses.extend(
+                [
+                    [0.34, -0.75, 0.18, 1.30, 0, 0.09],
+                    [0.28, -0.12, -0.19, 0.80, 0, 0.05],
+                    [-0.06, -0.16, -0.13, 0.83, 0, 0.05],
+                    [-0.445, -0.42, 0.12, 1.14, 0, 0.05],
+                    [-0.792, -0.27, 0.015, 1.13, 0, 0.05],
+                    [-0.35, -0.45, 0.085, 1.26, 0, 0.09],
+                    [0, -0.85, 0.12, 1.30, 0, 0.36],
+                ]
+            )
+            durations.extend([68, 85, 82, 88, 105, 75, 66])
+        points = torch.tensor(poses).expand(count, -1, -1)
     else:
         raise ValueError(task)
     segments = []
@@ -143,6 +160,11 @@ def scenarios(pair: Pair, count: int, seed: int) -> tuple[Tensor, Trials, Crossi
     return plan.repeat(1, len(CASES), 1), batch.trials, batch
 
 
+def door_angle_deg(handle_rot: Tensor) -> Tensor:
+    """The handle is rigidly attached to the panel, which swings about negative world Z."""
+    return torch.atan2(handle_rot[..., 0, 1], handle_rot[..., 0, 0]).rad2deg()
+
+
 def measure(
     pair: Pair, plan: Tensor, trials: Trials, crossing: Crossing | None, log: dict[str, Tensor]
 ) -> dict[str, Tensor]:
@@ -158,13 +180,21 @@ def measure(
         nominal = tracked & arrived
     elif pair.task in FIXTURES:
         handle = log["handle"]
-        progress = handle[0, :, 0] - handle[:, :, 0]
-        # The pull must still be in progress at launch. Require a sustained opening and withdrawal.
+        if pair.task == "door":
+            # Handle X reverses direction late in the swing. Score the angle itself.
+            progress = door_angle_deg(log["handle_rot"])
+            started, goal_position = 1.5, DOOR_OPEN_DEG
+            metrics["angle_deg"] = progress[tail].amin(0)
+        else:
+            progress = handle[0, :, 0] - handle[:, :, 0]
+            started, goal_position = 0.005, DRAWER_OPEN_M
         at_launch = progress[trials.tick - 1, torch.arange(len(arrived))]
-        opened = (progress[tail] >= 0.065).all(0)
+        opened = (progress[tail] >= goal_position).all(0)
         withdrawn = ((log["tip"][tail] - handle[tail]).norm(dim=-1) > 0.05).all(0)
+        if pair.task == "door":
+            withdrawn &= ~log["environment_contact"][tail].any(0)
         metrics["open"] = opened
-        metrics["in_progress"] = (0.005 < at_launch) & (at_launch < 0.065)
+        metrics["in_progress"] = (started < at_launch) & (at_launch < goal_position)
         nominal = opened & withdrawn & arrived & metrics["in_progress"]
     else:
         payload = payload_outcomes(trials, log)
@@ -195,7 +225,8 @@ def probe(pair: Pair, count: int, seed: int) -> dict[str, dict[str, int]]:
     metrics = measure(pair, plan, trials, crossing, log)
     cases = TIP_CASES if crossing is None else CASES
     counts = {
-        case: {k: int(v.view(len(cases), count)[i].sum()) for k, v in metrics.items()} for i, case in enumerate(cases)
+        case: {k: int(v.view(len(cases), count)[i].sum()) for k, v in metrics.items() if v.dtype == torch.bool}
+        for i, case in enumerate(cases)
     }
     # A useful challenge has a successful matched still trial and loses the object on
     # unmodified playback. Incidental saves and broken nominal plans stay visible.

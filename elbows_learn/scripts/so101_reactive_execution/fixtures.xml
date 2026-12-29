@@ -9,8 +9,9 @@
     <geom type="box" pos=".11 .085 0" size=".05 .005 .047" mass=".02" rgba=".24 .49 .54 1"/>
   </body>
   <body name="door" pos=".318 0 .15">
-    <joint type="hinge" pos=".06 .17 0" axis="0 0 -1" limited="true" range="0 .6" damping=".03" frictionloss=".006"/>
-    <geom type="box" pos=".06 .055 0" size=".005 .115 .047" mass=".095" rgba=".24 .49 .54 1"/>
+    <!-- Passive 100 degree hinge. The arm must clear the opening at 90 degrees. -->
+    <joint type="hinge" pos=".06 .17 0" axis="0 0 -1" limited="true" range="0 1.74532925" damping=".03" frictionloss=".006"/>
+    <geom name="door_panel" type="box" pos=".06 .055 0" size=".005 .115 .047" mass=".095" rgba=".24 .49 .54 1"/>
   </body>
   <handle>
     <geom type="capsule" fromto="0 -.042 0 0 .042 0" size=".009" mass=".015" friction="1 .005 .001"/>

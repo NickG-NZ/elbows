@@ -2,6 +2,13 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-29 — Score door opening by hinge angle
+
+The door passed a 65 mm handle displacement test after opening just 32°. The handle travels in
+an arc and even reverses its motion toward the base late in the swing. Check sustained hinge
+angle after the arm lets go. A brief swing past the target or a gripper still supporting the
+panel should fail.
+
 ## 2026-12-29 — Measure the resistance the arm actually encounters
 
 Increasing drawer joint friction loss from 3.84 to 30.72 N left the frozen tracker's final
