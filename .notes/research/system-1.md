@@ -6,7 +6,7 @@ The goal is a policy that makes progress on a task while retaining control over 
 
 **Nick’s direction.** One fast policy executes the nominal plan and can depart from it substantially to achieve
 or maintain a desired state of the environment. It controls the whole arm and gripper on every tick. Start with
-one reactive RL task and aim for three or four. Start with object state in simulation. Eventually train perception
+one reactive RL task and build toward four. Start with object state in simulation. Eventually train perception
 as part of the policy itself.
 
 ### Generalisation across task combinations (2026-12-29)
@@ -16,22 +16,39 @@ protection goal. It must know when to leave the plan, preserve any load, and res
 Varying the payload and the object at risk are separate experiments. A different grasp on the same block
 doesn't establish either kind of generalisation.
 
-| Nominal task | What counts as finishing | Keep upright | Intercept before the edge |
-|---|---|---|---|
-| General motion | Visit early and late waypoints and settle at the endpoint | Train | Train |
-| Pick and place | Carry safely, set down in the target and withdraw | Train | Train |
-| Open a door | Swing the hinged panel open and withdraw | Hold out | Train |
-| Open a drawer | Pull the slide open and withdraw | Train | Hold out |
+The target is **four nominal tasks × four reactive skills**. The shared-policy benchmark currently
+implements eight of the 16 combinations. Train and Hold out describe the fold 0 split. Planned cells
+have no score yet. Each combination needs a physical feasibility check, especially when the gripper
+is already occupied.
 
-This is fold 0. Rotate the two withheld combinations over four independent fits so every cell is tested once.
-Keep straight and diagonal rolls and the sliding can together as interception variants. Keep all payloads,
+| Nominal task | What counts as finishing | Bracing | Interception | Catching | Stabilisation |
+|---|---|---|---|---|---|
+| General motion | Visit early and late waypoints and settle at the endpoint | Train | Train | Planned | Planned |
+| Pick and place | Carry safely, set down in the target and withdraw | Train | Train | Planned | Planned |
+| Open a door | Swing the hinged panel open and withdraw | Hold out | Train | Planned | Planned |
+| Open a drawer | Pull the slide open and withdraw | Train | Hold out | Planned | Planned |
+
+- **Bracing** arrests a tip after a brief push. The standing object must remain upright after the arm withdraws.
+- **Interception** stops a moving object before it leaves the table. Straight rolls, diagonal rolls
+  and a sliding can are variants of this skill.
+- **Catching** secures a falling object before it hits the surface. Check that the arm establishes
+  support and leaves the object safe when it resumes the plan.
+- **Stabilisation** maintains a requested orientation throughout a sustained or repeated disturbance.
+  Measure orientation error over the disturbance so an end-of-episode recovery alone cannot pass.
+
+The policy receives the desired outcome and observations. The skill names organise evaluation.
+Letting an object pass, leaving a harmless wobble alone and cancelling an unnecessary diversion
+are controls for deciding when to intervene.
+
+For the current eight combinations, rotate the two withheld combinations over four independent fits
+so every cell is tested once. Keep all interception variants together. Keep all payloads,
 controls, demos, assisted practice and checkpoint selection for a withheld cell out of that fit. Compare
 fresh starts on familiar pairs with fresh starts on unseen pairs. A final deployment policy can train on
 all cells. Report joint success per cell, its equal-weight mean and the weakest cell, plus nominal success,
 object outcome, dropped loads and unnecessary interventions separately.
 
 **First physics check.** Run `uv run --no-sync python elbows_learn/scripts/so101_reactive_execution/composition.py`
-for the nominal tracker with reaction disabled. The default diagnostic exercises every cell. Use
+for the nominal tracker with reaction disabled. The default diagnostic exercises every implemented cell. Use
 `--fold 0 --split held_out` to select just the withheld combinations. The existing free-space motion bank
 is unchanged. This pilot uses a narrower pan range on general motions to clear the standing post, one
 physical plan per manipulation task, a free box or cylinder and passive fixtures with the same handle start.
