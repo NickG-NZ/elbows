@@ -64,6 +64,40 @@ delivery is reported separately. The cylindrical payload failed safe delivery in
 These are repeated diagnostics on the same fixture and pickup plans. They establish neither learned
 transfer nor the feasibility of every save.
 
+### Everyday objects for reactive manipulation (2026-12-29)
+
+The [catch and righting task](../../elbows_learn/scripts/so101_reactive/catch_righting/task.py)
+already has 11 body definitions across five families. Cylinders and boxes vary continuously.
+Cups, mugs and bottles each have three variants. Reuse these shapes for the shared policy and
+reserve distinct scanned objects for transfer tests. Split by object identity before varying
+appearance or starting pose. Test each object separately as the payload and as the object at risk.
+
+[XDen-1K-SIM](https://huggingface.co/datasets/viraatsworld/XDen-1K-SIM) provides MJCF, convex
+collision meshes and inertial properties estimated from [reconstructed X-ray density
+fields](https://xden-1k.github.io/). In the [catalog](https://huggingface.co/datasets/viraatsworld/XDen-1K-SIM/blob/main/summary.csv),
+494 of 842 objects have estimated mass in the 25–220 g range sampled for our boxes and cylinders.
+Adding a first-pass filter of 5–20 cm on the longest dimension leaves 406. This says nothing about
+jaw clearance. The local filtered list is in `runs/reactive_execution/composition/object-catalog/`.
+
+| Object | Estimated mass | Collision pieces | Final tilt after small tilt | Final tilt after large tilt |
+|---|---:|---:|---:|---:|
+| Bottle 301 | 65 g | 2 | 0.03° | 89.2–89.6° |
+| Cup 101 | 33 g | 35 | 1.35–1.37° | 82.3–83.8° |
+| Jar 107 | 214 g | 80 | 0.18–0.19° | 88.2–88.4° |
+
+Passive MuJoCo 4.0.1 check with the supplied inertia and collision meshes, no visual assets or arm.
+Align local +Y with world +Z for these three. Project vertices within 1 mm of the base along each
+of eight equally spaced fall directions. Estimate the critical angle from the horizontal distance
+between the centre of mass and support edge and the centre of mass height. Release from rest 7°
+below and above that estimate, with 0.1 mm clearance over a plane. Measure tilt at 3 s using a
+5 ms step and implicitfast. All 24 small tilts recovered and all 24 large tilts toppled.
+
+Start with Bottle 301. Extend the current box and cylinder footprint calculation to transformed
+collision mesh vertices and check the upright axis per asset. Validate stable rest, gripper access
+and rollout speed before training. For more variety, [Google Scanned Objects in MJCF](https://github.com/kevinzakka/mujoco_scanned_objects)
+has 1,030 household scans and [RoboCasa](https://github.com/robocasa/robocasa/blob/main/docs/assets/objects.md)
+has over 3,200 kitchen and household objects.
+
 ### Shared policy PPO pilots (2026-12-29)
 
 [Training](../../elbows_learn/scripts/so101_reactive_execution/composition_train.py) runs one actor from reset
