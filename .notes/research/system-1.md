@@ -391,6 +391,156 @@ uv run --no-sync python "$scripts/composition_evaluate.py" "$trial/shared" --clo
 uv run --no-sync python "$scripts/composition_evaluate.py" "$trial/shared" --clone --seed 81723 --count 4
 ```
 
+### Outcome-only PPO with earlier handoffs (2026-12-29)
+
+**Result.** Retain the curriculum checkpoint as a carry candidate. Both PPO
+conditions had 16 verified diversions against 15 for the clone. Each achieved
+one verified carry diversion, a tip, and no carry stops. The main difference
+was payload handling. The curriculum kept cylinder delivery close to the clone
+while PPO from reset lost 25 deliveries relative to the clone.
+
+**Question.** Can the shared actor learn to interrupt and resume more often once it
+controls its own recovery? Use the standard low-route clone as the initial policy
+because it can already carry both shapes. Keep the original demonstration checkpoint
+as a separate reference. Both PPO conditions start from identical weights, use the
+same scenario seeds and see the same number of simulated episodes. Neither uses
+an imitation loss. The frozen plan tracker stays inside the actor. PPO updates the
+shared 128–64 feedback network and a separate 128–128 critic.
+
+**Training.** One Modal L4 per run with MuJoCo Warp 4.0.1. Run six cycles of six
+training combinations, 64 starts per update with paired controls, seeds 60001–60036.
+Rotate box and cylinder payloads and straight, diagonal and sliding crossings.
+Use the existing fixture friction schedule of 1×, 4× and 16× for two cycles each.
+Keep door tipping and all drawer interceptions out of cloning and PPO. Both runs
+simulate 8,064 episodes including 2,304 strong disturbances and 6,212,352 control
+steps. Each batch is one training combination. Scenario order matches across runs.
+The assisted prefixes consume fewer Gaussian draws, so action noise differs.
+
+- **From reset** gives the learner the whole episode from the first update.
+- **Reverse curriculum** runs the frozen clone in the simulator to 12 ticks after
+  the disturbance in cycle one, to launch in cycle two and to 90 ticks before launch
+  in cycle three. Each world keeps its own launch time and measured history. Where
+  launch precedes or coincides with handoff, require the payload to be held or the
+  fixture to be partly open at the pre-launch check. There is no guarantee of a successful
+  intervention. Cycles four through six run from reset.
+
+The [trainer](../../elbows_learn/scripts/so101_reactive_execution/composition_train.py)
+retains raw Gaussian actions and their log probabilities. Only the applied command
+is clipped. Exclude all prefix actions and everything after the first unsafe release
+from both updates and advantage normalisation. Check support at 400 Hz, including the
+speed before touchdown. Reward 0.5 for nominal completion, 0.5 for the object goal
+and a further 1 for both, or −2 at the first unsafe release. The handoff and launch
+schedule stay outside the observation. Actor LR 1e-6, critic LR 5e-4, fixed action
+σ 0.003, γ 1, GAE λ 0.997, four epochs, eight minibatches, clip 0.2, KL target 0.015.
+
+**Evaluation.** Deterministic CPU MuJoCo from reset, default friction. Use seeds
+70411 (two starts per variant), 81723 and 71031 (four each). The first two revisit
+the report's door trials. The third adds fresh starts. There are 750 episodes per
+policy with 200 strong disturbances. Matched variants reuse starts. A verified
+diversion requires both tasks to succeed on the strong and still trials and the
+object to fail when the still commands are replayed under the same disturbance.
+
+The curriculum retained 5,129,025 learner samples, including 2,906,062 in the
+unassisted half of training. PPO from reset retained 5,906,597. The largest observed
+KL estimates were 0.00459 and 0.00355 respectively. Both ran all four epochs on
+every update. All actor weight changes were confined to the shared feedback network.
+
+The first from-reset attempt stopped on a non-finite loss at update 32. We added
+per-world finite checks and cycle checkpoints, then restarted it with the same
+configuration. The completed rerun logged zero failed worlds. The curriculum run
+completed before that check was added. It emitted an EPA collision horizon warning
+and passed the loss and gradient checks. The cause of the aborted run is unknown.
+
+| Outcome | Warm start | PPO from reset | PPO with earlier handoffs |
+|---|---:|---:|---:|
+| Verified diversions | 15/200 | 16/200 | 16/200 |
+| Verified diversions on withheld combinations | 1/40 | 1/40 | 1/40 |
+| Completed both tasks on strong disturbances | 38/200 | 33/200 | 38/200 |
+| Completed both tasks on controls | 416/550 | 414/550 | 438/550 |
+| Verified carry stops during crossings | 0/60 | 0/60 | 0/60 |
+| Box deliveries | 119/150 | 136/150 | 139/150 |
+| Unsafe box releases | 28/150 | 9/150 | 8/150 |
+| Cylinder deliveries | 103/150 | 78/150 | 106/150 |
+| Unsafe cylinder releases | 44/150 | 72/150 | 43/150 |
+| Still trials completing the plan | 177/200 | 172/200 | 185/200 |
+| Verified stop with matching pass while opening the door | 6/30 | 7/30 | 6/30 |
+| Verified diversions during a carry, including tipping | 1/80 | 1/80 | 1/80 |
+| Verified diversions on training combinations | 14/160 | 15/160 | 15/160 |
+| Verified diversions at seed 70411 | 4/40 | 5/40 | 5/40 |
+| Verified diversions at seed 81723 | 3/80 | 4/80 | 4/80 |
+| Verified diversions at seed 71031 | 8/80 | 7/80 | 7/80 |
+| Box deliveries with perturbations | 47/60 | 54/60 | 54/60 |
+| Unsafe box releases with perturbations | 12/60 | 6/60 | 6/60 |
+| Cylinder deliveries with perturbations | 18/60 | 13/60 | 25/60 |
+| Unsafe cylinder releases with perturbations | 34/60 | 47/60 | 32/60 |
+
+The 150 trials per payload include controls. The additional perturbation check
+reuses seed 62003, four starts per variant with matched horizontal offsets up
+to 1 mm per axis and 1 mrad standard deviation on joint commands. On those
+trials both PPO conditions delivered 54/60 boxes. The curriculum delivered 25/60
+cylinders, compared with 13/60 from reset and 18/60 from the initial policy.
+Even the curriculum had 32 unsafe releases across those 60 cylinder trials.
+
+The curriculum gained three verified diversions and lost two relative to its
+initial policy. The one held-out save moved to a different start. One training
+seed and fixed object geometries limit what we can infer about generalisation.
+
+**Why carry stops fail.** Across the six carry crossing batches in the curriculum
+run, all 384 strong trials had a pickup, 196 involved contact and 124 objects stayed
+on the table. Zero met the stop goal. A separate CPU replay of the final actor
+on the 60 scored carry stops exposed two distinct problems.
+
+- On the box plan the arm missed all 30 crossings.
+- On the cylinder plan all 30 crossings touched the occupied gripper, and 28 hit
+  the payload itself. Of those 30, 22 stayed on the table. None qualified for credit.
+  No forearm contact occurred on either plan.
+
+**Starting closer to success.** The old early-roll script stopped the roller and
+delivered the box upright, but its maximum joint error over the final half second
+was 0.279 rad against the 0.12 rad limit. Removing the 22-tick wait after regrasp
+left enough time to withdraw. The revised script passed the stop and all three
+controls. The [handoff probe](../../elbows_learn/scripts/so101_reactive_execution/composition_handoff.py)
+replays these actions from reset while the learner observes the original transfer
+plan, then gives it control at a specified tick. The roll begins at tick 146 on one
+known start, earlier than the benchmark's 190–250 range. This probe ran after training
+and is excluded from the scores.
+
+Both the clone and the curriculum checkpoint passed when given the final 21 ticks
+(start 700) and failed when given the final 26 (start 695). Both failed at all
+earlier handoffs tested, despite completing the three controls. At starts 640 and
+670 both delivered the box upright with the roller safe, but missed withdrawal.
+With control from reset both completed the carry and missed the roller.
+
+**Next experiment.** Start close to the withdrawal boundary with a validated
+scripted prefix. Move the handoff earlier only after the learner reliably finishes
+the suffix across perturbed starts. Work back through placement, regrasp, contact
+and the decision to release. Continue sampling ordinary tasks and pass, settle
+and still trials. Keep assisted results separate and rerun the original from-reset
+benchmark before claiming a new skill.
+
+**Reproduce.** The [Modal launcher](../../elbows_learn/scripts/composition_modal.py)
+uses the final directory name under `composition/` on the `elbows-rl-runs` volume.
+Use new names for new runs. To download an existing run use `--fetch --out` with
+the original run name. The two completed runs are `s0-pilot-01` and `s0-reset-02`.
+Keep generated artifacts under the ignored runs directory.
+
+```sh
+scripts=elbows_learn/scripts/so101_reactive_execution
+base=runs/reactive_execution/composition
+warm="$base/transfer/shared"
+out="$base/reverse"
+uv run --no-sync python elbows_learn/scripts/composition_modal.py --warm "$warm" --out "$out/reverse-repeat"
+uv run --no-sync python elbows_learn/scripts/composition_modal.py --warm "$warm" --out "$out/reset-repeat" --from-reset
+for run in "$out/reverse-repeat" "$out/reset-repeat"
+do
+    uv run --no-sync python "$scripts/composition_evaluate.py" "$run" --seed 70411 --count 2
+    uv run --no-sync python "$scripts/composition_evaluate.py" "$run" --seed 81723 --count 4
+    uv run --no-sync python "$scripts/composition_evaluate.py" "$run" --seed 71031 --count 4
+    uv run --no-sync python "$scripts/composition_evaluate.py" "$run" --seed 62003 --count 4 --perturb-carry
+done
+uv run --no-sync python "$scripts/composition_handoff.py" "$out/reverse-repeat"
+```
+
 ### Transfer from free-space tracking to physical pulls (2026-12-29)
 
 The shared token PPO actor trained on free-space motions, including door arcs and drawer pulls.
