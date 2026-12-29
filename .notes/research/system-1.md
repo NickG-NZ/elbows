@@ -54,6 +54,40 @@ label and disturbance schedule out of its observations. Train on the six fold-0 
 rewards, then test the frozen policy on both unseen combinations. The current carry checkpoint has no handle
 state input. The diagnostic implements the scenes and split only.
 
+### Transfer from free-space tracking to physical pulls (2026-12-29)
+
+The shared token PPO actor trained on free-space motions, including door arcs and drawer pulls.
+It received no reward for moving a fixture. The first composition check used a scripted servo
+tracker. We then ran the frozen tracking actor on the same physical handles without disturbances.
+It sees a plan preview and proprioceptive history only. Reproduce from the repository root with
+
+```sh
+uv run python elbows_learn/scripts/so101_reactive_execution/evaluate_fixtures.py \
+    runs/tracking/tracking-b394e7b-4k-s0-token-slow/policy_latest.pt \
+    --seed 31 --starts 16 --multipliers 0 1 4 16 64 512
+```
+
+For each setting, repeat one fixed geometry and plan from the exact start and 16 matched starts
+perturbed independently by ±0.02 rad per joint. Over the last half second require at least 65 mm
+of handle travel toward the base, more than 50 mm of gripper clearance and final joint errors below
+0.12 rad. Both controllers passed every trial. These tests isolate transfer of motion tracking to
+contact. Neither finding a handle nor reacting to another object was tested.
+
+| Fixture | Default joint friction loss | Frozen PPO | Script | Default sustained travel with PPO, exact start |
+|---|---:|---:|---:|---:|
+| Door | 0.006 N·m | 102/102 | 102/102 | 81.0 mm |
+| Drawer | 0.06 N | 102/102 | 102/102 | 84.7 mm |
+
+**Resistance curriculum.** Use [SuperSONIC System 0, Table 32](sim-to-real.md#controller-training-in-isaac-lab)
+as the reference for starting with light resistance, then widening its range. The drawer schedule goes from
+0–0.1 to 1–30 over 50,000 iterations. The separate 2,000-iteration hinge and seal schedule is for a
+refrigerator. Our simple hinged panel has no seal. Keep handle contact friction, joint friction loss
+and damping distinct. This probe changes joint friction loss alone, holding damping and contact properties
+fixed. At 512×, the frozen actor's exact start reached sampled dry-friction peaks of 0.678 N·m on the
+door and 5.75 N on the drawer, well below the configured limits of 3.072 N·m and 30.72 N. Samples are
+taken at 50 Hz. Check resistance during motion before setting the SO-101 curriculum. Vary handle location,
+pull direction and travel next, since reset noise alone barely changes these pulls.
+
 ### What the slow model communicates
 
 Keep the proposed robot motion separate from the conditions that should hold in the world. A slow WAM or VLA

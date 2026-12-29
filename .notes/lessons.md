@@ -2,6 +2,13 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-29 — Measure the resistance the arm actually encounters
+
+Increasing drawer joint friction loss from 3.84 to 30.72 N left the frozen tracker's final
+travel unchanged at 91.9 mm. On the exact start the dry-friction constraint peaked at 5.75 N
+in the 50 Hz samples at the higher setting. Log the joint's own friction row separately from
+damping, contacts and motor friction. A configured limit alone cannot establish the load tested.
+
 ## 2026-12-29 — Check whether a save requires a change of plan
 
 On 16 box carries with a tipping post (composition probe, seed 1002), the ordinary servo tracker

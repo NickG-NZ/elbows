@@ -8,6 +8,8 @@ import torch
 from carry_crossing import CASES, EVENTS
 from composition import HOLDOUTS, TIP_CASES, Pair, matrix, measure, playback, scenarios, scene
 from elbows_sim.tasks.so101_motions import FAMILIES
+from elbows_sim.tasks.so101_tracking import PREVIEW
+from evaluate_fixtures import evaluate, motion_previews
 
 
 def test_hold_out_entire_task_objective_pairs():
@@ -57,6 +59,27 @@ def test_payload_geometry_varies_independently_of_disturbance():
         tree = scene(pair, batch)
         assert tree.find("worldbody/body[@name='block']/geom").get("type") == payload
         assert tree.find("worldbody/body[@name='post']/geom").get("type") == "cylinder"
+
+
+def test_tracking_previews_use_seconds_and_hold_the_endpoint():
+    path = torch.arange(60)[:, None].expand(-1, 6) / 50
+    path[-3:] = path[-1:].clone()
+    frames = motion_previews(path).view(len(path), len(PREVIEW), 12)
+    torch.testing.assert_close(frames[1, :, :6], path[1 + torch.tensor(PREVIEW)])
+    torch.testing.assert_close(frames[1, :, 6:], torch.ones(len(PREVIEW), 6))
+    torch.testing.assert_close(frames[-1, :, :6], path[-1].expand(len(PREVIEW), -1))
+    assert not frames[-1, :, 6:].any()
+
+
+@pytest.mark.parametrize("task,unit", [("door", "N m"), ("drawer", "N")])
+def test_friction_probe_separates_fixture_resistance_from_motor_friction(task, unit):
+    starts = torch.zeros(1, 6)
+    free = evaluate(task, 0, starts, None)
+    nominal = evaluate(task, 1, starts, None)
+    assert free["sampled_peak_friction_exact_start"] == 0
+    assert nominal["unit"] == unit
+    assert 0 < nominal["sampled_peak_friction_exact_start"] <= nominal["frictionloss"] + 1e-6
+    assert nominal["success"] == [True]
 
 
 @pytest.mark.parametrize("task,event", [("door", "tip"), ("drawer", "roll")])
