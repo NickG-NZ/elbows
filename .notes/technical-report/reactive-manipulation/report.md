@@ -150,3 +150,50 @@ interruption.
 
 The [experiment log](../../research/system-1.md#outcome-only-ppo-with-earlier-handoffs-2026-12-29)
 gives the training settings, simulator checks, seed breakdown and reproduction commands.
+
+## Demonstration 2 · Catch the shutter or let it close
+
+[![On the left the arm withdraws. On the right the same policy supports the descending rail from below.](media/02-cord-shutter.jpg)](media/02-cord-shutter.mp4)
+
+**[Watch the paired trial](media/02-cord-shutter.mp4)** · 9.26 seconds · Real-time MuJoCo replay
+
+Here the goal stays the same. Close a roller shutter gently and leave the rail clear.
+Both arms receive the same plan for pulling the cord. Only the left shutter has
+a soft-close damper. It engages after 112 mm of travel. The policy sees the
+rail's displacement and speed, with no signal for the presence of the damper.
+
+- **Left.** The arm withdraws. The rail reaches the sill at 0.047 m/s.
+- **Right.** At 4.23 seconds the gripper catches the rail 99 mm above the sill,
+  lowers it and withdraws. Peak contact load is 6.0 N and impact speed is 0.026 m/s.
+  Replaying the left arm's commands here raises impact speed to 0.227 m/s.
+
+We selected this example from 48 held-out pairs. The checkpoint is a **shutter
+specialist**. It uses privileged simulator state and a learned motor response
+to a rise in downward speed. Its architecture assumes one descent per episode.
+The earlier door demonstration uses a different policy.
+
+### Does PPO improve the catch?
+
+We fit the initial response to 15 verified demonstration pairs. We then trained
+the policy for 384 episodes with outcome-only PPO. Each evaluation started
+from reset and used the same 48 pairs of randomized shutters.
+
+| Controller | Ordinary shutter passes | Soft-close passes | Verified catches |
+|---|---:|---:|---:|
+| Nominal pull | 2/48 | 47/48 | 0/48 |
+| Scripted response | 24/48 | 47/48 | 23/48 |
+| Demonstration warm start | 23/48 | 47/48 | 21/48 |
+| After PPO | 23/48 | 47/48 | 21/48 |
+
+A verified catch requires both trials to pass, a clear withdrawal without a
+detour on the soft-close trial, and a hard impact when its commands are replayed
+on the ordinary shutter. The final policy caught all 48 ordinary rails and
+kept every sill impact below 0.06 m/s. **25 catches exceeded the 10 N contact
+load limit.** The gripper never touched the soft-close rail. One soft-close
+trial failed to close.
+
+The warm start and PPO passed exactly the same ordinary trials. This run
+shows that a learned response can distinguish the two descents. It provides
+no evidence that PPO improved on the demonstrations. The thresholds are
+experimental criteria in simulation. The [experiment log](../../research/system-1.md#shutter-policy-pilot-2026-12-29)
+details the model, checks and timing sweep.

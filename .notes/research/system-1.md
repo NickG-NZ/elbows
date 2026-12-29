@@ -88,6 +88,83 @@ uv run python elbows_learn/scripts/so101_reactive_execution/cord_shutter.py \
     --out runs/reactive_execution/cord-shutter --video
 ```
 
+### Shutter policy pilot (2026-12-29)
+
+[Full-speed paired trial and results](../technical-report/reactive-manipulation/report.md#demonstration-2--catch-the-shutter-or-let-it-close)
+· [Policy](../../elbows_learn/scripts/so101_reactive_execution/cord_policy.py)
+· [Training](../../elbows_learn/scripts/so101_reactive_execution/cord_train.py)
+
+**Finding.** A dedicated controller caught the rail on 48/48 ordinary trials and left all
+48 soft-close rails alone. The same 23 ordinary trials passed before and after PPO. Peak
+load exceeded 10 N in all 25 final failures. The lower half of the damping range passed
+1/24 with median peak load 13.85 N. The upper half passed 22/24 with median peak load
+5.64 N. One soft-close shutter failed to close under every controller. No exclusions.
+
+**Pairs.** Each seed samples slide damping 4.2–6.2 N·s/m, rail mass 84–90 g, spring
+stiffness 5.45–5.75 N/m, cord length 167–171 mm, starting wait 16–32 ticks and first
+pull segment 37–47 ticks, uniformly and independently. Use the same nominal reference
+in both worlds. In one, damping switches to 28–32 N·s/m whenever travel reaches
+112 mm. Physics runs at 400 Hz, commands at 50 Hz. This pilot varies the timing of
+one path. Test seeds are new draws from the same distribution. The pilot uses CPU
+MuJoCo and the existing SO-101 servo model.
+
+**Actor.** Six joint targets in radians. The 64–32 SiLU feedback MLP takes the plan's
+current six targets, measured joint errors and velocities, rail displacement and speed.
+A 256-tap temporal filter uses the increase in a sigmoid of running peak speed to blend
+a learned motor response with the plan. A full activation spreads the response over
+5.12 seconds. The running maximum assumes a single event. This is a strong prior about
+the relevant cue and response structure. Neither a clock nor a brake label enters
+the policy. It is separate from the shared task controller.
+
+**Fitting and training.** Seeds 31000–31031 yielded 15 pairs with a failed ordinary pull,
+a passing scripted rescue and a passing quiet pull. Fit the speed centre from the first
+changed actions, and fit the filter to the commands by least squares with a curvature
+penalty. RMS error was 0.00232 rad. The feedback output starts at zero. Train the centre,
+filter and MLP together from reset with the stock clipped PPO update. There are no
+scripted commands or imitation terms during PPO. Seed 202, 24 updates × 8 pairs,
+seeds 100000–100191, 177,792 control steps. Independent Gaussian noise σ = 0.003 rad.
+Use the raw samples for log probabilities. Four epochs and four minibatches, target KL
+0.015, γ = 1, λ = 0.997. Adam learning rates 5e-5 for the motor and feedback,
+5e-6 for the speed centre, 5e-4 for the 64–64 critic.
+
+**Outcome.** Pay at the end for closure and full success, subtract for an unclean pull,
+impact speed and peak simulated load. Require two jaws on the knob for at least 0.25 s
+in aggregate, no table strike, impact speed ≤0.06 m/s and load ≤10 N during rail contact.
+Require a final 0.25 s clear of the rail and cord with the rail within 1 mm of the sill.
+If the robot touches the rail, require first touch from below before impact, ≤5 mm
+rebound before landing and no renewed jaw contact with the cord or knob. These are
+simulation screening criteria. The force measurement sums external robot normal loads
+while touching the rail. It has no hardware calibration.
+
+**Verification.** Seeds 41000–41047, final deterministic checkpoint only. Both trials
+must pass. Require a catch on the ordinary shutter and neither rail contact nor any
+command deviation above 0.10 rad on the quiet trial. Replaying quiet commands on the
+ordinary shutter must produce an impact above 0.06 m/s. Of the 23 passing ordinary
+trials, one replay did not land and one landed gently, leaving 21 verified. The warm
+start also verified 21, with one pair gained and one lost after PPO. The fitted speed
+centre moved only from 0.23026 to 0.23038 m/s.
+
+**Timing diagnostic.** Keep the final weights except for sweeping that centre on six
+fixed shutters with damping 4.2, 4.6, 5.0, 5.4, 5.8 and 6.2 N·s/m and their soft-close
+twins. At 5.0 N·s/m, changing the centre to 0.215 m/s advanced the first 0.10 rad
+departure by 20 ms and reduced peak load from 14.13 to 8.39 N. At 0.190 m/s two
+soft-close twins made unnecessary detours and the fastest ordinary case still exceeded
+10 N. Keep this diagnostic out of the main scores. Next test whether the hand can
+match the descending rail's velocity before contact while preserving quiet behaviour.
+
+**Reproduce** from the root with a fresh output directory. The original output is
+`runs/reactive_execution/cord-ppo/pilot`. To reuse its precomputed demonstrations add
+`--examples runs/reactive_execution/cord-ppo/pilot/examples.pt` to training.
+
+```sh
+scripts=elbows_learn/scripts/so101_reactive_execution
+out=runs/reactive_execution/cord-ppo/refit
+uv run python "$scripts/cord_train.py" "$out"
+uv run python "$scripts/cord_evaluate.py" "$out"
+uv run python "$scripts/cord_evaluate.py" "$out" --timing
+uv run python "$scripts/cord_video.py" "$out" 41001
+```
+
 ### Pouring when ice displaces water in the glass (2026-12-29)
 
 The intended disturbance is a sudden loss of **receiving capacity**. The wrist follows

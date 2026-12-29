@@ -3,12 +3,13 @@
 import argparse
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import torch
 from carry import HZ, SUBSTEPS
-from cord_scene import LINKS, OPEN, SILL, scene
+from cord_scene import CORD, LINKS, OPEN, SILL, scene
 from elbows_sim.core.sim import Sim
 
 RATE = HZ * SUBSTEPS
@@ -16,6 +17,18 @@ DAMPING = 6.0
 FAST_DAMPING = 4.2
 TRIGGER = 0.23
 Trace = dict[str, np.ndarray]
+Control = Callable[[Sim, torch.Tensor, float, float], torch.Tensor]
+
+
+@dataclass(frozen=True)
+class Trial:
+    damping: float = DAMPING
+    mass: float = 0.087
+    stiffness: float = 5.6
+    cord: float = CORD
+    wait: int = 24
+    pull: int = 42
+    brake: float | None = None
 
 
 def interpolate(start: torch.Tensor | list[float], segments: list[tuple[int, list[float]]]) -> torch.Tensor:
@@ -30,22 +43,23 @@ def interpolate(start: torch.Tensor | list[float], segments: list[tuple[int, lis
     return torch.cat(parts)
 
 
-def nominal() -> torch.Tensor:
+def nominal(trial: Trial | None = None) -> torch.Tensor:
     """Approach with open jaws, straddle the string above its knob, pull and withdraw."""
+    trial = trial or Trial()
     start = [0, -1.05338, 0.09704, 0.95634, -1.57, 0.39]
     reach = [0, -0.49107, -0.20779, 0.69885, -1.57, 0.39]
     clear = [0, -1.15683, 0.9373, 0.68954, -1.57, 0.31]
     return interpolate(
         start,
         [
-            (24, start),
+            (trial.wait, start),
             (56, reach),
             (27, [*reach[:5], 0.026]),
-            (42, [0, -0.8669, 0.61206, 0.25484, -1.57, 0.026]),
+            (trial.pull, [0, -0.8669, 0.61206, 0.25484, -1.57, 0.026]),
             (29, [0, -0.91703, 1.08518, -0.16815, -1.57, 0.026]),
             (18, [*clear[:5], 0.026]),
             (17, clear),
-            (250, clear),
+            (250 + 24 - trial.wait + 42 - trial.pull, clear),
         ],
     )
 
@@ -74,6 +88,13 @@ def catch(start: torch.Tensor) -> torch.Tensor:
             (25, clear),
         ],
     )
+
+
+def apply_catch(ref: torch.Tensor, tick: int) -> None:
+    """Replace the rest of the reference with the teacher response within this horizon."""
+    response = catch(ref[tick - 1])
+    n = min(len(response), len(ref) - tick)
+    ref[tick : tick + n] = response[:n]
 
 
 def reader(sim):
@@ -133,27 +154,46 @@ def simulate(
     capture: Callable[[int, Sim], None] | None = None,
 ) -> tuple[Trace, int | None]:
     """Drive the stock joint servos at 50 Hz. A delay of None disables intervention."""
+    return run(Trial(damping=damping), delay=delay, parked=parked, capture=capture)
+
+
+def run(
+    trial: Trial,
+    *,
+    control: Control | None = None,
+    delay: int | None = None,
+    parked: bool = False,
+    capture: Callable[[int, Sim], None] | None = None,
+) -> tuple[Trace, int | None]:
+    """The soft-close damper engages past the spring centre, at 112 mm of travel."""
+    if control is not None and (delay is not None or parked):
+        raise ValueError("Choose just one controller")
     if delay is not None and delay < 0:
         raise ValueError("Delay must be non-negative")
-    ref = nominal()
-    sim = scene(damping)
+    ref = nominal(trial)
+    sim = scene(trial.damping, mass=trial.mass, stiffness=trial.stiffness, cord=trial.cord)
     try:
         ids = torch.tensor([0])
         sim.reset(ids)
         sim.set_joint_state(ids, ref[:1], ref[:1] * 0)
         read = reader(sim)
+        joint = sim.model.joint("down")
+        pos, dof = joint.qposadr[0], joint.dofadr[0]
+        state = sim.datas[0]
         rows = []
         trigger = None
         for t in range(len(ref)):
-            if trigger is None and t and rows[-1]["speed"] > TRIGGER:
+            if control is None and trigger is None and t and rows[-1]["speed"] > TRIGGER:
                 trigger = t
             if delay is not None and trigger is not None and t == trigger + delay:
-                response = catch(ref[t - 1])
-                n = min(len(response), len(ref) - t)
-                ref[t : t + n] = response[:n]
+                apply_catch(ref, t)
             command = ref[0 if parked else t]
+            if control is not None:
+                command = control(sim, command, state.qpos[pos], state.qvel[dof])
             sim.set_action(sim.action_of(command[None]))
             for _ in range(SUBSTEPS):
+                if trial.brake is not None:
+                    sim.model.dof_damping[dof] = trial.brake if state.qpos[pos] >= 0.112 else trial.damping
                 sim.step()
                 rows.append(read())
                 if capture is not None:

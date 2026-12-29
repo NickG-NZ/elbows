@@ -13,10 +13,10 @@ SLATS = 24
 HEADER = 0.515
 
 
-def pull_cord(rail):
+def pull_cord(rail, length: float):
     """Hinged, colliding links let the cord bend under compression or pool on the table."""
     link = rail
-    length = CORD / LINKS
+    length /= LINKS
     for j in range(LINKS):
         pos = (-0.069, -0.006, 0.002) if j == 0 else (0, 0, -length)
         link = ET.SubElement(link, "body", name=f"link{j}", pos=vec(pos))
@@ -62,7 +62,7 @@ def housing(world):
     detail(world, "box", (0.342, 0, 0.045), (0.001, 0.115, 0.002), STEEL)
 
 
-def scene(damping: float):
+def scene(damping: float, *, mass: float = 0.087, stiffness: float = 5.6, cord: float = CORD):
     root = tabletop()
     world = root.find("worldbody")
     camera(world, (-0.31, 0.78, 0.40), (0.21, 0, 0.260), 42)
@@ -87,7 +87,7 @@ def scene(damping: float):
         type="box",
         pos="-.047 0 .012",
         size=".031 .118 .012",
-        mass=".087",
+        mass=str(mass),
         rgba=GOLD,
         solref=".009 1",
         friction=".45 .003 .0001",
@@ -99,11 +99,11 @@ def scene(damping: float):
     ET.SubElement(world, "site", name="anchor", pos=".38 -.168 .346", size=".005", rgba="0 0 0 0")
     ET.SubElement(rail, "site", name="lug", pos="0 -.118 .012", size=".005", rgba="0 0 0 0")
     spring = ET.SubElement(
-        ET.SubElement(root, "tendon"), "spatial", stiffness="5.6", springlength=".38", rgba="0 0 0 0"
+        ET.SubElement(root, "tendon"), "spatial", stiffness=str(stiffness), springlength=".38", rgba="0 0 0 0"
     )
     for name in ("anchor", "lug"):
         ET.SubElement(spring, "site", site=name)
-    pull_cord(rail)
+    pull_cord(rail, cord)
     # Only the bottom rail carries the mass. The fabric above it is visual.
     for i in range(SLATS):
         detail(

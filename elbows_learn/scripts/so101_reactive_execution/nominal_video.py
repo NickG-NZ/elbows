@@ -141,11 +141,11 @@ def layout(task, views, signals, metrics, step, slow):
     return image
 
 
-def movie_writer(path: Path):
+def movie_writer(path: Path, fps: int = FPS):
     return imageio_ffmpeg.write_frames(
         str(path),
         (WIDTH, HEIGHT),
-        fps=FPS,
+        fps=fps,
         codec="libx264",
         macro_block_size=1,
         quality=None,

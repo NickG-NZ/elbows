@@ -20,7 +20,7 @@ def timeline(n):
         yield step, slow
 
 
-def caption(stats, t):
+def caption(stats, t, soft=False):
     if stats["sill_s"] is not None and t >= stats["sill_s"]:
         return f"Closed    /    Sill impact at {stats['sill_mps']:.3f} m/s"
     if stats["catch_s"] is not None and t >= stats["catch_s"]:
@@ -28,18 +28,21 @@ def caption(stats, t):
             return f"Caught {stats['catch_gap_m'] * 1000:.0f} mm above the sill"
         return "Guiding the rail down"
     if t >= stats["release_s"]:
-        return "Reaching under the rail" if stats["response_s"] is not None else "Shutter runs ahead of the hand"
+        if soft:
+            return "Soft-close damper slows the rail"
+        return "Reaching under the rail" if stats["catch_s"] is not None else "Shutter runs ahead of the hand"
     if t >= stats["pull_s"]:
         return "Pulling on the cord"
     return "Reaching for the pull cord"
 
 
-def layout(views, data, stats, step, slow):
+def layout(views, data, stats, step, slow, *, learned=False):
     t = step / RATE
     image = Image.new("RGB", (WIDTH, HEIGHT), PAPER)
     draw = ImageDraw.Draw(image)
     draw.text((32, 16), "SO-101    /    PULL-CORD SHUTTER", font=font(21, True), fill=MUTED)
-    draw.text((30, 43), "Catch the descending rail", font=font(47, True), fill=TEXT)
+    title = "One policy, two descents" if learned else "Catch the descending rail"
+    draw.text((30, 43), title, font=font(47, True), fill=TEXT)
     draw.text((1568, 26), f"{t:05.2f} s", anchor="rt", font=font(32, True), fill=TEXT)
     draw.text(
         (1568, 71),
@@ -49,6 +52,8 @@ def layout(views, data, stats, step, slow):
         fill="#ffe19e" if slow > 1 else MUTED,
     )
     labels = ("Nominal pull and withdrawal", "Scripted catch and lowering")
+    if learned:
+        labels = ("Soft close    /    Withdraw", "Free descent    /    Catch and lower")
     for i, (view, trace, result, label, color) in enumerate(
         zip(views, data, stats, labels, reversed(ACCENTS), strict=True)
     ):
@@ -57,7 +62,7 @@ def layout(views, data, stats, step, slow):
         draw.rectangle((x, 118, x + 5, 178), fill=color)
         draw.text((x + 21, 147), label, font=font(28, True), anchor="lm", fill=TEXT)
         image.paste(Image.fromarray(view), (x, 179))
-        draw.text((x, 750), caption(result, t), font=font(26, True), fill=color)
+        draw.text((x, 750), caption(result, t, learned and i == 0), font=font(26, True), fill=color)
         gap = max(0, trace["height"][step - 1] - SILL)
         speed = trace["speed"].clip(min=0)
         for offset, metric, value in [
@@ -75,9 +80,10 @@ def layout(views, data, stats, step, slow):
         px, py = points[-1]
         draw.ellipse((px - 5, py - 5, px + 5, py + 5), fill=color)
     draw.line((32, 921, 1568, 921), fill="#384958", width=2)
-    draw.text(
-        (32, 942), "Same pull and shutter dynamics    /    Response triggered by rail speed", font=font(22), fill=MUTED
-    )
+    footer = "Same pull and shutter dynamics    /    Response triggered by rail speed"
+    if learned:
+        footer = "Same nominal pull    /    PPO after demonstration warm start    /    Privileged state"
+    draw.text((32, 942), footer, font=font(22), fill=MUTED)
     draw.text(
         (1568, 948), f"MuJoCo     {HZ} Hz control    ·    {RATE} Hz physics", font=font(21), anchor="rt", fill=MUTED
     )
@@ -118,3 +124,58 @@ def render_pair(out: Path, experiment, n: int):
                 writer.send(raw)
         finally:
             writer.close()
+
+
+def render_learned(folder: Path, seed: int):
+    """Replay a verified pair at 1×. Check both command generation and filmed physics against evaluation."""
+    import json
+
+    import torch
+    from cord_evaluate import policy
+    from cord_policy import episode
+    from cord_shutter import nominal, report, run
+    from cord_trials import measure, pair
+
+    with (folder / "evaluation.jsonl").open() as stream:
+        rows = map(json.loads, stream)
+        result = next(row["final"] for row in rows if row["seed"] == seed)
+    if not result["verified"]:
+        raise ValueError("Select a verified final policy pair for this comparison")
+    torch.set_num_threads(1)
+    actor = policy(folder / "final.pt")
+    ordinary, soft = pair(seed)
+    ticks = len(nominal())
+    traces = []
+    with TemporaryDirectory() as temp:
+        frames = np.memmap(Path(temp) / "pair.rgb", dtype=np.uint8, mode="w+", shape=(2, ticks, PANEL[1], PANEL[0], 3))
+        for i, (name, trial) in enumerate((("soft", soft), ("ordinary", ordinary))):
+            _, commands, outcome = episode(trial, actor)
+            actions = iter(commands)
+
+            def record(step, sim, side=i):
+                if step % SUBSTEPS == 0:
+                    frames[side, step // SUBSTEPS - 1] = render(sim, 4.0 <= step / RATE < 5.85)
+
+            trace, _ = run(trial, control=lambda *_, actions=actions: next(actions), capture=record)
+            if outcome != result[name] or measure(trace) != {k: v for k, v in outcome.items() if k != "deviation"}:
+                raise RuntimeError("Rendered outcome differs from the evaluation")
+            traces.append(trace)
+        stats = [report(trace, None) for trace in traces]
+        writer = movie_writer(folder / f"shutter-{seed}.mp4", fps=HZ)
+        writer.send(None)
+        try:
+            for i in range(ticks):
+                frame = layout(frames[:, i], traces, stats, (i + 1) * SUBSTEPS, 1, learned=True)
+                writer.send(frame.tobytes())
+        finally:
+            writer.close()
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Render one verified PPO shutter comparison at full speed")
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("seed", type=int)
+    args = parser.parse_args()
+    render_learned(args.folder, args.seed)
