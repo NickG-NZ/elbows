@@ -3,7 +3,7 @@
 import argparse
 import json
 import xml.etree.ElementTree as ET
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -129,9 +129,26 @@ def playback(pair: Pair, plan: Tensor, trials: Trials, crossing: Crossing | None
             command[:, 5] = plan[tick, :, 5]
         return sim.action_of(command), pan
 
+    return simulate(pair, plan, trials, crossing, act)
+
+
+def simulate(
+    pair: Pair,
+    plan: Tensor,
+    trials: Trials,
+    crossing: Crossing | None,
+    act: Callable[[int, Sim, Tensor], tuple[Tensor, Tensor]],
+    *,
+    initial_joints: Tensor | None = None,
+    resistance: float = 1.0,
+) -> dict[str, Tensor]:
+    tree = scene(pair, crossing)
+    if pair.task in FIXTURES:
+        joint = tree.find(f"worldbody/body[@name='{pair.task}']/joint")
+        joint.set("frictionloss", str(float(joint.get("frictionloss")) * resistance))
     with TemporaryDirectory() as folder:
         path = Path(folder) / "composition.xml"
-        scene(pair, crossing).write(path)
+        tree.write(path)
         return rollout(
             trials,
             plan,
@@ -141,6 +158,7 @@ def playback(pair: Pair, plan: Tensor, trials: Trials, crossing: Crossing | None
             frames=("handle",) if pair.task in FIXTURES else (),
             initial_post=crossing.initial if crossing else None,
             velocity_delta=crossing.delta if crossing else None,
+            initial_joints=initial_joints,
         )
 
 
@@ -199,7 +217,9 @@ def measure(
     else:
         payload = payload_outcomes(trials, log)
         occupied = payload["occupied_jaw_contact"]
-        metrics.update({k: payload[k] for k in ("pickup", "unsafe_release", "delivery", "upright_delivery")})
+        metrics.update(
+            {k: payload[k] for k in ("pickup", "unsafe_release", "first_unsafe_step", "delivery", "upright_delivery")}
+        )
         airborne = log["gripped"] & ~log["on_table"]
         held = airborne.unflatten(0, (-1, SUBSTEPS)).all(1)
         idx = (trials.tick - 1, torch.arange(len(arrived)))

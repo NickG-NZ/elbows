@@ -2,6 +2,14 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-29 — Check each initialization on the full manipulation task
+
+The motion tracker completed all 16 still fixture trials yet missed all 16 still pickups. A zero
+unsafe release count hid that failure. The reach actor opened the drawer on all eight still trials
+but never finished the complete task. Compare pickup, safe delivery, withdrawal and protection on
+matched starts before and after PPO. Keep strong disturbances separate from negative controls.
+Our first shared actor got 113 combined successes during training, all on controls.
+
 ## 2026-12-29 — Score door opening by hinge angle
 
 The door passed a 65 mm handle displacement test after opening just 32°. The handle travels in

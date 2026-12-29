@@ -47,13 +47,88 @@ delivery is reported separately. The cylindrical payload failed safe delivery in
 These are repeated diagnostics on the same fixture and pickup plans. They establish neither learned
 transfer nor the feasibility of every save.
 
-**Next experiment.** First verify that each cell has physically achievable saves and a working clean plan.
-Score the subset where unchanged playback fails to protect the object (`requires_change`) alongside the full
-distribution. Randomise the geometry and trajectories within each family. Give one actor the plan preview,
-measured task progress, proprioception, recent object states and the desired object outcome. Keep the pair
-label and disturbance schedule out of its observations. Train on the six fold-0 combinations with outcome
-rewards, then test the frozen policy on both unseen combinations. The current carry checkpoint has no handle
-state input. The diagnostic implements the scenes and split only.
+### Shared policy PPO pilots (2026-12-29)
+
+[Training](../../elbows_learn/scripts/so101_reactive_execution/composition_train.py) runs one actor from reset
+at 50 Hz. Its 362 inputs include the plan preview, ten proprioceptive frames, object motion and goal,
+payload pose, size and support, and handle pose relative to the hand, orientation and velocity. The goals
+are keep upright, keep on the table and let pass. There is no launch clock, scenario label or takeover
+command. The pretrained plan and history encoders and motor decoder stay fixed. One trainable MLP adds
+corrections to all six absolute commands on every step. The simulator clips the commands. PPO scores
+the raw Gaussian samples.
+
+Each run used fold 0, seed 1229, six cycles of six updates and two starts per variant per update.
+Each cycle visits each training cell once, rotating through all 16 training variants over the run.
+The two directions of each crossing include paired stop, pass, settle and still cases. Tip batches
+have strong, weak and still cases. Fixture starts vary by ±0.02 rad per joint. Joint friction loss on
+the fixture progresses through 1×, 4× and 16× the default, two cycles each. Manipulation plans and
+fixture geometry are fixed. Each run simulated 252 episodes and 194,136 control steps in CPU MuJoCo.
+
+Pay 0.5 each for nominal completion and achieving the requested object outcome, plus 1 for both.
+An unsafe release overrides the payoff with −2 on the first offending tick. Exclude subsequent steps
+from the update. Use γ = 1, λ = 0.997, clip 0.2, up to four epochs of four minibatches, target KL
+0.015, fixed action standard deviation 0.012 and a new 128–128 critic at LR 5e-4. No demonstrations,
+action targets or expert interventions enter these PPO updates.
+
+* **Tracker initialization.** Start with a 128–64 MLP with zero output, actor LR 1e-5. All 194,136
+  steps entered PPO. No strong disturbance was solved in 72 attempts. No pickup in 84 carry episodes.
+* **Reach initialization.** Copy the previously trained reach/interception actor and widen its
+  256–128 feedback MLP with 40 zero-weight input columns. Actor LR 1e-6. PPO retained 190,459
+  steps. Five of 72 strong disturbances were solved during training, all general interceptions.
+  One pickup and six unsafe releases in 84 carry episodes. A support violation can happen before the
+  payload clears the pickup height. The two pilots differ in width, initialization, scene clipping and
+  learning rate. Compare each against its own start.
+
+**Teacher check on training starts.** The earlier reach actor solved 6/12 general interceptions.
+The `carry-recovery/large-reset/final.pt` actor delivered the box in 42/42 episodes, including
+6/6 strong tip trials, but solved 0/6 box interceptions. All 42 cylindrical payload trials had
+an unsafe release. These are standalone teacher probes. Neither teacher was switched in during PPO.
+
+**Matched evaluation.** Seed 70411, default fixture friction, two starts per variant, 150 episodes
+per checkpoint including 40 strong disturbances. Use the initial and final deterministic actors only.
+The 32 strong trials on familiar combinations use fresh starts. The eight withheld trials are two
+door tips and six drawer interceptions. Success requires the original job and the protection goal.
+
+| Measure | Tracker before | Tracker after | Reach before | Reach after |
+|---|---:|---:|---:|---:|
+| General motion and interception | 0/6 | 0/6 | 2/6 | 1/6 |
+| Other five training cells combined | 0/26 | 0/26 | 0/26 | 0/26 |
+| Withheld combinations | 0/8 | 0/8 | 0/8 | 0/8 |
+| Still trials completing nominal task | 24/40 | 24/40 | 16/40 | 16/40 |
+| Controls completing both objectives | 66/110 | 66/110 | 43/110 | 43/110 |
+| Unsafe releases across all payload trials | 0/60 | 0/60 | 3/60 | 9/60 |
+
+The final equal-cell averages over all eight cells were 0% and 2.1%, with a worst cell of 0%
+for both. The single remaining success was the same diagonal stop the reach actor already solved.
+It also passed the matching let-through trial. A straight stop was lost. On the subset needing a
+change from each initialization, the final actors scored 0/24 and 0/13 respectively. Both tracker
+checkpoints missed all still pickups, so their zero unsafe releases give no evidence of safe carrying.
+The reach checkpoints opened the drawer on all eight still trials but failed the full completion
+test. This small sample and one training seed establish no improvement or transfer.
+
+**Next experiment.** Keep the tracker as the base. Warm up one shared correction MLP on successful
+training-cell trajectories from the reach and box teachers, with clean tracker sequences and matched
+stop/pass and weak controls. Check closed-loop behaviour before PPO and fade out any imitation.
+First obtain successful demonstrations for the drawer tip and door interception and a safe cylindrical
+payload transfer. Keep incomplete cells visible and verify a real diversion was necessary before
+counting a teacher save. Vary geometry and plans once each interaction works.
+
+**Reproduction.** Use new output directories. The second run requires a fold that permits general
+interception training. The evaluator records matched Boolean outcomes per start and summarizes
+each task and objective. The `requires_change_joint` denominator uses that run's initial actor
+finishing the still case and losing the protected object on the strong disturbance.
+
+```sh
+scripts=elbows_learn/scripts/so101_reactive_execution
+out=runs/reactive_execution/composition/ppo
+export ELBOWS_SIM_THREADS=1
+uv run --no-sync python "$scripts/composition_train.py" --out "$out/f0-s1229" \
+    --tracker runs/tracking/tracking-b394e7b-4k-s0-token-slow/policy_latest.pt
+uv run --no-sync python "$scripts/composition_train.py" --out "$out/f0-reach-s1229" \
+    --reach runs/reactive_execution/dapg-988c100535eb/dapg.pt --lr 1e-6
+uv run --no-sync python "$scripts/composition_evaluate.py" "$out/f0-s1229"
+uv run --no-sync python "$scripts/composition_evaluate.py" "$out/f0-reach-s1229"
+```
 
 ### Transfer from free-space tracking to physical pulls (2026-12-29)
 

@@ -226,6 +226,7 @@ def rollout(
     initial_post: Tensor | None = None,
     velocity_delta: Tensor | None = None,
     frames: tuple[str, ...] = (),
+    initial_joints: Tensor | None = None,
 ) -> dict[str, Tensor]:
     """Hold one normalized action for eight substeps. Only past support readings reach the policy."""
     n = len(trials.tick)
@@ -242,7 +243,7 @@ def rollout(
         sim.reset(ids)
         if initial_post is not None:
             sim.set_body_state("post", ids, initial_post)
-        initial = plan[0].contiguous()
+        initial = (plan[0] if initial_joints is None else initial_joints).contiguous()
         sim.set_joint_state(ids, initial, torch.zeros_like(initial))
         probe = Contacts(sim)
         trace = []
