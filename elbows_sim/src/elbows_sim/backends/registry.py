@@ -16,6 +16,7 @@ BACKENDS: dict[str, str] = {
     "isaac": "elbows_sim.backends.isaac:IsaacLabSim",
     "mjx": "elbows_sim.backends.mjx:MjxSim",  # MuJoCo in JAX; `uv sync --extra mjx`
     "mjwarp": "elbows_sim.backends.mjwarp:MjWarpSim",  # GPU MuJoCo, same interface
+    "newton": "elbows_sim.backends.newton:NewtonSim",  # Newton (MJWarp + SDF/USD + SensorCamera/OVRTX)
 }
 
 

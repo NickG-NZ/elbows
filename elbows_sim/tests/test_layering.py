@@ -6,7 +6,7 @@ import ast
 from pathlib import Path
 
 SRC = Path(__file__).parents[1] / "src" / "elbows_sim"
-SIMULATORS = {"mujoco", "mujoco_warp", "warp", "isaaclab", "isaacsim", "omni", "pxr"}
+SIMULATORS = {"mujoco", "mujoco_warp", "warp", "newton", "ovrtx", "ovstage", "isaaclab", "isaacsim", "omni", "pxr"}
 
 
 def imports(path: Path) -> set[str]:

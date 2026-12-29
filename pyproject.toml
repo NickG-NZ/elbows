@@ -10,6 +10,8 @@ robot = ["elbows-learn[robot]"]  # uv sync --extra robot: robotd's Python bindin
 lerobot = ["elbows-learn[lerobot]"]  # uv sync --extra lerobot
 mjx = ["elbows-sim[mjx]"]  # uv sync --extra mjx
 mjwarp = ["elbows-sim[mjwarp]"]
+newton = ["elbows-sim[newton]"]
+newton-rtx = ["elbows-sim[newton-rtx]"]
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.6"]
