@@ -304,3 +304,61 @@ fn policy_prediction_records_fixed_arrays_and_dry_run_plan_without_command_publi
     assert_eq!(sequences, [2, 3]);
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn records_every_turn_of_the_selected_lidars_only() {
+    use rt_core::msgs::LaserScan;
+    use rt_core::topics;
+    let node = Node::new(
+        &format!("scan_recording_{}", std::process::id()),
+        "lidars",
+        Link::Local,
+    )
+    .unwrap();
+    let path = std::env::temp_dir().join(format!("scan-recording-{}.mcap", unix_ns()));
+    let front = node.publisher(&topics::scan("front")).unwrap();
+    let rear = node.publisher(&topics::scan("rear")).unwrap();
+    let config = Config {
+        topics: Vec::new(),
+        diagnostics: false,
+        lidars: vec!["front".into()],
+        ..Config::default()
+    };
+    let mut recorder = Recorder::start(&node, &path, &config, BTreeMap::new()).unwrap();
+    for seq in 1..=5 {
+        let mut scan = LaserScan {
+            seq,
+            n: 2,
+            duration_ns: 100,
+            speed_rad_s: -6.0,
+            ..LaserScan::zeroed()
+        };
+        scan.angle[..2].copy_from_slice(&[0.5, 0.25]);
+        scan.range[..2].copy_from_slice(&[1.5, f32::NAN]);
+        scan.intensity[..2].copy_from_slice(&[200.0, 0.0]);
+        front.publish(&scan).unwrap();
+        rear.publish(&scan).unwrap();
+    }
+    assert_eq!(recorder.poll().unwrap(), 5);
+    let (stats, written) = recorder.finish().unwrap();
+    assert_eq!(written, 5);
+    assert!(stats.sequence_gaps.is_empty());
+    let bytes = std::fs::read(&path).unwrap();
+    let mut sequences = Vec::new();
+    for message in mcap::MessageStream::new(&bytes).unwrap() {
+        let message = message.unwrap();
+        assert_eq!(message.channel.topic, "scan/front");
+        assert_eq!(
+            message.channel.schema.as_ref().unwrap().name,
+            "elbows.recording.LaserScan/1"
+        );
+        let value: serde_json::Value = serde_json::from_slice(&message.data).unwrap();
+        assert_eq!(value["angle"], json!([0.5, 0.25]));
+        assert_eq!(value["range"], json!([1.5, null]));
+        assert_eq!(value["intensity"], json!([200.0, 0.0]));
+        assert_eq!(value["speed_rad_s"], -6.0);
+        sequences.push(value["seq"].as_u64().unwrap());
+    }
+    assert_eq!(sequences, [1, 2, 3, 4, 5]);
+    std::fs::remove_file(path).unwrap();
+}

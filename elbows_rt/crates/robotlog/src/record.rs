@@ -1,6 +1,6 @@
 //! File representations are JSON with embedded schemas, independent of Rust's memory layout.
 use rt_core::diagnostics::{DiagnosticEvent, diagnostic_schema};
-use rt_core::msgs::{JointState, Plan, Status};
+use rt_core::msgs::{JointState, LaserScan, MAX_SCAN_POINTS, Plan, Status};
 use rt_core::policy_prediction::{PolicyPrediction, policy_prediction_schema};
 use serde_json::{Value, json};
 
@@ -10,6 +10,10 @@ pub(crate) enum Payload {
     Status(Box<Status>),
     Diagnostic(Box<DiagnosticEvent>),
     PolicyPrediction(Box<PolicyPrediction>),
+    Scan {
+        device: String,
+        scan: Box<LaserScan>,
+    },
 }
 
 pub(crate) struct Record {
@@ -21,6 +25,7 @@ impl Payload {
     pub fn topic(&self) -> String {
         match self {
             Self::PolicyPrediction(_) => "policy_prediction".into(),
+            Self::Scan { device, .. } => format!("scan/{device}"),
             Self::State(_) => "state".into(),
             Self::Plan(_) => "plan".into(),
             Self::Status(_) => "status".into(),
@@ -31,6 +36,7 @@ impl Payload {
     pub fn sequence(&self) -> u64 {
         match self {
             Self::PolicyPrediction(e) => e.seq,
+            Self::Scan { scan, .. } => scan.seq,
             Self::State(s) => s.cycle,
             Self::Plan(p) => p.seq,
             Self::Status(s) => s.last.cycle,
@@ -41,6 +47,7 @@ impl Payload {
     pub fn value(&self) -> Value {
         match self {
             Self::PolicyPrediction(e) => e.value(),
+            Self::Scan { scan, .. } => scan_value(scan),
             Self::State(s) => state_value(s),
             Self::Plan(p) => json!({
                 "seq": p.seq, "t0_ns": p.t0_ns, "obs_stamp_ns": p.obs_stamp_ns,
@@ -63,6 +70,14 @@ impl Payload {
         let numbers = || json!({"type": "array", "items": {"type": ["number", "null"]}});
         match self {
             Self::PolicyPrediction(_) => ("elbows.PolicyPrediction/2", policy_prediction_schema()),
+            Self::Scan { .. } => (
+                "elbows.recording.LaserScan/1",
+                object_schema(json!({
+                    "stamp_ns": integer(), "duration_ns": integer(), "seq": integer(),
+                    "speed_rad_s": {"type": ["number", "null"]}, "n": integer(),
+                    "angle": numbers(), "range": numbers(), "intensity": numbers()
+                })),
+            ),
             Self::State(_) => ("elbows.recording.JointState/2", state_schema()),
             Self::Plan(_) => (
                 "elbows.recording.Plan/2",
@@ -91,6 +106,17 @@ fn state_value(s: &JointState) -> Value {
         "stamp_ns": s.stamp_ns, "cycle": s.cycle, "plan_seq": s.plan_seq,
         "mode": s.mode, "plans_rejected": s.plans_rejected, "n_joints": s.n_joints,
         "q_ref": s.q_ref.to_vec(), "q_cmd": s.q_cmd.to_vec(), "q_meas": s.q_meas.to_vec(), "qd_meas": s.qd_meas.to_vec()
+    })
+}
+
+/// Only the points in use: most slots are empty.
+fn scan_value(scan: &LaserScan) -> Value {
+    let used = ..(scan.n as usize).min(MAX_SCAN_POINTS);
+    json!({
+        "stamp_ns": scan.stamp_ns, "duration_ns": scan.duration_ns, "seq": scan.seq,
+        "speed_rad_s": scan.speed_rad_s, "n": scan.n,
+        "angle": scan.angle[used].to_vec(), "range": scan.range[used].to_vec(),
+        "intensity": scan.intensity[used].to_vec()
     })
 }
 

@@ -12,4 +12,5 @@ usb_serial = "0001"    # the CP2102's factory default, not unique: with another 
 
 [robotlog]
 output_dir = "recordings"
-topics = ["status"]    # scans aren't recorded yet
+topics = ["status"]
+lidars = []            # ["lidar"] records every turn on scan/lidar

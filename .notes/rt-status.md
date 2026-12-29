@@ -20,8 +20,8 @@ desk Mac since 2026-12-01:
   one SYNC READ of position and speed per cycle, goals clamped inside the calibrated range, torque
   off when commanding stops; writes RAM settings at start, only checks EEPROM ones) and `uvc`
   (webcams on their own threads, `camera/<device>`; local only, not bridged);
-  `ldrobot` (STL-19P lidar, `scan/<device>`, one message per turn; local only, not recorded by robotlog and
-  no Python subscriber yet). `hardware/setups/lidar` runs the lidar alone (`joints = []`).
+  `ldrobot` (STL-19P lidar, `scan/<device>`, one message per turn; local only, no
+  Python subscriber yet; robotlog records it when `[robotlog] lidars` names it). `hardware/setups/lidar` runs the lidar alone (`joints = []`).
 - `rt-collision`: capsule shapes per link placed by URDF kinematics, a bounding capsule per link,
   and the `Guard` robotd uses. No allocation after startup.
 - `robotd`: supervisor (services incl. `describe`, node presence, bridge, stall detection,
@@ -46,6 +46,10 @@ command speed limit 3 rad/s,
 servo torque_limit 600, max_speed 2000 steps/s, acceleration 50 (the servos cap it), P gain 16
 (driver default, in EEPROM; factory 32 is shakier). Estimator differentiates positions (40 Hz
 low-pass) rather than reading Present_Speed (lags ~20 ms).
+
+Known issue: the lidar's serial line went silent twice on the desk Mac (2026-12-29, after ~45 s and ~13 s of
+running; other runs lasted 10 min): 10 read timeouts in a row, no bad packets, rotor at speed. robotd then exits
+(2 s without a sample). Cause unknown; keep the lidar off robots that move until it is.
 
 Known issue: `setup::tests::each_setup_is_its_own_file` is flaky (~1 in 4 runs), pre-existing.
 

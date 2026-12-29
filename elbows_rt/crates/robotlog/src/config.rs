@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rt_core::diagnostics::unix_ns;
-use rt_core::topics::{PLAN, POLICY_PREDICTION, STATE, STATUS};
+use rt_core::topics::{PLAN, POLICY_PREDICTION, SCAN_MAX_BUFFER, STATE, STATUS};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
@@ -22,6 +22,8 @@ pub struct Buffers {
     pub plan: usize,
     pub status: usize,
     pub policy_prediction: usize,
+    /// Turns, for each lidar in `lidars`.
+    pub scan: usize,
 }
 
 impl Default for Buffers {
@@ -31,6 +33,7 @@ impl Default for Buffers {
             plan: PLAN.max_buffer,
             status: STATUS.max_buffer,
             policy_prediction: POLICY_PREDICTION.max_buffer,
+            scan: SCAN_MAX_BUFFER,
         }
     }
 }
@@ -49,6 +52,8 @@ pub struct Config {
     pub diagnostics: bool,
     /// Reserved selection: nonempty values fail until camera recording is implemented.
     pub cameras: Vec<String>,
+    /// Lidars to record, by device name: every turn of each, on `scan/<device>`. Default: none.
+    pub lidars: Vec<String>,
     pub buffers: Buffers,
     pub diagnostic_queue_capacity: usize,
     pub writer_queue_capacity: usize,
@@ -72,6 +77,7 @@ impl Default for Config {
             ],
             diagnostics: true,
             cameras: Vec::new(),
+            lidars: Vec::new(),
             buffers: Buffers::default(),
             diagnostic_queue_capacity: 1024,
             writer_queue_capacity: 4096,
@@ -146,8 +152,16 @@ impl Config {
         if topics.len() != self.topics.len() {
             return Err("robotlog.topics contains duplicates".into());
         }
-        if self.topics.is_empty() && !self.diagnostics {
-            return Err("robotlog must enable a topic or diagnostics".into());
+        if let Some((_, repeated)) = self
+            .lidars
+            .iter()
+            .enumerate()
+            .find(|(i, name)| self.lidars[..*i].contains(name))
+        {
+            return Err(format!("robotlog.lidars names {repeated:?} twice"));
+        }
+        if self.topics.is_empty() && self.lidars.is_empty() && !self.diagnostics {
+            return Err("robotlog must enable a topic, a lidar or diagnostics".into());
         }
         if !self.cameras.is_empty() {
             return Err("camera recording is not implemented; keep robotlog.cameras = []".into());
@@ -161,6 +175,7 @@ impl Config {
                 self.buffers.policy_prediction,
                 POLICY_PREDICTION.max_buffer,
             ),
+            ("scan", self.buffers.scan, SCAN_MAX_BUFFER),
         ] {
             if capacity == 0 || capacity > maximum {
                 return Err(format!("robotlog.buffers.{name} must be 1..={maximum}"));
@@ -181,6 +196,16 @@ impl Config {
             }
         }
         Ok(())
+    }
+
+    /// Every lidar to record must be one robotd runs: otherwise nothing would be recorded, silently.
+    pub fn check_lidars(&self, running: &[String]) -> Result<(), String> {
+        match self.lidars.iter().find(|name| !running.contains(name)) {
+            Some(name) => Err(format!(
+                "robotlog.lidars: robotd isn't running a lidar named {name:?}; it runs {running:?}"
+            )),
+            None => Ok(()),
+        }
     }
 
     pub fn records(&self, topic: &str) -> bool {
@@ -223,6 +248,20 @@ mod tests {
         assert_eq!(config.buffers.plan, PLAN.max_buffer);
         assert_eq!(config.writer_queue_capacity, 4096);
         assert!(config.cameras.is_empty());
+        assert!(config.lidars.is_empty());
+    }
+
+    #[test]
+    fn selects_lidars_robotd_runs() {
+        let config = Config::parse(
+            "[robotlog]\ntopics = []\ndiagnostics = false\nlidars = ['front', 'rear']\n",
+        )
+        .unwrap();
+        let running = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(config.check_lidars(&running(&["rear", "front"])), Ok(()));
+        let e = config.check_lidars(&running(&["front"])).unwrap_err();
+        assert!(e.contains("\"rear\""), "{e}");
+        assert_eq!(Config::default().check_lidars(&[]), Ok(()));
     }
 
     #[test]
@@ -238,6 +277,8 @@ mod tests {
             "topics = ['state', 'state']",
             "topics = []\ndiagnostics = false",
             "cameras = ['wrist_camera']",
+            "lidars = ['lidar', 'lidar']",
+            "[robotlog.buffers]\nscan = 0",
             "compression = 'typo'",
             "unkown = 1",
             "output_dir = ''",

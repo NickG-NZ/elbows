@@ -104,6 +104,7 @@ fn run() -> Result<(), String> {
     let description = node
         .call(&DESCRIBE, &())
         .map_err(|e| format!("describe robot: {e}"))?;
+    config.check_lidars(&description.lidars)?;
     let metadata = BTreeMap::from([(
         "description".into(),
         serde_json::to_string(&description).map_err(|e| e.to_string())?,

@@ -43,6 +43,7 @@ endpoint = "tcp/127.0.0.1:7447"
 topics = ["state", "plan", "status", "policy_prediction"]
 diagnostics = true
 cameras = []
+lidars = []
 writer_queue_capacity = 4096
 diagnostic_queue_capacity = 1024
 poll_interval_ms = 1
@@ -55,10 +56,12 @@ state = 256
 plan = 64
 status = 64
 policy_prediction = 64
+scan = 32
 ```
 
 `endpoint` selects the local robotd control plane while telemetry remains on shared memory.
 `topics` can select any subset of state, plan, status and policy_prediction; diagnostics can be toggled independently.
+`lidars` lists the lidars to record by device name (default: none); one that robotd isn't running is an error.
 `compression` accepts `zstd` or `none`. Queue capacities, intervals and chunk size must be positive;
 per-topic depths cannot exceed their reserved maxima. Unknown settings, duplicate/unsupported topics,
 and nonempty `cameras` lists are errors. Camera recording is not yet implemented. These settings
@@ -153,8 +156,9 @@ before they reach a remote subscriber. Remote policy diagnostics are still captu
 
 ## File contents and clocks
 
-Channels are `state`, `plan`, `status`, `diagnostics/<node>/<instance>` and
-`policy_prediction`. Messages are JSON with
+Channels are `state`, `plan`, `status`, `diagnostics/<node>/<instance>`,
+`policy_prediction` and `scan/<device>` for each selected lidar (one message per turn, only the points in use;
+a `null` range is a point with no return). Messages are JSON with
 embedded JSON Schemas, readable independently of elbows' Rust memory layouts. Joint and waypoint
 arrays retain all fixed slots, with `n_joints`/`n` identifying active entries. Non-finite floating-point
 values are encoded as `null`. The MCAP sequence field contains the low 32 bits; the JSON retains the
@@ -169,7 +173,7 @@ be compared directly to the robot's clock; cross-host Unix alignment depends on 
 
 `elbows.run` metadata includes the run ID, robot description, effective recorder settings, start clocks and format version.
 `elbows.recording_stats` contains final counters and the number of messages written. The current
-recorder covers diagnostics, state, plans, status and policy predictions. Cameras are not
+recorder covers diagnostics, state, plans, status, policy predictions and lidar scans. Cameras are not
 recorded yet; Rerun recordings remain separate. G0.5 uses the MCAP streams rather than JSONL.
 `elbows-learn latency FILE.mcap` reports each plan's latency from these streams
 (see `docs/policy-deployment.md`).

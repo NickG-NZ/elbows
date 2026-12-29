@@ -9,9 +9,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use rt_core::diagnostics::unix_ns;
-use rt_core::msgs::{JointState, Plan, Status};
+use rt_core::msgs::{JointState, LaserScan, Plan, Status};
 use rt_core::time::monotonic_ns;
-use rt_core::topics::{PLAN, STATE, STATUS};
+use rt_core::topics::{PLAN, STATE, STATUS, scan};
 use rt_node::{DiagnosticSubscriber, Node, Subscriber};
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +36,8 @@ pub struct Recorder {
     status: Option<Subscriber<Status>>,
     diagnostics: Option<DiagnosticSubscriber>,
     policy_predictions: Option<Subscriber<rt_core::policy_prediction::PolicyPrediction>>,
+    /// By device name.
+    scans: Vec<(String, Subscriber<LaserScan>)>,
     config: Config,
     writer: WriterThread,
     stats: Stats,
@@ -83,6 +85,15 @@ impl Recorder {
             })
             .transpose()
             .map_err(|e| e.to_string())?;
+        let scans = config
+            .lidars
+            .iter()
+            .map(|name| {
+                let scans = node.subscriber(&scan(name), Some(config.buffers.scan))?;
+                Ok((name.clone(), scans))
+            })
+            .collect::<Result<Vec<_>, rt_node::NodeError>>()
+            .map_err(|e| e.to_string())?;
         let diagnostics = config
             .diagnostics
             .then(|| node.diagnostic_subscriber(config.diagnostic_queue_capacity))
@@ -110,6 +121,7 @@ impl Recorder {
             status,
             diagnostics,
             policy_predictions,
+            scans,
             writer,
             config: config.clone(),
             stats: Stats::default(),
@@ -173,6 +185,19 @@ impl Recorder {
                         received_ns: unix_ns(),
                         payload: Payload::PolicyPrediction(Box::new(event)),
                     })
+                })
+                .map_err(|e| e.to_string())?;
+        }
+        for (device, scans) in &self.scans {
+            scans
+                .drain_up_to(self.config.buffers.scan, |scan| {
+                    records.push(Record {
+                        received_ns: unix_ns(),
+                        payload: Payload::Scan {
+                            device: device.clone(),
+                            scan: Box::new(scan),
+                        },
+                    });
                 })
                 .map_err(|e| e.to_string())?;
         }
