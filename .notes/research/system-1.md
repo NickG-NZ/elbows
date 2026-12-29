@@ -49,6 +49,45 @@ uv run python elbows_learn/scripts/so101_reactive_execution/nominal_failures.py 
     --out runs/reactive_execution/nominal-failures --video
 ```
 
+### Pulling a cord and catching the shutter (2026-12-29)
+
+The taller shutter has 394 mm of travel, up from 205 mm in the original ledge task.
+The gripper straddles a 170 mm cord and pulls on its weighted knob. A passive
+over-centre spring initially resists the pull and then assists the descent. The
+knob falls away. To brake the shutter, the arm has to clear the cord, reach under
+the rail, lower it to the sill and withdraw.
+
+The nominal plan and scripted response share the same pull. The script checks
+privileged downward rail speed at 50 Hz. On the first reading above 0.23 m/s it
+switches to a fixed joint trajectory, optionally after an extra delay. MuJoCo
+simulates the servo response and contacts at 400 Hz. In the filmed pair the speed
+threshold is crossed at a control tick at 3.96 s. The knob leaves the jaws at
+4.00 s. At 4.465 s the gripper catches the underside 93 mm above the sill. The
+response finishes the closure with less than 1 mm of rebound and clears the rail.
+
+| Slide damping | Extra delay after detection | First sill impact | Peak robot contact load during rail contact |
+|---|---:|---:|---:|
+| 6.0 N·s/m | Pull only | 0.231 m/s | No rail contact |
+| 6.0 N·s/m | 0 ms | 0.027 m/s | 4.2 N |
+| 6.0 N·s/m | 120 ms | 0.027 m/s | 29.7 N |
+| 6.0 N·s/m | 140 ms | 0.407 m/s | 111.3 N |
+| 4.2 N·s/m | Pull only | 0.334 m/s | No rail contact |
+| 4.2 N·s/m | 0 ms | 0.029 m/s | 15.4 N |
+| 4.2 N·s/m | 40 ms | 0.367 m/s | 107.7 N |
+
+These are deterministic feasibility checks with a hand-tuned response. The
+timings depend on the speed trigger and the specific reach. The cord is eight
+jointed links with collision geometry. The shutter mass is concentrated in its
+bottom rail and the rolled material is visual. Loads are simulated sums of
+external normal contact forces and have no hardware calibration.
+
+Run from the repo root. Omit `--video` for the sweep and two main traces alone.
+
+```sh
+uv run python elbows_learn/scripts/so101_reactive_execution/cord_shutter.py \
+    --out runs/reactive_execution/cord-shutter --video
+```
+
 ### Pouring when ice displaces water in the glass (2026-12-29)
 
 The intended disturbance is a sudden loss of **receiving capacity**. The wrist follows

@@ -2,6 +2,14 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-29 — Measure the catch as well as the landing
+
+The shutter reached the sill at 0.027 m/s with both an immediate catch and a catch
+delayed 120 ms. Peak simulated contact load rose from 4.2 N to 29.7 N. One more
+control tick of delay made the impact faster than leaving the shutter alone.
+Check which surface the hand touches, whether it re-hooks the cord, peak load,
+rebound, impact speed and withdrawal. Exclude first contacts after the sill strike.
+
 ## 2026-12-29 — Verify support through touchdown
 
 A vial dropped from the gripper could finish upright inside the destination pad. After
