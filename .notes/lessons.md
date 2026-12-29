@@ -2,6 +2,14 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-29 — Verify support through touchdown
+
+A vial dropped from the gripper could finish upright inside the destination pad. After
+confirming a lift, trace back to the last tabletop contact and check both jaws at every
+physics step through the next touchdown. Report the first unsupported height and speed
+immediately before impact alongside final pose. This also distinguishes gentle closure
+from a shutter that slams into the same end stop.
+
 ## 2026-12-29 — Check existing skills after adding a new payload
 
 The wider shared clone fit the action labels more closely but delivered fewer boxes and

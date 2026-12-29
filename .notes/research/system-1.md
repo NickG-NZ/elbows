@@ -9,6 +9,46 @@ or maintain a desired state of the environment. It controls the whole arm and gr
 one reactive RL task and build toward four. Start with object state in simulation. Eventually train perception
 as part of the policy itself.
 
+### Failures caused by executing the nominal plan (2026-12-29)
+
+What happens when a reasonable command releases stored energy, removes support or exceeds
+the available grip? Three small CPU MuJoCo comparisons isolate those cases. In each pair the
+SO-101 tracks the same hand-authored joint reference at 50 Hz with joint feedback only.
+The props move through contact, gravity and a passive spring. No timed pushes, state edits,
+learned interventions or action labels are involved. The full-duration parked-arm runs
+keep the neighbour standing, the shutter open and the vial on the table in both variants.
+
+| Plan | Comparison | Failure observed at 400 Hz |
+|---|---|---|
+| Extract the blue umbrella | Red umbrella upright or leaning 14° on blue | Both extractions succeed. Only the leaning neighbour falls to 90°, without direct arm contact. |
+| Press a shutter past centre | Slide damping 16 or 0.3 N·s/m | Both travel 205 mm. The lightly damped panel separates from the hand and reaches the sill at 2.25 m/s versus 0.092 m/s. |
+| Transfer a rigid vial | 20 g or 100 g with the same 0.174 rad jaw target | The light vial keeps both contacts through touchdown. The heavy one lifts 107 mm, loses both contacts 70 mm above the table and lands at 1.17 m/s before the commanded release. |
+
+The neighbour passes 20° at 4.0925 s, touches the blue umbrella again as late as 4.2125 s
+and passes 45° at 4.2975 s. Its tilt and angular velocity give earlier warning than final
+separation. The fast shutter has only 122.5 ms of contact-free travel before hitting the
+sill. Both timings describe the filmed conditions. Neither establishes how late the arm can
+still act. Test that by delaying a feasible intervention and measuring both the nominal
+outcome and the unwanted motion. Vary support, friction and damping within a plan so time
+alone cannot predict the event.
+
+In a separate heavy-vial replay, closing to 0.150 rad preserved support. Peak summed robot
+normal contact force rose from 3.74 to 11.46 N between a confirmed 30 mm lift and touchdown.
+This is a simulation proxy for grip cost. The vial is rigid and has no damage threshold.
+The umbrellas use cylindrical contact surfaces with cosmetic hooks. The shutter is a small
+sliding panel with an over-centre spring. These are selected examples, without hardware
+calibration or a measured distribution of failure rates.
+
+Reproduce from the repo root. Omit `--video` for headless measurements or select one
+pair with `--task umbrellas`, `--task shutter` or `--task grasp`. The output includes
+`summary.json`, the moving trials as per-substep NPZ files and, when requested,
+synchronised comparisons with slow motion sampled from the same physics runs.
+
+```sh
+uv run python elbows_learn/scripts/so101_reactive_execution/nominal_failures.py \
+    --out runs/reactive_execution/nominal-failures --video
+```
+
 ### Generalisation across task combinations (2026-12-29)
 
 **Target.** One fast policy should handle every feasible combination of a nominal plan and an independent
