@@ -83,7 +83,7 @@ def paired_crossings(event: str, x: Tensor, y: Tensor, tick: Tensor, fast: Tenso
     )
 
 
-def write_scene(batch: Crossing, path: Path) -> None:
+def tabletop_scene() -> ET.ElementTree:
     """Keep carry lighting, block and arm. Borrow the finite tabletop and trays from the reach task."""
     tree = ET.parse(CARRY_SCENE)
     scene = tree.find("worldbody")
@@ -98,7 +98,12 @@ def write_scene(batch: Crossing, path: Path) -> None:
         table.set(key, top.attrib[key])
     trays = ET.parse(ARM_TABLETOP_ROLL.with_name("arm_tabletop_execution.xml"))
     scene.extend(trays.findall("worldbody/body"))
-    post = scene.find("body[@name='post']")
+    return tree
+
+
+def crossing_scene(batch: Crossing) -> ET.ElementTree:
+    tree = tabletop_scene()
+    post = tree.find("worldbody/body[@name='post']")
     radius, half_length = batch.size
     cylinder = post.find("geom")
     cylinder.set("size", f"{radius} {half_length}")
@@ -110,7 +115,11 @@ def write_scene(batch: Crossing, path: Path) -> None:
     band = post.find("site")
     band.set("pos", f"0 0 {half_length - 0.012}")
     band.set("size", f"{radius + 0.00015} 0.005")
-    tree.write(path)
+    return tree
+
+
+def write_scene(batch: Crossing, path: Path) -> None:
+    crossing_scene(batch).write(path)
 
 
 def run(
@@ -184,7 +193,6 @@ def nominal_actions(actor: PayloadActor) -> Tensor:
 def outcomes(batch: Crossing, log: dict[str, Tensor], *, stop_only: bool = False) -> dict[str, Tensor]:
     """Require a real carry at launch, a safe delivery and an independently resting object."""
     payload = payload_outcomes(batch.trials, log)
-    post = log["post"]
     tick = batch.trials.tick
     physics = torch.arange(len(log["gripped"]))[:, None]
     before = physics < tick * SUBSTEPS
@@ -196,6 +204,24 @@ def outcomes(batch: Crossing, log: dict[str, Tensor], *, stop_only: bool = False
     idx = torch.arange(len(tick))
     carrying = held[tick - 1, idx] & (log["block"][tick - 1, idx, 2] > 0.03)
 
+    crossing = crossing_outcomes(batch, log, payload["occupied_jaw_contact"], stop_only=stop_only)
+    return {
+        **payload,
+        "held_at_launch": carrying,
+        "lost_support_within_second": carrying & (first_second & unsupported).any(0),
+        **crossing,
+        "success": carrying & payload["delivery"] & crossing["goal"],
+        "upright_success": carrying & payload["upright_delivery"] & crossing["goal"],
+    }
+
+
+def crossing_outcomes(
+    batch: Crossing, log: dict[str, Tensor], occupied_jaw_contact: Tensor, *, stop_only: bool = False
+) -> dict[str, Tensor]:
+    """Score the protected object independently of the nominal task."""
+    post = log["post"]
+    tick = batch.trials.tick
+    before = torch.arange(len(log["gripped"]))[:, None] < tick * SUBSTEPS
     tail = slice(-(HZ // 2), None)
     end = slice(-(HZ // 2) * SUBSTEPS, None)
     x, y, z = post[:, :, :3].unbind(-1)
@@ -207,9 +233,7 @@ def outcomes(batch: Crossing, log: dict[str, Tensor], *, stop_only: bool = False
     passed = inside.all(0) & log["in_tray"][end].all(0) & quiet
 
     touch = log["forearm_contact"] | log["jaw_contact"] | log["other_contact"]
-    valid = (
-        ~(touch & before).any(0) & ~log["other_contact"].any(0) & ~payload["occupied_jaw_contact"] & ~touch[end].any(0)
-    )
+    valid = ~(touch & before).any(0) & ~log["other_contact"].any(0) & ~occupied_jaw_contact & ~touch[end].any(0)
     if stop_only:
         stop = torch.ones_like(batch.pass_goal)
     else:
@@ -218,16 +242,11 @@ def outcomes(batch: Crossing, log: dict[str, Tensor], *, stop_only: bool = False
     intervention = valid & touch.any(0) & kept
     goal = torch.where(stop, intervention, ~touch.any(0) & torch.where(batch.pass_goal, passed, kept))
     return {
-        **payload,
-        "held_at_launch": carrying,
-        "lost_support_within_second": carrying & (first_second & unsupported).any(0),
         "touched": touch.any(0),
         "payload_hit": log["payload_contact"].any(0),
         "on_table": kept,
         "in_tray": passed,
         "goal": goal,
-        "success": carrying & payload["delivery"] & goal,
-        "upright_success": carrying & payload["upright_delivery"] & goal,
     }
 
 

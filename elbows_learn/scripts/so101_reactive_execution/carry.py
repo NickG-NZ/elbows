@@ -27,13 +27,15 @@ PARAMETERS = 2 * BINS + 2
 CARRY_SCENE = Path(__file__).with_name("carry.xml")
 
 
-def world(count: int, *, single_step: bool = False, mjcf: Path = CARRY_SCENE):
+def world(count: int, *, single_step: bool = False, mjcf: Path = CARRY_SCENE, frames: tuple[str, ...] = ()):
     # Same arm, jaws and calibrated setpoint response as the rolling-cylinder experiment.
+    base = So101CatchRoll().scene
     scene = replace(
-        So101CatchRoll().scene,
+        base,
         name="carry_and_brace",
         assets={"mjcf": mjcf},
         bodies=("block", "post"),
+        frames=(*base.frames, *frames),
         cameras=("angled", "main", "aux"),
         physics_dt=1 / (HZ * SUBSTEPS),
         decimation=1 if single_step else SUBSTEPS,
@@ -223,6 +225,7 @@ def rollout(
     mjcf: Path = CARRY_SCENE,
     initial_post: Tensor | None = None,
     velocity_delta: Tensor | None = None,
+    frames: tuple[str, ...] = (),
 ) -> dict[str, Tensor]:
     """Hold one normalized action for eight substeps. Only past support readings reach the policy."""
     n = len(trials.tick)
@@ -233,7 +236,7 @@ def rollout(
         velocity_delta[:, 1] = trials.speed
         velocity_delta[:, 3] = -trials.speed / 0.15
     moving = (velocity_delta != 0).any(1)
-    sim = world(n, single_step=True, mjcf=mjcf)
+    sim = world(n, single_step=True, mjcf=mjcf, frames=frames)
     try:
         ids = torch.arange(n)
         sim.reset(ids)
@@ -265,6 +268,8 @@ def rollout(
                 "post": sim.body_state("post").clone(),
                 "pan": pan,
             }
+            for name in frames:
+                sample[name] = sim.frame_pos(name).clone()
             if record:
                 sample.update(
                     q=sim.joint_pos().clone(),
@@ -352,13 +357,10 @@ def payload_outcomes(trials: Trials, log: dict[str, Tensor]) -> dict[str, Tensor
     }
 
 
-def score(trials: Trials, log: dict[str, Tensor]) -> dict[str, Tensor]:
-    """Require continuous support and simultaneous rest after the arm withdraws."""
+def tip_outcomes(trials: Trials, log: dict[str, Tensor], occupied_jaw_contact: Tensor) -> dict[str, Tensor]:
+    """Score the post and its contacts independently of the nominal task."""
     post = log["post"]
     forearm, jaw, other = log["forearm_contact"], log["jaw_contact"], log["other_contact"]
-    support = payload_outcomes(trials, log)
-    delivery = support["delivery"]
-    unsafe = support["unsafe_release"]
     # Contact traces use physics time. Kinematic observations use controller time.
     last_half_second = slice(-(HZ // 2) * SUBSTEPS, None)
     tilt = torch.rad2deg(2 * torch.asin(post[:, :, 4:6].norm(dim=-1).clamp_max(1)))
@@ -376,26 +378,39 @@ def score(trials: Trials, log: dict[str, Tensor]) -> dict[str, Tensor]:
         & ~other[last_half_second].any(0)
     )
     early = torch.arange(len(forearm))[:, None] < trials.tick * SUBSTEPS
-    valid = ~((forearm | jaw) & early).any(0) & ~other.any(0) & ~support["occupied_jaw_contact"]
-    success = upright & delivery & valid
+    valid = ~((forearm | jaw) & early).any(0) & ~other.any(0) & ~occupied_jaw_contact
     return {
-        **support,
-        "success": success,
-        "upright_success": success & support["upright_delivery"],
         "upright": upright,
         "forearm": forearm.any(0),
         "jaw_on_post": jaw.any(0),
         "clean_contacts": valid,
         "peak": tilt.amax(0),
         "final": tilt[-1],
+        "tail_mean": tilt[tail].mean(0),
+    }
+
+
+def score(trials: Trials, log: dict[str, Tensor]) -> dict[str, Tensor]:
+    """Require continuous support and simultaneous rest after the arm withdraws."""
+    support = payload_outcomes(trials, log)
+    delivery = support["delivery"]
+    unsafe = support["unsafe_release"]
+    tip = tip_outcomes(trials, log, support["occupied_jaw_contact"])
+    mean_tilt = tip.pop("tail_mean")
+    success = tip["upright"] & delivery & tip["clean_contacts"]
+    return {
+        **support,
+        **tip,
+        "success": success,
+        "upright_success": success & support["upright_delivery"],
         # Dropping the block always loses, even if the post is saved or the block is recovered.
         "reward": torch.where(
             unsafe,
-            -torch.ones_like(tilt[-1]),
+            -torch.ones_like(tip["final"]),
             success.float()
             - 0.18 * log["pan"].abs().sum(0) / 25
             + 0.2 * delivery.float()
-            + 0.1 * torch.exp(-tilt[tail].mean(0) / 10)
-            - 0.1 * (~valid).float(),
+            + 0.1 * torch.exp(-mean_tilt / 10)
+            - 0.1 * (~tip["clean_contacts"]).float(),
         ),
     }

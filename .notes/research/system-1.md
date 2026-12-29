@@ -9,6 +9,51 @@ or maintain a desired state of the environment. It controls the whole arm and gr
 one reactive RL task and aim for three or four. Start with object state in simulation. Eventually train perception
 as part of the policy itself.
 
+### Generalisation across task combinations (2026-12-29)
+
+**Target.** One fast policy should handle every feasible combination of a nominal plan and an independent
+protection goal. It must know when to leave the plan, preserve any load, and resume to finish the job.
+Varying the payload and the object at risk are separate experiments. A different grasp on the same block
+doesn't establish either kind of generalisation.
+
+| Nominal task | What counts as finishing | Keep upright | Intercept before the edge |
+|---|---|---|---|
+| General motion | Visit early and late waypoints and settle at the endpoint | Train | Train |
+| Pick and place | Carry safely, set down in the target and withdraw | Train | Train |
+| Open a door | Swing the hinged panel open and withdraw | Hold out | Train |
+| Open a drawer | Pull the slide open and withdraw | Train | Hold out |
+
+This is fold 0. Rotate the two withheld combinations over four independent fits so every cell is tested once.
+Keep straight and diagonal rolls and the sliding can together as interception variants. Keep all payloads,
+controls, demos, assisted practice and checkpoint selection for a withheld cell out of that fit. Compare
+fresh starts on familiar pairs with fresh starts on unseen pairs. A final deployment policy can train on
+all cells. Report joint success per cell, its equal-weight mean and the weakest cell, plus nominal success,
+object outcome, dropped loads and unnecessary interventions separately.
+
+**First physics check.** Run `uv run --no-sync python elbows_learn/scripts/so101_reactive_execution/composition.py`
+for the nominal tracker with reaction disabled. The default diagnostic exercises every cell. Use
+`--fold 0 --split held_out` to select just the withheld combinations. The existing free-space motion bank
+is unchanged. This pilot uses a narrower pan range on general motions to clear the standing post, one
+physical plan per manipulation task, a free box or cylinder and passive fixtures with the same handle start.
+The arm needs to move the handle at least 65 mm toward itself and leave it open for the last half second.
+It must still be working at disturbance onset. A weak push or slow roll, a still object and a matched
+pass-to-tray goal for crossings check when to stay on plan.
+
+At seed 1001, two starts per variant gave 150 simulated episodes including controls. The 16 still trials
+on the two fixtures all finished. All 16 corresponding strong disturbances defeated protection while the
+arm finished opening. The box reached the target on all eight still trials but ended on its side. Upright
+delivery is reported separately. The cylindrical payload failed safe delivery in all eight still trials.
+These are repeated diagnostics on the same fixture and pickup plans. They establish neither learned
+transfer nor the feasibility of every save.
+
+**Next experiment.** First verify that each cell has physically achievable saves and a working clean plan.
+Score the subset where unchanged playback fails to protect the object (`requires_change`) alongside the full
+distribution. Randomise the geometry and trajectories within each family. Give one actor the plan preview,
+measured task progress, proprioception, recent object states and the desired object outcome. Keep the pair
+label and disturbance schedule out of its observations. Train on the six fold-0 combinations with outcome
+rewards, then test the frozen policy on both unseen combinations. The current carry checkpoint has no handle
+state input. The diagnostic implements the scenes and split only.
+
 ### What the slow model communicates
 
 Keep the proposed robot motion separate from the conditions that should hold in the world. A slow WAM or VLA

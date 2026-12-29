@@ -2,6 +2,20 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-29 — Check whether a save requires a change of plan
+
+On 16 box carries with a tipping post (composition probe, seed 1002), the ordinary servo tracker
+steadied the post 12 times just by following the plan. All 16 still controls delivered the box.
+Only four starts showed a need to change the plan. Pair each disturbed trial with clean playback
+and the same disturbance under the unmodified tracker. Report which starts actually need a
+correction before attributing successful contact to a learned reaction.
+
+## 2026-12-29 — Verify fixture travel in the compiled scene
+
+The first door reference tracked closely while the hinge barely moved. Its 0.6 limit compiled as
+0.6 degrees because MJCF defaults to degrees. Set the angle unit explicitly and test actual handle
+travel, release and sustained opening. A replay with the handle fixed must fail even with exact tracking.
+
 ## 2026-12-28 — Compare the first grasp with the regrasp
 
 After focused PPO the arm delivered all 64 blocks upright following an early straight

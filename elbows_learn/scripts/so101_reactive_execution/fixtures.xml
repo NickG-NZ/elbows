@@ -1,0 +1,21 @@
+<!-- Each passive fixture mounts to the world, metres and radians. The handle starts
+     in the same place on both so the plan determines which path the arm takes. -->
+<fixtures>
+  <body name="drawer" pos=".318 0 .15">
+    <joint type="slide" axis="-1 0 0" limited="true" range="0 .096" damping="1.1" frictionloss=".06"/>
+    <geom type="box" pos=".06 0 0" size=".005 .09 .047" mass=".05" rgba=".24 .49 .54 1"/>
+    <geom type="box" pos=".11 0 -.042" size=".05 .09 .005" mass=".03" rgba=".24 .49 .54 1"/>
+    <geom type="box" pos=".11 -.085 0" size=".05 .005 .047" mass=".02" rgba=".24 .49 .54 1"/>
+    <geom type="box" pos=".11 .085 0" size=".05 .005 .047" mass=".02" rgba=".24 .49 .54 1"/>
+  </body>
+  <body name="door" pos=".318 0 .15">
+    <joint type="hinge" pos=".06 .17 0" axis="0 0 -1" limited="true" range="0 .6" damping=".03" frictionloss=".006"/>
+    <geom type="box" pos=".06 .055 0" size=".005 .115 .047" mass=".095" rgba=".24 .49 .54 1"/>
+  </body>
+  <handle>
+    <geom type="capsule" fromto="0 -.042 0 0 .042 0" size=".009" mass=".015" friction="1 .005 .001"/>
+    <geom type="capsule" fromto="0 -.042 0 .06 -.042 0" size=".005" mass=".005"/>
+    <geom type="capsule" fromto="0 .042 0 .06 .042 0" size=".005" mass=".005"/>
+    <site name="handle" size=".002"/>
+  </handle>
+</fixtures>

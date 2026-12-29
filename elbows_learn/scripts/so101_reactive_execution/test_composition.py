@@ -1,0 +1,79 @@
+"""Independent task selection, matched disturbances and real handle motion."""
+
+from collections import Counter
+from itertools import product
+
+import pytest
+import torch
+from carry_crossing import CASES, EVENTS
+from composition import HOLDOUTS, TIP_CASES, Pair, matrix, measure, playback, scenarios, scene
+from elbows_sim.tasks.so101_motions import FAMILIES
+
+
+def test_hold_out_entire_task_objective_pairs():
+    expected = set(product(FAMILIES, ("upright", "intercept")))
+    held = Counter()
+    for fold in range(len(HOLDOUTS)):
+        train = set(matrix(fold, "train"))
+        test = set(matrix(fold, "held_out"))
+        assert train | test == set(matrix(fold, "diagnostic"))
+        training_pairs = {(p.task, p.objective) for p in train}
+        held_pairs = {(p.task, p.objective) for p in test}
+        assert training_pairs.isdisjoint(held_pairs)
+        assert len(training_pairs) == 6
+        assert training_pairs | held_pairs == expected
+        assert {p.task for p in train} == set(FAMILIES)
+        assert {p.objective for p in train} == {"upright", "intercept"}
+        held.update(held_pairs)
+    assert held == Counter(expected)
+    assert {p.event for p in matrix(0, "held_out") if p.task == "drawer"} == set(EVENTS)
+
+
+def test_matched_controls_and_independent_plans():
+    n = 3
+    for task in FAMILIES:
+        payload = "box" if task == "pick_place" else None
+        plan, pushes, _ = scenarios(Pair(task, "tip", payload), n, 12)
+        assert len(pushes.tick) == len(TIP_CASES) * n
+        assert not pushes.speed[-n:].any()
+        for event in EVENTS:
+            reference, trials, crossing = scenarios(Pair(task, event, payload), n, 12)
+            assert len(trials.tick) == len(CASES) * n
+            for batch in (*plan.split(n, dim=1), *reference.split(n, dim=1)):
+                torch.testing.assert_close(batch, plan[:, :n])
+            for tick in trials.tick.split(n):
+                torch.testing.assert_close(tick, pushes.tick[:n])
+            _, _, other = scenarios(Pair("general", event, None), n, 12)
+            torch.testing.assert_close(crossing.initial, other.initial)
+            torch.testing.assert_close(crossing.delta, other.delta)
+            torch.testing.assert_close(crossing.delta[:n], crossing.delta[n : 2 * n])
+            assert not crossing.pass_goal[:n].any() and crossing.pass_goal[n : 2 * n].all()
+
+
+def test_payload_geometry_varies_independently_of_disturbance():
+    for payload in ("box", "cylinder"):
+        pair = Pair("pick_place", "roll", payload)
+        _, _, batch = scenarios(pair, 1, 123)
+        tree = scene(pair, batch)
+        assert tree.find("worldbody/body[@name='block']/geom").get("type") == payload
+        assert tree.find("worldbody/body[@name='post']/geom").get("type") == "cylinder"
+
+
+@pytest.mark.parametrize("task,event", [("door", "tip"), ("drawer", "roll")])
+def test_physical_pulls_and_disturbed_controls(task, event):
+    pair = Pair(task, event, None)
+    plan, trials, crossing = scenarios(pair, 1, 1001)
+    log = playback(pair, plan, trials, crossing)
+    result = measure(pair, plan, trials, crossing, log)
+    assert result["nominal"].all()
+    assert result["joint"][-1] and not result["joint"][0]
+    assert not result["protected"][0]
+    assert (log["handle"][-1, :, 1].abs() > 0.03).all() == (task == "door")
+    if event == "roll":
+        # Stop and pass have identical physics. Unmodified playback succeeds only at passing.
+        torch.testing.assert_close(log["post"][:, 0], log["post"][:, 1])
+        assert result["joint"][1]
+    # Even perfect reference tracking cannot pass if the fixture stayed shut.
+    log["q"] = plan
+    log["handle"] = log["handle"][:1].expand_as(log["handle"])
+    assert not measure(pair, plan, trials, crossing, log)["nominal"].any()
