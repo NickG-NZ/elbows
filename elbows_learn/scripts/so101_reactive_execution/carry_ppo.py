@@ -4,7 +4,6 @@ import math
 
 import torch
 from carry import SUBSTEPS, transfer
-from carry_actor import INPUT_DIM
 from carry_brake import brake_trials
 from carry_choice import reward
 from carry_crossing import CASES, crossings, outcomes, run
@@ -126,7 +125,8 @@ def targets(model: ActorCritic, data: Rollout, cfg: PPOConfig) -> tuple[Tensor, 
 def imitation(model: ActorCritic, groups: list[Tensor], rng: torch.Generator) -> Tensor:
     # These offline samples enter only the auxiliary Gaussian negative log likelihood.
     batch = torch.cat([g[torch.randint(len(g), (128,), generator=rng)] for g in groups])
-    error = model.actor(batch[:, :INPUT_DIM]) - batch[:, INPUT_DIM:]
+    obs, target = batch.split([batch.size(1) - model.log_std.numel(), model.log_std.numel()], dim=1)
+    error = model.actor(obs) - target
     return 0.5 * (error / model.log_std.exp()).square().sum(-1).mean()
 
 

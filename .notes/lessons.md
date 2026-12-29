@@ -2,6 +2,16 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-29 — Replay quiet commands and perturb successful grasps
+
+The box teacher kept the post upright in seven strong trials. Replaying the matching still
+commands with the push restored saved it in six of them. Count those separately and exclude
+them from rescue demonstrations. Also test the robustness of successful transfers. On the
+cylinder teacher at seed 24005, changing one float32 pan target by 5.96e-8 rad at tick 600
+flipped both still trials to unsafe at tick 613.5. A successful scripted example on a repeated
+pickup pose is weak supervision for contact. Check nearby poses, control noise and support at
+every physics step before expanding that dataset.
+
 ## 2026-12-29 — Check each initialization on the full manipulation task
 
 The motion tracker completed all 16 still fixture trials yet missed all 16 still pickups. A zero

@@ -124,6 +124,17 @@ def cases(pair: Pair) -> tuple[str, ...]:
     return TIP_CASES if pair.event == "tip" else CASES
 
 
+def quiet_replay(pair: Pair, seed: int, actions: Tensor) -> Tensor:
+    """Replay each still world's exact commands with the strong disturbance restored."""
+    count = actions.size(1)
+
+    def playback(tick: int, obs: Tensor) -> Tensor:
+        return actions[tick].repeat(len(cases(pair)), 1)
+
+    passive = run_policy(pair, scenarios(pair, count, seed), seed, playback)
+    return passive["protected"][:count]
+
+
 def counts(pair: Pair, metrics: dict[str, Tensor]) -> dict[str, dict[str, int]]:
     names = cases(pair)
     return {

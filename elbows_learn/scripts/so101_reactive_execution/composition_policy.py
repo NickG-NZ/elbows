@@ -91,7 +91,8 @@ class CompositionActor(nn.Module):
         actor.feedback.load_state_dict(weights)
         return actor
 
-    def forward(self, obs: Tensor) -> Tensor:
+    def encode(self, obs: Tensor) -> tuple[Tensor, Tensor]:
+        """Frozen nominal action and feedback inputs, also cached during cloning."""
         x = self.norm(obs[:, :TRACK_DIM])
         history = x[:, MOTION_DIM:]
         code = torch.cat([self.track.motion(x[:, :MOTION_DIM]), self.track.history(history)], dim=1)
@@ -101,4 +102,8 @@ class CompositionActor(nn.Module):
             scene = scene.clamp(-3, 3)
         extra = torch.cat([scene, obs[:, OBS_DIM:].clamp(-3, 3)], dim=1)
         features = torch.cat([code, history[:, :18], extra], dim=1)
-        return self.track.decoder(code) + self.feedback(features)
+        return self.track.decoder(code), features
+
+    def forward(self, obs: Tensor) -> Tensor:
+        base, features = self.encode(obs)
+        return base + self.feedback(features)

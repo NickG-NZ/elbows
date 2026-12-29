@@ -175,13 +175,6 @@ checkpoints missed all still pickups, so their zero unsafe releases give no evid
 The reach checkpoints opened the drawer on all eight still trials but failed the full completion
 test. This small sample and one training seed establish no improvement or transfer.
 
-**Next experiment.** Keep the tracker as the base. Warm up one shared correction MLP on successful
-training-cell trajectories from the reach and box teachers, with clean tracker sequences and matched
-stop/pass and weak controls. Check closed-loop behaviour before PPO and fade out any imitation.
-First obtain successful demonstrations for the drawer tip and door interception and a safe cylindrical
-payload transfer. Keep incomplete cells visible and verify a real diversion was necessary before
-counting a teacher save. Vary geometry and plans once each interaction works.
-
 **Reproduction.** Use new output directories. The second run requires a fold that permits general
 interception training. The evaluator records matched Boolean outcomes per start and summarizes
 each task and objective. The `requires_change_joint` denominator uses that run's initial actor
@@ -197,6 +190,115 @@ uv run --no-sync python "$scripts/composition_train.py" --out "$out/f0-reach-s12
     --reach runs/reactive_execution/dapg-988c100535eb/dapg.pt --lr 1e-6
 uv run --no-sync python "$scripts/composition_evaluate.py" "$out/f0-s1229"
 uv run --no-sync python "$scripts/composition_evaluate.py" "$out/f0-reach-s1229"
+```
+
+### Shared policy with a demonstration warm start (2026-12-29)
+
+**Result.** One privileged actor learned to interrupt a door pull, stop a rolling cylinder,
+regrasp and finish opening the door. On the same starts it could also let the cylinder pass.
+The warm start accounts for the observed saves. The next 36 PPO updates added no verified
+diversions. Carrying and transfer to withheld combinations remain open.
+
+**Supervision.** [Collection](../../elbows_learn/scripts/so101_reactive_execution/composition_demos.py)
+uses the reach and carry actors, the frozen plan tracker and two timed fixture scripts. The door
+script moves off the handle to block the crossing and resumes a compressed pull. The drawer
+script braces the post with the forearm. Only the teachers know the launch schedule. The student
+receives the same 362 inputs at training and evaluation, with no specialist switch or intervention
+signal. Door tips and drawer interceptions stay out of both cloning and PPO on fold 0.
+
+Keep full successful episodes with safe payload support. An active demonstration also needs a
+successful matching still episode and, for interceptions, a successful pass on the same launch.
+Restore the disturbance while replaying the exact still commands. Discard active examples where
+the replay protects the object, including six of seven apparent box saves. Evaluation reports
+`diversion_joint` when the actor succeeds on both active and still trials and the replay loses
+the object. Report opposite-intent success separately. This tests whether a change in command
+was necessary for protection. It does not establish why the network changed its action.
+
+**Training.** The first dataset had 260 episodes, 208,244 observation-action pairs and 21
+verified rescues across 12 training variants. Eight were general interceptions, one a box tip,
+nine door interceptions and three drawer tips. There were no cylindrical payload demonstrations.
+The [clone](../../elbows_learn/scripts/so101_reactive_execution/composition_clone.py) fit the shared
+128–64 SiLU correction MLP on the frozen tracker for 10,000 Adam steps, seed 141, cosine LR
+0.002 to 1e-5. Draw 42 samples per group, balancing four families across full rescues, their first
+100 ticks after launch and controls. Final sampled action RMSE was 0.00186.
+
+Run the same six-cycle PPO experiment as above with actor LR 1e-7 and fixed σ = 0.0025.
+Every simulated command comes from the student. Sample 128 offline labels per group for a
+separate Gaussian action loss. Its coefficient falls linearly from 0.1 at update 1 to zero
+at update 13. The last 24 updates use only PPO. Of 194,136 simulated steps, 182,487 entered
+the update after truncating at the first unsafe release. Peak measured KL was 0.00108.
+
+**Matched evaluation.** Deterministic policy, default friction, seeds 70411 and 81723 with
+two and four starts per variant respectively. Each checkpoint ran 450 episodes including
+120 strong disturbances. Starts are paired across variants. The two checkpoints passed
+the same strong trials on both seeds.
+
+| Measure | Clone | After PPO |
+|---|---:|---:|
+| Both objectives on strong disturbances | 18/120 | 18/120 |
+| Both objectives with verified diversion | 12/120 | 12/120 |
+| Door interception with diversion and matching pass | 9/18 | 9/18 |
+| Drawer tipping with diversion | 1/6 | 1/6 |
+| Withheld drawer interception with diversion | 2/18 | 2/18 |
+| Withheld door tipping with diversion | 0/6 | 0/6 |
+| Still trials finishing the plan | 95/120 | 94/120 |
+| Controls satisfying both objectives | 237/330 | 236/330 |
+| Unsafe releases, box | 11/90 | 12/90 |
+| Unsafe releases, cylindrical payload | 90/90 | 84/90 |
+
+The door result splits into 4/6 straight rolls, 5/6 diagonal rolls and 0/6 slides. The final
+actor finished the door on all 18 pass trials. Both withheld drawer saves were on seed 70411.
+On the matching pass trials the actor let the cylinder through, opened the drawer and withdrew.
+The shoulder missed the final 0.12 rad tolerance with errors of 0.132 and 0.130 rad. Neither
+withheld combination succeeded on seed 81723. All six apparent box saves were incidental.
+No general or carry trial passed the diversion check. This is one training seed on fixed
+manipulation plans and geometries.
+
+**Cylinder diagnostic.** A scripted overhead grasp supplied 12 safe control episodes and
+zero verified rescues. Rounding one pan target by 5.96e-8 rad changed both still trials at
+seed 24005 to unsafe releases. On a separate training-cell check (seed 6143, two starts per
+variant), adding the cylinder data produced zero completed cylinder transfers in 30 episodes.
+Unsafe releases fell from 30 to 15 for cylinders while rising from 3 to 18 for boxes.
+Cylinder pickups fell from 29 to 12 and box deliveries fell from 27 to 11. Both clones
+made the same four verified diversions on the 32 strong trials. Only the first advanced to PPO.
+
+**Next experiment.** Keep the paired door rolls as a regression check. Collect varied,
+repeatable set-downs with verified support under pose and command perturbations. Test whether
+one policy can retain safe box delivery while learning cylinder transfer. Separately fill in
+door slides and carry interceptions, and test the missing combinations on fresh seeds before
+making a claim about unseen geometries.
+
+**Reproduction.** From the repository root with the local specialist checkpoints, use new
+output directories. The optional final commands reproduce the cylinder diagnostic.
+
+```sh
+scripts=elbows_learn/scripts/so101_reactive_execution
+out=runs/reactive_execution/composition/distill
+tracker=runs/tracking/tracking-b394e7b-4k-s0-token-slow/policy_latest.pt
+reach=runs/reactive_execution/dapg-988c100535eb/dapg.pt
+carry=runs/reactive_execution/carry-recovery/large-reset/final.pt
+export ELBOWS_SIM_THREADS=1
+for group in general box drawer door
+do
+    n=8
+    if [ "$group" = door ]; then n=6; fi
+    uv run --no-sync python "$scripts/composition_demos.py" "$out/data" \
+        --tracker "$tracker" --reach "$reach" --carry "$carry" --group "$group" --count "$n"
+done
+uv run --no-sync python "$scripts/composition_clone.py" "$out/base" --data "$out/data" --tracker "$tracker"
+uv run --no-sync python "$scripts/composition_evaluate.py" "$out/base" --clone --seed 6143
+uv run --no-sync python "$scripts/composition_train.py" --out "$out/ppo" \
+    --warm "$out/base" --fade 12 --lr 1e-7 --std .0025
+uv run --no-sync python "$scripts/composition_evaluate.py" "$out/ppo"
+uv run --no-sync python "$scripts/composition_evaluate.py" "$out/ppo" --seed 81723 --count 4
+
+mkdir "$out/clean-mixed"
+cp "$out"/data/*.pt "$out/clean-mixed/"
+uv run --no-sync python "$scripts/composition_demos.py" "$out/clean-mixed" \
+    --tracker "$tracker" --reach "$reach" --carry "$carry" --group cylinder --count 2
+uv run --no-sync python "$scripts/composition_clone.py" "$out/clean-cylinder" \
+    --data "$out/clean-mixed" --tracker "$tracker"
+uv run --no-sync python "$scripts/composition_evaluate.py" "$out/clean-cylinder" --clone --seed 6143
 ```
 
 ### Transfer from free-space tracking to physical pulls (2026-12-29)

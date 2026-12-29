@@ -107,13 +107,16 @@ class CarryPolicy:
         # Signed gain in radians per metre. Zero follows every opening request.
         height = (block_z - BLOCK_REST_Z).clamp_min(0)
         target[:, 5] = (target[:, 5] + self.grip_gain * height).clamp(-0.02, 0.50)
+        return self.servo(target, joints), pan
+
+    def servo(self, target: Tensor, joints: Tensor) -> Tensor:
         # Gravity trim and damping adapted from the 30 Hz LEGO pickup expert for 50 Hz.
         self.trim = (self.trim + 0.035 * (target - joints)).clamp(-0.085, 0.085)
         requested = target + self.trim - 4 * (joints - self.previous)
         requested[:, 5] = target[:, 5]
         self.previous = joints.clone()
         self.command = requested.clamp(joints - 0.14, joints + 0.14).clamp(self.command - 0.08, self.command + 0.08)
-        return self.command, pan
+        return self.command
 
 
 @dataclass
