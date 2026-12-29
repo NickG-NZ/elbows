@@ -46,6 +46,8 @@ const HEADER: [u8; 2] = [0x54, 0x2C];
 const DEVICE_CLOCK_WRAP_MS: u32 = 30_000;
 /// Packets come every 2.4 ms; a read this long without one lets `run` check `stop`.
 const READ_TIMEOUT: Duration = Duration::from_millis(100);
+/// Say what is arriving after this long without a full turn: before robotd gives up on the device (2 s).
+const STALL_REPORT: Duration = Duration::from_secs(1);
 /// Fail after this long without a valid packet.
 const SILENCE_LIMIT: Duration = Duration::from_secs(5);
 
@@ -247,6 +249,27 @@ fn fill_scan(scan: &mut LaserScan, turn: &Turn, end_ns: u64, points: &[Point]) {
     }
 }
 
+/// What has arrived since the last full turn, to explain a stall: a silent line, noise, or a rotor
+/// that doesn't turn.
+#[derive(Debug, Default)]
+struct SinceTurn {
+    packets: u32,
+    bad_packets: u32,
+    timeouts: u32,
+    speed_deg_s: u16,
+    reported: bool,
+}
+
+impl std::fmt::Display for SinceTurn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} packets, {} bad, {} read timeouts, last speed {} deg/s",
+            self.packets, self.bad_packets, self.timeouts, self.speed_deg_s
+        )
+    }
+}
+
 pub struct Lidar {
     name: String,
     cfg: Config,
@@ -300,6 +323,8 @@ impl StreamDevice for Lidar {
         let mut aligned = false;
         let mut bad_packets = 0u64;
         let mut last_packet = Instant::now();
+        let mut last_turn = Instant::now();
+        let mut since_turn = SinceTurn::default();
         while !stop.load(Ordering::Relaxed) {
             if last_packet.elapsed() > SILENCE_LIMIT {
                 return Err(DeviceError::Protocol(format!(
@@ -307,10 +332,18 @@ impl StreamDevice for Lidar {
                      spinning, and is this its port and baud rate?"
                 )));
             }
+            if !since_turn.reported && last_turn.elapsed() > STALL_REPORT {
+                since_turn.reported = true;
+                eprintln!(
+                    "{}: no full turn for {STALL_REPORT:?}: {since_turn}",
+                    self.name
+                );
+            }
             match port.read_exact_timeout(&mut buf[kept..], READ_TIMEOUT) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::TimedOut => {
                     // Part of a packet may have been read and lost.
+                    since_turn.timeouts += 1;
                     kept = 0;
                     aligned = false;
                     builder.restart();
@@ -322,6 +355,7 @@ impl StreamDevice for Lidar {
             let Some(packet) = Packet::parse(&buf) else {
                 if aligned {
                     bad_packets += 1;
+                    since_turn.bad_packets += 1;
                     if bad_packets.is_power_of_two() {
                         eprintln!("{}: {bad_packets} bad packets", self.name);
                     }
@@ -334,11 +368,15 @@ impl StreamDevice for Lidar {
             kept = 0;
             aligned = true;
             last_packet = Instant::now();
+            since_turn.packets += 1;
+            since_turn.speed_deg_s = packet.speed_deg_s;
             builder.add(&packet, |turn, points| {
                 publisher
                     .publish_with(|scan| fill_scan(scan, turn, end_ns, points))
                     .map_err(|e| DeviceError::Protocol(format!("publishing: {e}")))?;
                 published();
+                last_turn = Instant::now();
+                since_turn = SinceTurn::default();
                 Ok::<(), DeviceError>(())
             })?;
             if builder.dropped_points > 0 {
