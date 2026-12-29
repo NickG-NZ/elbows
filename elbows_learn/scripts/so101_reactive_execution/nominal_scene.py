@@ -43,11 +43,11 @@ def detail(parent, kind, pos, size, color, **attrs):
     )
 
 
-def camera(world, eye, target, fovy):
+def camera(world, eye, target, fovy, name: str = "main"):
     z = np.subtract(eye, target)
     x = np.cross([0, 0, 1], z)
     y = np.cross(z, x)
-    ET.SubElement(world, "camera", name="main", pos=vec(eye), xyaxes=vec([*x, *y]), fovy=str(fovy))
+    ET.SubElement(world, "camera", name=name, pos=vec(eye), xyaxes=vec([*x, *y]), fovy=str(fovy))
 
 
 def umbrella(world, name, pos, tilt, length, color, mass):
@@ -186,8 +186,8 @@ def grasp(world, mass):
     camera(world, (0.903, 0.085, 0.358), (0.225, -0.103, 0.121), 34)
 
 
-def build(task: str, level: float) -> ET.ElementTree:
-    root = ET.fromstring("""<mujoco model="nominal">
+def tabletop() -> ET.Element:
+    return ET.fromstring("""<mujoco model="nominal">
         <compiler angle="radian"/>
         <option integrator="implicitfast"/>
         <visual>
@@ -207,6 +207,10 @@ def build(task: str, level: float) -> ET.ElementTree:
           <site name="robot_mount" pos="0 0 0"/>
         </worldbody>
     </mujoco>""")
+
+
+def build(task: str, level: float) -> ET.ElementTree:
+    root = tabletop()
     world = root.find("worldbody")
     if task == "umbrellas":
         umbrellas(world, level)
@@ -220,17 +224,22 @@ def build(task: str, level: float) -> ET.ElementTree:
 
 
 def make_world(task: str, level: float):
+    tracked = {"umbrellas": "neighbor", "shutter": "panel", "grasp": "item"}[task]
+    return load_tabletop(build(task, level), task, (tracked,))
+
+
+def load_tabletop(tree: ET.ElementTree, task: str, frames: tuple[str, ...] = ()):
     with TemporaryDirectory() as folder:
         path = Path(folder) / "nominal.xml"
-        build(task, level).write(path)
+        tree.write(path)
         base = So101CatchRoll().scene
         spec = replace(
             base,
             name=f"nominal_{task}",
             assets={"mjcf": path},
-            cameras=("main",),
+            cameras=tuple(camera.attrib["name"] for camera in tree.findall("worldbody/camera")),
             bodies=(),
-            frames=(*base.frames, {"umbrellas": "neighbor", "shutter": "panel", "grasp": "item"}[task]),
+            frames=(*base.frames, *frames),
             physics_dt=1 / (HZ * SUBSTEPS),
             decimation=1,
             max_constraint_rows=256,

@@ -49,6 +49,45 @@ uv run python elbows_learn/scripts/so101_reactive_execution/nominal_failures.py 
     --out runs/reactive_execution/nominal-failures --video
 ```
 
+### Pouring when ice displaces water in the glass (2026-12-29)
+
+The intended disturbance is a sudden loss of **receiving capacity**. The wrist follows
+the same plan with and without ice. Both nominal runs dispense 152.1 mL from a pitcher
+initially holding 200 mL. The glass holds 161.4 mL. In the second run a 31 mm cube
+lodged in a separate pocket at the lip drops when the measured tilt crosses 66°.
+The ice has no effect on the liquid leaving the pitcher.
+
+| Trial | Water retained | Space left at rest | Spill |
+|---|---:|---:|---:|
+| Water alone | 152.1 mL | 9.3 mL | 0 mL |
+| Ice, unchanged plan | 134.0 mL | 0.1 mL | 18.1 mL |
+| Ice, scripted wrist reversal 110 ms after immersion | 129.8 mL | 4.3 mL | 0 mL |
+
+Immersion begins at 5.49 s. The cube briefly displaces 29.8 mL and settles at 27.3 mL.
+Overflow starts at 5.91 s, but waiting 420 ms to act is too late. In a delay sweep the
+same scripted reversal prevented overflow at 150 ms and spilled 0.59 mL at 170 ms.
+At the filmed command time, 6.3 mL is already in flight. The script takes the first
+immersion sample from the baseline, rounds up to a 50 Hz tick and adds a test delay.
+It replays the same prefix and decreases only the wrist roll target by 0.045 rad per tick
+until upright. This tests physical feasibility under the assumptions below. There is
+no trained detector or controller here.
+
+MuJoCo simulates the arm at 400 Hz. A one-way volume model uses its measured pose.
+The pitcher is rigidly mounted and contributes no payload torque. A horizontal cut
+through a tilted cylinder estimates retained volume. Excess drains with a 90 ms time
+constant and travels ballistically. The cube falls vertically with approximate drag and
+buoyancy. The glass has a flat free surface. The drawn rivulets illustrate measured
+overflow. This omits slosh, splash, changing grip loads and real ice release mechanics.
+The timing window is specific to these assumptions. For a learned test, vary the
+release angle, cube size and fill, including cases where the cube stays lodged.
+
+Run from the repo root. Omit `--video` for just the delay sweep and traces.
+
+```sh
+uv run python elbows_learn/scripts/so101_reactive_execution/pour.py \
+    --out runs/reactive_execution/ice-pour --video
+```
+
 ### Generalisation across task combinations (2026-12-29)
 
 **Target.** One fast policy should handle every feasible combination of a nominal plan and an independent

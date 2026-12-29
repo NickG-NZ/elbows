@@ -141,9 +141,8 @@ def layout(task, views, signals, metrics, step, slow):
     return image
 
 
-def encode(path, task, timeline, frames, traces, metrics):
-    signals = [signal(task, data) for data in traces]
-    writer = imageio_ffmpeg.write_frames(
+def movie_writer(path: Path):
+    return imageio_ffmpeg.write_frames(
         str(path),
         (WIDTH, HEIGHT),
         fps=FPS,
@@ -152,6 +151,11 @@ def encode(path, task, timeline, frames, traces, metrics):
         quality=None,
         output_params=["-crf", "17", "-preset", "fast", "-movflags", "+faststart"],
     )
+
+
+def encode(path, task, timeline, frames, traces, metrics):
+    signals = [signal(task, data) for data in traces]
+    writer = movie_writer(path)
     writer.send(None)
     try:
         for idx, (step, slow) in enumerate(timeline.items()):
