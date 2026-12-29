@@ -85,7 +85,27 @@ ACTION_DIM = 6
 CONTROL_HZ = 50
 RIGHT_SHAPES = ("cylinder", "box", "cup", "mug", "bottle")
 CYLINDER, BOX, CUP, MUG, BOTTLE = range(len(RIGHT_SHAPES))
-RIGHT_BODIES = ("object", "object_box", "object_cup", "object_mug", "object_bottle")
+RIGHT_BODIES = (
+    "object",
+    "object_box",
+    "object_cup",
+    "object_cup_short_wide",
+    "object_cup_short_thin",
+    "object_mug",
+    "object_mug_short_wide",
+    "object_mug_short_thin",
+    "object_bottle",
+    "object_bottle_short_wide",
+    "object_bottle_short_thin",
+)
+SHAPE_BODY_IDS: dict[int, tuple[int, ...]] = {
+    CYLINDER: (0,),
+    BOX: (1,),
+    CUP: (2, 3, 4),
+    MUG: (5, 6, 7),
+    BOTTLE: (8, 9, 10),
+}
+BODY_TO_SHAPE: tuple[int, ...] = (CYLINDER, BOX, CUP, CUP, CUP, MUG, MUG, MUG, BOTTLE, BOTTLE, BOTTLE)
 RESIZABLE_BODIES = ("object", "object_box")
 
 SCENARIOS = ("tip", "wobble", "still", "fallen")
@@ -103,24 +123,19 @@ POLICY_DIM = 54
 # Critic adds exact object state (15) + half_extents (3) + mass (1) + shape_oh (5) + scenario_oh (4) = 28.
 PRIVILEGED_SIZE = 28
 
-# Compound bodies from righting_tabletop.xml:
-#   (half_extents, grasp_dims, total_mass, com_local_xz=(x_com, z_com), base_radius, base_bottom_z, I_cm_per_kg)
-# Exact COM & inertia from the XML geoms so tipping and wobble barriers match MuJoCo physics accurately.
-COMPOUND_SPECS: dict[
-    int,
-    tuple[
-        tuple[float, float, float],
-        tuple[float, float, float],
-        float,
-        tuple[float, float],
-        float,
-        float,
-        float,
-    ],
-] = {
-    CUP: ((0.023, 0.023, 0.055), (0.023, 0.0046, 0.0), 0.090, (0.0, -0.0238), 0.0220, -0.055, 0.00145),
-    MUG: ((0.022, 0.022, 0.050), (0.022, 0.0046, 0.0475), 0.111, (0.00616, -0.0183), 0.0210, -0.050, 0.00135),
-    BOTTLE: ((0.0235, 0.0235, 0.075), (0.0135, 0.0, 0.0), 0.095, (0.0, -0.0117), 0.0235, -0.075, 0.00190),
+# Compound bodies keyed by `body_idx` in `RIGHT_BODIES`:
+#   (half_extents, grasp_dims, total_mass, base_radius, handle_outer_r)
+# Exact COM, inertia, base bottom z, and support vertices are read directly from `sim.model` in `_ensure_compound_geom`.
+COMPOUND_SPECS: dict[int, tuple[tuple[float, float, float], tuple[float, float, float], float, float, float]] = {
+    2: ((0.0230, 0.0230, 0.055), (0.0230, 0.0046, 0.0), 0.090, 0.0230, 0.0),  # cup tall
+    3: ((0.0320, 0.0320, 0.032), (0.0320, 0.0044, 0.0), 0.087, 0.0320, 0.0),  # cup short+wide
+    4: ((0.0170, 0.0170, 0.029), (0.0170, 0.0038, 0.0), 0.055, 0.0170, 0.0),  # cup short+thin
+    5: ((0.0220, 0.0220, 0.050), (0.0220, 0.0046, 0.0475), 0.111, 0.0220, 0.0475),  # mug tall
+    6: ((0.0320, 0.0320, 0.038), (0.0320, 0.0046, 0.0585), 0.135, 0.0320, 0.0585),  # mug short+wide
+    7: ((0.0180, 0.0180, 0.031), (0.0180, 0.0040, 0.0395), 0.080, 0.0180, 0.0395),  # mug short+thin
+    8: ((0.0235, 0.0235, 0.075), (0.0135, 0.0, 0.0), 0.095, 0.0235, 0.0),  # bottle tall
+    9: ((0.0320, 0.0320, 0.046), (0.0140, 0.0, 0.0), 0.114, 0.0320, 0.0),  # bottle short+wide
+    10: ((0.0170, 0.0170, 0.042), (0.0100, 0.0, 0.0), 0.055, 0.0170, 0.0),  # bottle short+thin
 }
 
 DEFAULT_RANDOMISATION = RandomisationConfig(
@@ -175,14 +190,14 @@ class CatchRightingConfig:
     # Fallen spawns (matching so101-righting).
     fallen_distance: tuple[float, float] = (0.16, 0.27)
     fallen_bearing_deg: float = 42.0
-    # Resizable cylinder & box geometry (matching so101-righting).
-    cyl_radius: tuple[float, float] = (0.0115, 0.0155)
-    cyl_half_height: tuple[float, float] = (0.055, 0.100)
+    # Resizable cylinder & box geometry: covers short+thin, short+wide, medium, and tall proportions.
+    cyl_radius: tuple[float, float] = (0.0080, 0.0220)
+    cyl_half_height: tuple[float, float] = (0.0250, 0.1000)
     cyl_hollowness: tuple[float, float] = (0.0, 1.0)
-    box_half_width: tuple[float, float] = (0.0120, 0.0165)
-    box_half_height: tuple[float, float] = (0.055, 0.100)
-    min_aspect: float = 3.2
-    mass_range: tuple[float, float] = (0.045, 0.160)
+    box_half_width: tuple[float, float] = (0.0085, 0.0215)
+    box_half_height: tuple[float, float] = (0.0260, 0.1000)
+    min_aspect: float = 1.35
+    mass_range: tuple[float, float] = (0.025, 0.220)
     start_noise: float = 0.08
 
 
@@ -229,6 +244,7 @@ class CatchRightingTask(So101CatchRoll):
         super().bind(num_envs, device)
         self.scenario = torch.zeros(num_envs, dtype=torch.long, device=device)
         self.shape = torch.zeros(num_envs, dtype=torch.long, device=device)
+        self.body_idx = torch.zeros(num_envs, dtype=torch.long, device=device)
         self.half_extents = torch.full((num_envs, 3), 0.02, device=device)
         self.grasp_dims = torch.zeros(num_envs, 3, device=device)
         self.mass = torch.full((num_envs,), 0.09, device=device)
@@ -253,8 +269,8 @@ class CatchRightingTask(So101CatchRoll):
         out: dict[int, dict[str, Tensor | float]] = {}
         theta24 = np.linspace(0.0, 2.0 * math.pi, 24, endpoint=False)
         rot = np.empty(9)
-        for kind in (CUP, MUG, BOTTLE):
-            bid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, RIGHT_BODIES[kind])
+        for bidx in COMPOUND_SPECS:
+            bid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, RIGHT_BODIES[bidx])
             pts: list[np.ndarray] = []
             for g in range(m.ngeom):
                 if int(m.geom_bodyid[g]) != bid or int(m.geom_contype[g]) == 0:
@@ -279,7 +295,7 @@ class CatchRightingTask(So101CatchRoll):
             mass_val = float(m.body_mass[bid])
             ipos = m.body_ipos[bid]
             i_cm = float(max(m.body_inertia[bid][0], m.body_inertia[bid][1]) / max(mass_val, 1e-6))
-            out[kind] = {
+            out[bidx] = {
                 "bottom_xy": torch.as_tensor(bottom_xy, dtype=torch.float32),
                 "z_bot": z_bot,
                 "x_com": float(ipos[0]),
@@ -348,7 +364,7 @@ class CatchRightingTask(So101CatchRoll):
 
     def object_state(self, sim: Sim) -> Tensor:
         states = torch.stack([self._read_body_state(sim, body) for body in RIGHT_BODIES])
-        return states[self.shape, self.all_envs]
+        return states[self.body_idx, self.all_envs]
 
     def advance(self, sim: Sim) -> None:
         if len(self.object_history) > 1:
@@ -382,22 +398,34 @@ class CatchRightingTask(So101CatchRoll):
         sh_weights = torch.tensor([cfg.shape_weights.get(s, 0.0) for s in RIGHT_SHAPES], dtype=torch.float64)
         scenario = torch.multinomial(sc_weights, n, replacement=True, generator=rng)
         shape = torch.multinomial(sh_weights, n, replacement=True, generator=rng)
+        body_idx = torch.zeros(n, dtype=torch.long)
+        for sh_kind, variants in SHAPE_BODY_IDS.items():
+            sh_mask = (shape == sh_kind).nonzero().squeeze(-1)
+            if len(sh_mask) == 0:
+                continue
+            if len(variants) == 1:
+                body_idx[sh_mask] = variants[0]
+            else:
+                pick = torch.randint(0, len(variants), (len(sh_mask),), generator=rng)
+                body_idx[sh_mask] = torch.tensor(variants, dtype=torch.long)[pick]
 
         half_extents = torch.zeros(n, 3)
         grasp_dims = torch.zeros(n, 3)
         mass = torch.zeros(n)
         state = torch.zeros(n, 13)
 
-        for kind in range(len(RIGHT_SHAPES)):
-            group = (shape == kind).nonzero().squeeze(-1)
+        for bidx in range(len(RIGHT_BODIES)):
+            group = (body_idx == bidx).nonzero().squeeze(-1)
             if len(group) == 0:
                 continue
+            kind = BODY_TO_SHAPE[bidx]
             m = len(group)
             u = uniform_sampler(rng, m)
             ids = env_ids[group.to(env_ids.device)]
             sc_g = scenario[group]
+            handle_outer_r = 0.0
 
-            # 1) Geometry, mass, COM and pivot-radius properties for this shape family.
+            # 1) Geometry, mass, COM and pivot-radius properties for this body variant.
             if kind == CYLINDER:
                 r = u(cfg.cyl_radius)
                 hz = torch.maximum(u(cfg.cyl_half_height), cfg.min_aspect * r)
@@ -422,16 +450,15 @@ class CatchRightingTask(So101CatchRoll):
                 size_g = torch.stack([wx, wy, hz], dim=-1)
                 sim.set_body_size_and_mass("object_box", ids, size_g.to(sim.device), mass_g.to(sim.device))
                 he_g = size_g
-                # Overwritten below for fallen boxes based on resting face.
                 gd_g = torch.stack([wy, torch.zeros(m), torch.zeros(m)], dim=-1)
-                base_r = wx  # tips over +x face edge
+                base_r = wx
                 z_bot = -hz
                 x_com = torch.zeros(m)
                 z_com = torch.zeros(m)
                 i_cm = (4.0 * wx**2 + 4.0 * hz**2) / 12.0
             else:
-                he_val, gd_val, mass_val, _, br, _, _ = COMPOUND_SPECS[kind]
-                cg = self._ensure_compound_geom(sim)[kind]
+                he_val, gd_val, mass_val, br, handle_outer_r = COMPOUND_SPECS[bidx]
+                cg = self._ensure_compound_geom(sim)[bidx]
                 he_g = torch.tensor(he_val).expand(m, 3).clone()
                 gd_g = torch.tensor(gd_val).expand(m, 3).clone()
                 mass_g = torch.full((m,), mass_val)
@@ -457,18 +484,14 @@ class CatchRightingTask(So101CatchRoll):
                 spread = math.pi - math.radians(cfg.tip_away_cone_deg)
                 heading = toward_base + us((-spread, spread))
 
-                # Body yaw relative to fall heading:
-                # - cup & bottle: random yaw across full circle.
-                # - mug: handle points sideways or away from fall direction ([70 deg, 290 deg]) so the D-handle
-                #   doesn't act as a kickstand propping a tipping mug back up.
                 body_yaw_offset = torch.zeros(ms)
                 if kind in (CUP, BOTTLE):
                     body_yaw_offset = us((-math.pi, math.pi))
                 elif kind == MUG:
-                    body_yaw_offset = us((math.radians(70.0), math.radians(290.0)))
+                    body_yaw_offset = us((math.radians(90.0), math.radians(270.0)))
 
-                if kind in (CUP, MUG, BOTTLE):
-                    bxy = self._ensure_compound_geom(sim)[kind]["bottom_xy"]
+                if bidx in COMPOUND_SPECS:
+                    bxy = self._ensure_compound_geom(sim)[bidx]["bottom_xy"]
                     assert isinstance(bxy, Tensor)
                     alpha = -body_yaw_offset
                     eff_base_r = (bxy[None, :, 0] * alpha[:, None].cos() + bxy[None, :, 1] * alpha[:, None].sin()).amax(
@@ -477,7 +500,6 @@ class CatchRightingTask(So101CatchRoll):
                 else:
                     eff_base_r = base_r[sm_idx]
 
-                # Distance from pivot edge along -heading to COM in horizontal plane, and COM height above base.
                 com_along_fall = x_com[sm_idx] * body_yaw_offset.cos()
                 lever_horiz = (eff_base_r - com_along_fall).clamp(min=0.006)
                 h_com = (z_com[sm_idx] - z_bot[sm_idx]).clamp(min=0.01)
@@ -540,14 +562,14 @@ class CatchRightingTask(So101CatchRoll):
                 elif kind == MUG:
                     max_roll = math.radians(115.0)
                     roll = uf((-max_roll, max_roll))
-                    handle_drop = (-0.0475 * roll.cos()).clamp(min=0.0)
+                    handle_drop = (-handle_outer_r * roll.cos()).clamp(min=0.0)
                     z_rest = torch.maximum(he_g[fm_idx, 0], handle_drop) + 0.001
                     state_g[fm_idx] = _lying_state(xy_f, head_f, roll, z_rest)
                 else:
                     state_g[fm_idx] = _lying_state(xy_f, head_f, uf((-math.pi, math.pi)), he_g[fm_idx, 0] + 0.0005)
 
             state[group] = state_g
-            self._write_body_state(sim, RIGHT_BODIES[kind], ids, state_g)
+            self._write_body_state(sim, RIGHT_BODIES[bidx], ids, state_g)
 
         self.object_shape[env_ids] = torch.stack([half_extents[:, 0], half_extents[:, 2], mass], dim=-1).to(self.device)
         self._start_arm(sim, env_ids, rng)
@@ -573,6 +595,7 @@ class CatchRightingTask(So101CatchRoll):
 
         self.scenario[env_ids] = scenario.to(self.device)
         self.shape[env_ids] = shape.to(self.device)
+        self.body_idx[env_ids] = body_idx.to(self.device)
         self.half_extents[env_ids] = half_extents.to(self.device)
         self.grasp_dims[env_ids] = grasp_dims.to(self.device)
         self.mass[env_ids] = mass.to(self.device)
@@ -911,6 +934,7 @@ def reset_and_record(env: TaskEnv, seed: int) -> tuple[dict[str, Tensor], dict[s
     snapshot: dict[str, Tensor | None] = {
         "scenario": task.scenario.detach().cpu().clone(),
         "shape": task.shape.detach().cpu().clone(),
+        "body_idx": task.body_idx.detach().cpu().clone(),
         "half_extents": task.half_extents.detach().cpu().clone(),
         "grasp_dims": task.grasp_dims.detach().cpu().clone(),
         "mass": task.mass.detach().cpu().clone(),
@@ -942,12 +966,15 @@ def extract_episode_config(
 ) -> dict:
     sc_idx = int(snapshot["scenario"][env_id].item())  # type: ignore[index]
     sh_idx = int(snapshot["shape"][env_id].item())  # type: ignore[index]
+    b_idx = int(snapshot["body_idx"][env_id].item())  # type: ignore[index]
     cfg: dict = {
         "env_id": int(env_id),
         "scenario": sc_idx,
         "scenario_name": SCENARIOS[sc_idx],
         "shape": sh_idx,
         "shape_name": RIGHT_SHAPES[sh_idx],
+        "body_idx": b_idx,
+        "body_name": RIGHT_BODIES[b_idx],
         "half_extents": [float(v) for v in snapshot["half_extents"][env_id].tolist()],  # type: ignore[index]
         "grasp_dims": [float(v) for v in snapshot["grasp_dims"][env_id].tolist()],  # type: ignore[index]
         "mass": float(snapshot["mass"][env_id].item()),  # type: ignore[index]
@@ -986,6 +1013,9 @@ def apply_episode_configs(env: TaskEnv, configs: list[dict]) -> dict[str, Tensor
 
     scenario = torch.tensor([int(c["scenario"]) for c in configs], dtype=torch.long)
     shape = torch.tensor([int(c["shape"]) for c in configs], dtype=torch.long)
+    body_idx = torch.tensor(
+        [int(c.get("body_idx", SHAPE_BODY_IDS[int(c["shape"])][0])) for c in configs], dtype=torch.long
+    )
     half_extents = torch.tensor([c["half_extents"] for c in configs], dtype=torch.float32)
     grasp_dims = torch.tensor([c["grasp_dims"] for c in configs], dtype=torch.float32)
     mass = torch.tensor([float(c["mass"]) for c in configs], dtype=torch.float32)
@@ -993,10 +1023,11 @@ def apply_episode_configs(env: TaskEnv, configs: list[dict]) -> dict[str, Tensor
     obj_state = torch.tensor([c["object_state"] for c in configs], dtype=torch.float32)
     joint_pos = torch.tensor([c["joint_pos"] for c in configs], dtype=torch.float32)
 
-    for kind in range(len(RIGHT_SHAPES)):
-        group = (shape == kind).nonzero().squeeze(-1)
+    for bidx in range(len(RIGHT_BODIES)):
+        group = (body_idx == bidx).nonzero().squeeze(-1)
         if len(group) == 0:
             continue
+        kind = BODY_TO_SHAPE[bidx]
         ids = env_ids[group.to(env.device)]
         if kind == CYLINDER:
             size_g = torch.stack([half_extents[group, 0], half_extents[group, 2], torch.zeros(len(group))], dim=-1)
@@ -1007,7 +1038,7 @@ def apply_episode_configs(env: TaskEnv, configs: list[dict]) -> dict[str, Tensor
             sim.set_body_size_and_mass(
                 "object_box", ids, half_extents[group].to(sim.device), mass[group].to(sim.device)
             )
-        task._write_body_state(sim, RIGHT_BODIES[kind], ids, obj_state[group])
+        task._write_body_state(sim, RIGHT_BODIES[bidx], ids, obj_state[group])
 
     task.object_shape[env_ids] = torch.stack([half_extents[:, 0], half_extents[:, 2], mass], dim=-1).to(task.device)
     q = joint_pos.to(sim.device)
@@ -1061,6 +1092,7 @@ def apply_episode_configs(env: TaskEnv, configs: list[dict]) -> dict[str, Tensor
 
     task.scenario[env_ids] = scenario.to(task.device)
     task.shape[env_ids] = shape.to(task.device)
+    task.body_idx[env_ids] = body_idx.to(task.device)
     task.half_extents[env_ids] = half_extents.to(task.device)
     task.grasp_dims[env_ids] = grasp_dims.to(task.device)
     task.mass[env_ids] = mass.to(task.device)

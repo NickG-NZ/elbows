@@ -29,12 +29,7 @@ def _label_for(cfg: dict) -> str:
     tag = {"tip_caught": "CATCH", "tip_recovered": "RECOVER", "wobble": "WOBBLE", "still": "STILL"}.get(bucket, bucket)
     name = cfg["shape_name"]
     hx, hy, hz = cfg["half_extents"]
-    if name == "cylinder":
-        dims = f" {200 * hz:.0f}x{200 * hx:.1f}cm"
-    elif name == "box":
-        dims = f" {200 * hz:.0f}x{200 * max(hx, hy):.1f}cm"
-    else:
-        dims = ""
+    dims = f" {200 * hz:.0f}x{200 * max(hx, hy):.1f}cm"
     return f"{tag}: {name}{dims}"
 
 

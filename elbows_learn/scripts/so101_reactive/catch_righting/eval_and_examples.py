@@ -50,17 +50,28 @@ def _pick_examples(
         counts[bucket_name] = {}
         for sh_idx, sh_name in enumerate(cr_task.RIGHT_SHAPES):
             cands = (bmask & (shape == sh_idx)).nonzero().squeeze(-1).tolist()
-            if sh_idx in (cr_task.CYLINDER, cr_task.BOX):
+            variants = cr_task.SHAPE_BODY_IDS[sh_idx]
+            if len(variants) > 1 and per_bucket >= len(variants):
+                body_idx_t = snapshot["body_idx"]
+                assert body_idx_t is not None
+                chosen: list[int] = []
+                for v in variants:
+                    vcands = [i for i in cands if int(body_idx_t[i].item()) == v]
+                    if vcands:
+                        vcands.sort(key=lambda i: (math.atan2(float(obj_state[i, 1]), float(obj_state[i, 0])), i))
+                        chosen.append(vcands[len(vcands) // 2])
+                if len(chosen) < per_bucket:
+                    rem = [i for i in cands if i not in chosen]
+                    chosen.extend(rem[: per_bucket - len(chosen)])
+            else:
                 cands.sort(key=lambda i: (float(half_extents[i, 2]), float(half_extents[i, 0]), i))
-            else:
-                cands.sort(key=lambda i: (math.atan2(float(obj_state[i, 1]), float(obj_state[i, 0])), i))
-            if len(cands) <= per_bucket:
-                chosen = cands
-            elif per_bucket <= 1:
-                chosen = cands[:per_bucket]
-            else:
-                step = (len(cands) - 1) / (per_bucket - 1)
-                chosen = [cands[round(k * step)] for k in range(per_bucket)]
+                if len(cands) <= per_bucket:
+                    chosen = cands
+                elif per_bucket <= 1:
+                    chosen = cands[:per_bucket]
+                else:
+                    step = (len(cands) - 1) / (per_bucket - 1)
+                    chosen = [cands[round(k * step)] for k in range(per_bucket)]
             counts[bucket_name][sh_name] = len(chosen)
             for env_id in chosen:
                 ep_out = {

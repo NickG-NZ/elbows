@@ -506,9 +506,17 @@ def train(
                 actions_buf[t] = action
                 log_probs_buf[t] = dist.log_prob(action).sum(-1)
                 values_buf[t] = model.value(critic_obs, head_id)
-                # Anchor floor-recovery on unchanged shapes (cylinder, box, bottle); let cup/mug adapt freely to fixed walls.
-                unchanged_shape = (sh_id != cr_task.CUP) & (sh_id != cr_task.MUG)
-                is_floor_buf[t] = (env.task.ever_fell_flat & unchanged_shape).float()
+                # Anchor floor-recovery only on geometries inside afcae951's original training distribution
+                # (tall cylinder/box/bottle); let watertight cups/mugs and new short+wide / short+thin variants adapt freely.
+                b_idx = env.task.body_idx
+                hz_t = env.task.half_extents[:, 2]
+                r_t = env.task.half_extents[:, :2].amax(dim=-1)
+                orig_geom = (
+                    ((b_idx == 0) & (hz_t >= 0.050) & (r_t <= 0.0165))
+                    | ((b_idx == 1) & (hz_t >= 0.050) & (r_t <= 0.0165))
+                    | (b_idx == 8)
+                )
+                is_floor_buf[t] = (env.task.ever_fell_flat & orig_geom).float()
                 if ref_model is not None:
                     ref_act_buf[t] = ref_model.actor(ref_model.norm(aug))
 
