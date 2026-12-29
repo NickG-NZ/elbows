@@ -22,8 +22,10 @@ def schedule(fold: int, cycles: int) -> list[Pair]:
     return [variants[i % len(variants)] for i in range(cycles) for variants in groups.values()]
 
 
-def learner(actor: CompositionActor, cfg: PPOConfig) -> tuple[ActorCritic, torch.optim.Optimizer]:
-    model = ActorCritic(STATE_DIM, 6, hidden=cfg.hidden, init_log_std=cfg.init_log_std)
+def learner(
+    actor: CompositionActor, cfg: PPOConfig, *, obs_dim: int = STATE_DIM
+) -> tuple[ActorCritic, torch.optim.Optimizer]:
+    model = ActorCritic(obs_dim, 6, hidden=cfg.hidden, init_log_std=cfg.init_log_std)
     model.actor = actor
     model.norm = nn.Identity()  # The actor already contains the original tracker's fixed normalisation.
     model.log_std.requires_grad_(False)
@@ -68,13 +70,16 @@ def collect(
     reference: CompositionActor | None = None,
     handoff: int | None = None,
     simulate_fn: Callable = simulate,
+    obs_dim: int = STATE_DIM,
 ) -> tuple[Rollout, dict[str, Tensor]]:
     if pair not in matrix(fold, "train"):
         raise ValueError("Pair excluded from this training fold")
     batch = scenarios(pair, count, seed, overhead=overhead)
     steps, n, _ = batch[0].shape
     device = model.log_std.device
-    data = Rollout.allocate(steps, n, STATE_DIM, 6, device)
+    if obs_dim < STATE_DIM:
+        raise ValueError("The policy must retain the full composition observation")
+    data = Rollout.allocate(steps, n, obs_dim, 6, device)
     starts = torch.zeros_like(batch[1].tick)
     if handoff is not None:
         if reference is None:
@@ -86,6 +91,8 @@ def collect(
         starts_device = starts.to(device)
 
     def sample(tick: int, obs: Tensor) -> Tensor:
+        if obs_dim > STATE_DIM:
+            obs = nn.functional.pad(obs, (0, obs_dim - STATE_DIM))
         if handoff is not None and tick < first:
             return reference(obs)
         distribution = model.dist(obs)

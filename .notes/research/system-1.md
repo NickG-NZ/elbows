@@ -9,6 +9,201 @@ or maintain a desired state of the environment. It controls the whole arm and gr
 one reactive RL task and build toward four. Start with object state in simulation. Eventually train perception
 as part of the policy itself.
 
+### Shared controller capacity (2026-12-30)
+
+[Actor](../../elbows_learn/scripts/so101_reactive_execution/capacity_policy.py) ·
+[Data](../../elbows_learn/scripts/so101_reactive_execution/capacity_data.py) ·
+[Warm start](../../elbows_learn/scripts/so101_reactive_execution/capacity_fit.py) ·
+[PPO](../../elbows_learn/scripts/so101_reactive_execution/capacity_train.py) ·
+[Evaluation](../../elbows_learn/scripts/so101_reactive_execution/capacity_evaluate.py)
+
+**Question.** Can one larger feedback network learn the shutter response alongside general
+motion, pick and place, door opening and drawer opening? The first four plan
+families retain the original bracing and interception tests. The shutter is a fifth
+plan with its own paired descents. It does not add bracing or interception trials.
+Watch the [real-time comparison](../technical-report/reactive-manipulation/report.md#demonstration-3--can-one-controller-handle-all-five-plans) on the first test pull.
+
+**Architecture.** A single checkpoint serves all five families at 50 Hz. Keep the same
+pretrained tracker and its normalizer in each model. It encodes the 10-pose plan preview
+and 10-step proprioceptive history into separate 64-dimensional vectors and predicts six
+nominal actions. An environment MLP (321 → 128 → 128) processes 62 scene and goal values
+and 259 rail measurements. Absent fields are zero. The rail fields include displacement,
+speed and the latest 257 samples of running peak downward speed, scaled by five and clipped
+to ±3. This hand-designed feature retains evidence of a single descent. The actor
+uses no scripted trigger, temporal motor filter, scenario ID or teacher at inference.
+
+The motor MLP receives both tracker embeddings, the latest 18 proprioceptive values and
+the environment embedding. It corrects all six normalized commands, including the jaw.
+The three sizes vary depth as well as width. SiLU activations, observation semantics,
+the fixed 170,246-parameter tracker and the 128–128 critic architecture are common.
+Only the environment encoder and motor MLP update in the actor. Each model uses
+privileged simulator state. A plan, the objects present and which fields are nonzero
+can identify a task implicitly.
+
+| Size | Motor hidden layers | Trainable actor | Whole actor |
+|---|---|---:|---:|
+| Small | 256, 256, 128 | 227,590 | 397,836 |
+| Medium | 1024, 1024, 512, 512, 256 | 2,309,254 | 2,479,500 |
+| Large | 2048, 2048, 1024, 1024, 512, 512 | 8,755,590 | 8,925,836 |
+
+**Matched runs.** Use the existing fold 0 low-route data with 296 demonstrations
+including 21 active rescues. Reproduce the specialist's 15 successful pull pairs in
+live physics and record the full observation before each action. Fit the residual to
+these 326 episodes with roughly equal draws per family (box and cylinder sampled
+separately) and extra samples around interventions. Each model sees the same draws
+using a dedicated generator seeded at 141. Adam takes 8,000 steps with batches of
+505 and cosine decay from 0.0004 to 0.00001. Action supervision ends there.
+
+Each size runs on one Modal L4. PPO starts from reset and uses six cycles. Each cycle
+has six MuJoCo Warp batches of the original training combinations with 16 matched starts
+per variant, then one CPU MuJoCo batch of four ordinary and four soft-close pulls. The
+policy and PPO run on the GPU for both simulators. All models use seeds 60001–60036
+for the original tasks and 100000–100023 for the shutter. Reset the action RNG at
+each batch. The schedule covers all training combinations and rotates crossing types,
+payloads and fixture resistances. Keep the physical outcome rewards of each benchmark.
+The shutter reward scores closure, clean withdrawal, landing speed and load. The
+0.10 rad detour test is an evaluation criterion only.
+Use a fixed standard deviation of 0.003 in normalized actions, actor LR 1e-6, critic LR
+5e-4, γ = 1, λ = 0.997, eight minibatches and up to four epochs with a 0.015 KL target.
+Each model receives 2,064 simulated episodes and 1,575,312 control ticks. Only 48
+episodes and six updates train the shutter during PPO.
+
+**Evaluation.** For each warm start and final checkpoint, run deterministic CPU MuJoCo
+from reset. Use the same 48 pairs as the shutter specialist (41000–41047) and a
+previous evaluation split of the composition benchmark (70411, two starts per variant).
+Both are held out from training. Keep all episodes including failed pulls. A verified
+shutter save needs a successful catch, successful soft closure without rail contact or
+a deviation above 0.10 rad, and a replay of that soft trial's commands that strikes the
+ordinary sill above 0.06 m/s. The original tasks require both disturbed and still
+successes and failure to protect the object when replaying the still commands. Only
+eight of those 40 disturbed trials test held-out task combinations.
+
+**Results.** Counts below use the same cases in each column. All shutter counts are
+out of 48. A detour can be a large command deviation without any contact. In particular
+the final medium and large models left the soft rail alone but exceeded 0.10 rad on
+every soft run. The small model's 36 successful ordinary trials after PPO came with
+only one successful soft close.
+
+| Model | Caught | Above 10 N | Ordinary success | Soft success | Soft detour | Verified |
+|---|---:|---:|---:|---:|---:|---:|
+| Small warm | 42 | 21 | 23 | 1 | 48 | 0 |
+| Medium warm | 43 | 12 | 30 | 18 | 48 | 0 |
+| Large warm | 47 | 14 | 32 | 34 | 21 | 19 |
+| Small PPO | 48 | 12 | 36 | 1 | 48 | 0 |
+| Medium PPO | 0 | 1 | 2 | 47 | 48 | 0 |
+| Large PPO | 21 | 48 | 0 | 48 | 48 | 0 |
+
+The 5,159-parameter shutter specialist from the previous experiment verified 21/48.
+It had an explicit temporal structure for a single response and a different training
+budget. Treat this as a reference. The shared models compete with each other under a
+matched budget.
+
+| Model | Still nominal /40 | Both goals under disturbance /40 | Verified /40 | Unseen pairs /8 | Both goals on controls /110 | Delivered /60 | Unsafe release /60 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Small warm | 36 | 7 | 3 | 1 | 79 | 44 | 10 |
+| Medium warm | 35 | 10 | 5 | 0 | 89 | 47 | 13 |
+| Large warm | 39 | 11 | 7 | 2 | 96 | 51 | 7 |
+| Small PPO | 25 | 4 | 2 | 0 | 57 | 28 | 25 |
+| Medium PPO | 34 | 8 | 4 | 0 | 86 | 50 | 10 |
+| Large PPO | 38 | 11 | 7 | 2 | 95 | 49 | 11 |
+
+All seven verified diversions for the large warm start were interceptions. Three
+occurred during general motion, two during door opening and two during drawer opening.
+The latter two were on withheld combinations. None occurred while carrying a payload
+or when bracing a tipping object. The demonstrations contained just one active box
+rescue and no active cylinder-carry rescues. PPO preserved six of the seven verified
+diversions. On a diagonal crossing during door opening it lost one and gained one.
+
+**Where did the large actor regress?** On the first fast pull (41000), feeding both
+actors the warm trajectory's observations gave an RMS difference of 0.00219 in
+normalized action, with a maximum of 0.00752. In closed loop the commanded angles
+diverged by up to 0.555 rad. The warm and final actors first contacted the underside
+at 4.235 and 4.220 s, respectively. Peak loads were 5.92 and 117.00 N.
+
+For a [diagnostic](../../elbows_learn/scripts/so101_reactive_execution/capacity_handoff.py),
+switch once at the first observation of at least 112 mm travel, when a soft-close
+damper can engage. Both shutter types use the same rule. Carry the entire physical
+state and all observation history across the switch. Both variants reached the switch
+in every pair. This is an evaluation intervention. The trained actors have no switch.
+
+| Through the early pull | From 112 mm | Median peak load on fast rail | Fast pass | Soft pass | Soft detour | Verified |
+|---|---|---:|---:|---:|---:|---:|
+| Warm | Warm | 5.3 N | 32 | 34 | 21 | 19 |
+| Warm | PPO | 6.4 N | 30 | 44 | 35 | 10 |
+| PPO | Warm | 90.6 N | 1 | 48 | 48 | 0 |
+| PPO | PPO | 102.1 N | 0 | 48 | 48 | 0 |
+
+With PPO first and warm second, 31 of the 32 previously passing fast trials failed.
+With warm first and PPO second, 29 of those 32 trials still passed. The switch
+preserves the physical state and the history available to the network. This test
+cannot separate those effects.
+The late policy matters too. After a warm pull, switching to PPO increased the number
+of unnecessary soft-close detours from 21 to 35.
+
+**Decision.** Keep the large warm start as the multi-task baseline. One training
+seed and two starts per earlier variant are insufficient to establish a scaling
+law. The next test should isolate PPO drift on this actor. Compare updates from
+reset against a frozen warm prefix with progressively earlier handoffs. Only
+include actions sampled by the learner in the policy gradient. Check ordinary
+load, unnecessary detours and the earlier tasks on separate development starts
+after each cycle. Finish with a single actor from reset on fresh pairs. Keep the
+same training budget and outcome rewards for the two runs.
+
+**Cost.** One L4 per size. Timings cover the fit loop and the full PPO loop, including
+rollouts, simulation setup within the loop and updates. They exclude upload, download
+and job scheduling. Throughput counts all simulated control ticks. The last column is
+the number used by PPO after masking steps following an unsafe release. No simulations
+were flagged as failed.
+
+| Size | Fit s | PPO s | Of which updates s | Ticks/s | Unmasked ticks |
+|---|---:|---:|---:|---:|---:|
+| Small | 25.3 | 404.0 | 16.0 | 3,900 | 1,503,599 |
+| Medium | 28.7 | 401.8 | 26.2 | 3,920 | 1,519,447 |
+| Large | 48.8 | 452.4 | 60.7 | 3,482 | 1,510,157 |
+
+[Latency](../../elbows_learn/scripts/so101_reactive_execution/capacity_latency.py) on
+Apple M4, macOS, PyTorch 2.15, single CPU thread, batch one, 100 untimed forwards and
+1,000 timed forwards per actor. Times include the frozen tracker. None of the 6,000
+forwards exceeded the 20 ms budget for the whole 50 Hz tick.
+These figures omit sensing, observation assembly, vision,
+communication and actuators. Hardware timing is untested.
+
+| Size | Warm p50 ms | Warm p95 ms | Warm p99 ms | PPO p95 ms |
+|---|---:|---:|---:|---:|
+| Small | 0.149 | 0.156 | 0.163 | 0.150 |
+| Medium | 0.224 | 0.235 | 0.249 | 0.225 |
+| Large | 0.953 | 1.110 | 1.246 | 1.026 |
+
+**Run record.** [Fit on Modal](https://modal.com/apps/nick-3/main/ap-woLNEdoFvDCE8ktgvdAjPg)
+and [PPO on Modal](https://modal.com/apps/nick-3/main/ap-cD1Advt0hyFjFrVCIXGMuA).
+Volume `elbows-rl-runs`, directory `capacity/so101-width-1230a`. Local results are under
+`runs/reactive_execution/capacity/so101-width-1230a`. Each size has `warm.pt`, `final.pt`,
+`fit.json`, `ppo.json`, `train.jsonl`, paired results and summaries. The original run's
+nested config retained the default step budget and horizon. Use the top-level
+`total_steps` and the 42 batch records. The trainer now logs actual horizons.
+
+To fetch the original checkpoints use the original run directory and add `--fetch` to
+both Modal commands, omitting `--data`. To repeat training with the existing tracker
+and demonstrations, choose a fresh output name.
+
+```sh
+scripts=elbows_learn/scripts/so101_reactive_execution
+base=runs/reactive_execution
+out="$base/capacity/width-repeat"
+uv run --no-sync python "$scripts/capacity_data.py" "$base/capacity/width-demo.pt" \
+    --tracker runs/tracking/tracking-b394e7b-4k-s0-token-slow/policy_latest.pt \
+    --data "$base/composition/transfer/data" --examples "$base/cord-ppo/pilot/examples.pt"
+uv run --no-sync python elbows_learn/scripts/capacity_modal.py "$out" fit --data "$base/capacity/width-demo.pt"
+uv run --no-sync python elbows_learn/scripts/capacity_modal.py "$out" train
+for stage in warm final
+do
+    uv run --no-sync python "$scripts/capacity_evaluate.py" "$out" "$stage"
+    uv run --no-sync python "$scripts/capacity_latency.py" "$out" --stage "$stage"
+done
+uv run --no-sync python "$scripts/capacity_handoff.py" "$out" large
+uv run --no-sync python "$scripts/capacity_video.py" "$out" 41000
+```
+
 ### Failures caused by executing the nominal plan (2026-12-29)
 
 What happens when a reasonable command releases stored energy, removes support or exceeds

@@ -1,6 +1,6 @@
 # Reactive manipulation during nominal task execution
 
-*Technical report draft · SO-101 · 29 December 2026*
+*Technical report draft · SO-101 · 30 December 2026*
 
 Can a robot interrupt a task to protect an object, then finish what it started?
 We test this by giving one controller a motion plan and a separate goal for an
@@ -197,3 +197,71 @@ shows that a learned response can distinguish the two descents. It provides
 no evidence that PPO improved on the demonstrations. The thresholds are
 experimental criteria in simulation. The [experiment log](../../research/system-1.md#shutter-policy-pilot-2026-12-29)
 details the model, checks and timing sweep.
+
+## Demonstration 3 · Can one controller handle all five plans?
+
+[![Three controller sizes pull identical shutters. The large model withdraws for the soft close and supports the fast rail.](media/03-controller-capacity.jpg)](media/03-controller-capacity.mp4)
+
+**[Watch the three sizes before and after PPO](media/03-controller-capacity.mp4)** · 18.52 seconds · Real-time MuJoCo replay
+
+Watch the top right panel at 4.8 seconds. When the damper slows the rail, the large
+controller withdraws. Below it, the same controller catches the faster rail. The
+two smaller arms move under both rails. At 9.26 seconds the video repeats the
+experiment after reinforcement learning. The large controller's peak contact
+load on this pull rises from **5.9 N to 117 N**. The rail hits the sill at
+0.333 m/s, up from 0.027 m/s. This is the first evaluation pair, seed 41000.
+
+We trained each size on general motion, pick and place with two payload shapes,
+door opening, drawer opening and the shutter. At 50 Hz a frozen tracker encodes
+the plan and recent robot motion. A single learned network reads those features
+and privileged scene measurements, then corrects all six joint commands. The
+shutter input includes a history of peak downward speed. The controller receives
+no damper flag. The video counts the whole actor, including the 170,246 frozen
+parameters.
+
+Each actor saw the same 326 demonstrations, followed by 1,575,312 simulation steps
+of outcome-only PPO. Only 48 of the 2,064 PPO episodes involved shutters. We
+tested both checkpoints from reset on the same held-out starts.
+
+| Trainable parameters | Verified shutter saves /48, warm → PPO | Verified diversions on earlier tasks /40, warm → PPO | Warm forward time, p95 |
+|---|---:|---:|---:|
+| 228k | 0 → 0 | 3 → 2 | 0.156 ms |
+| 2.31M | 0 → 0 | 5 → 4 | 0.235 ms |
+| 8.76M | 19 → 0 | 7 → 7 | 1.110 ms |
+
+The distinction between catching and deciding when to catch matters. The small
+model after PPO caught all 48 fast rails, yet only one soft-close trial passed.
+The large warm start passed 32 fast and 34 soft descents. **19 pairs** passed
+the stricter test above. Its seven verified diversions on earlier tasks were
+interceptions during general motion, door opening and drawer opening. We saw
+no verified save while carrying an object or bracing a tipping object with
+that checkpoint.
+
+### Where did the large model lose the catch?
+
+After PPO, all 48 fast descents exceeded the 10 N simulation limit. The median
+peak load rose from 5.3 N to 102.1 N. We repeated each pair with one checkpoint
+controlling the approach and early pull, then switched to the other at 112 mm of
+travel, where the damper can first engage. The second checkpoint inherited the
+simulated robot’s state, action history and rail measurements. We used this
+switch only in the diagnostic.
+
+| Approach and pull | From 112 mm onward | Fast passes /48 | Median peak load on fast rail | Verified pairs /48 |
+|---|---|---:|---:|---:|
+| Warm | Warm | 32 | 5.3 N | 19 |
+| Warm | PPO | 30 | 6.4 N | 10 |
+| PPO | Warm | 1 | 90.6 N | 0 |
+| PPO | PPO | 0 | 102.1 N | 0 |
+
+**How the arm pulled the cord strongly affected whether it could catch the rail.**
+After a PPO approach and pull, even the original warm policy could rescue only
+one fast descent. The switch preserves both the physical state and sensor history,
+so this test cannot tell us which caused the difference. The later response also
+matters. Switching from warm to PPO after the pull increased unnecessary detours
+on soft closes from 21 to 35.
+
+These are single-seed results with privileged state. The timing measures one
+forward pass on an Apple M4 CPU, including the tracker and excluding observation
+assembly, perception and actuation. The [experiment log](../../research/system-1.md#shared-controller-capacity-2026-12-30)
+includes the training budget, full outcome counts, inference measurements and
+reproduction commands.

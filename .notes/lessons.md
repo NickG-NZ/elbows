@@ -2,6 +2,17 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-30 — Check the pull before debugging the catch
+
+The large shared actor lost all 19 verified shutter saves after PPO. On one
+pull the largest change in normalized action on identical observations was
+0.0075, yet the commands diverged by 0.56 rad in closed loop. Switching from
+the warm actor to PPO at 112 mm of rail travel yielded 30/48 fast passes.
+Reversing the order gave 1/48. The approach changes the state and sensor
+history inherited by the catch. Evaluate from reset and exchange checkpoints
+at a physical landmark to locate a regression. Keep matched quiet trials in
+the test. A good landing can hide an unnecessary intervention or a force spike.
+
 ## 2026-12-29 — Measure the catch as well as the landing
 
 The shutter reached the sill at 0.027 m/s with both an immediate catch and a catch
