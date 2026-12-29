@@ -909,30 +909,26 @@ def reset_and_record(env: TaskEnv, seed: int) -> tuple[dict[str, Tensor], dict[s
     finally:
         env.sim = raw_sim
     snapshot: dict[str, Tensor | None] = {
-        "scenario": task.scenario.detach().cpu().clone(),
-        "shape": task.shape.detach().cpu().clone(),
-        "half_extents": task.half_extents.detach().cpu().clone(),
-        "grasp_dims": task.grasp_dims.detach().cpu().clone(),
-        "mass": task.mass.detach().cpu().clone(),
-        "hollowness": recorder.hollowness.clone(),
-        "object_state": task.object_state(raw_sim).detach().cpu().clone(),
-        "joint_pos": raw_sim.joint_pos().detach().cpu().clone(),
-        "observed_half_extents": task.observed_half_extents.detach().cpu().clone(),
-        "observed_grasp_dims": task.observed_grasp_dims.detach().cpu().clone(),
-        "observed_mass": task.observed_mass.detach().cpu().clone(),
-        "observed_joint_offset": task.observed_joint_offset.detach().cpu().clone(),
-        "object_delay": task.object_delay.detach().cpu().clone(),
-        "action_delay": recorder.action_delay.clone() if recorder.action_delay is not None else None,
-        "servo_frequency_scale": (
-            recorder.servo_frequency_scale.clone() if recorder.servo_frequency_scale is not None else None
-        ),
-        "servo_damping_scale": (
-            recorder.servo_damping_scale.clone() if recorder.servo_damping_scale is not None else None
-        ),
-        "object_friction": recorder.object_friction.clone() if recorder.object_friction is not None else None,
-        "robot_friction": recorder.robot_friction.clone() if recorder.robot_friction is not None else None,
-        "gripper_timeconst": recorder.gripper_timeconst.clone() if recorder.gripper_timeconst is not None else None,
-        "contact_dampratio": recorder.contact_dampratio.clone() if recorder.contact_dampratio is not None else None,
+        "scenario": task.scenario.detach().cpu(),
+        "shape": task.shape.detach().cpu(),
+        "half_extents": task.half_extents.detach().cpu(),
+        "grasp_dims": task.grasp_dims.detach().cpu(),
+        "mass": task.mass.detach().cpu(),
+        "hollowness": recorder.hollowness,
+        "object_state": task.object_state(raw_sim).detach().cpu(),
+        "joint_pos": raw_sim.joint_pos().detach().cpu(),
+        "observed_half_extents": task.observed_half_extents.detach().cpu(),
+        "observed_grasp_dims": task.observed_grasp_dims.detach().cpu(),
+        "observed_mass": task.observed_mass.detach().cpu(),
+        "observed_joint_offset": task.observed_joint_offset.detach().cpu(),
+        "object_delay": task.object_delay.detach().cpu(),
+        "action_delay": recorder.action_delay,
+        "servo_frequency_scale": recorder.servo_frequency_scale,
+        "servo_damping_scale": recorder.servo_damping_scale,
+        "object_friction": recorder.object_friction,
+        "robot_friction": recorder.robot_friction,
+        "gripper_timeconst": recorder.gripper_timeconst,
+        "contact_dampratio": recorder.contact_dampratio,
     }
     return obs, snapshot
 
