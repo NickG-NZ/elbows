@@ -7,11 +7,11 @@ Real-time robot runtime in Rust. Design: [`docs/middleware.md`](../docs/middlewa
 | `rt-core` | Messages and topic declarations, monotonic time, `ClockTrigger`, RT thread setup, cycle stats |
 | `rt-node` | `Node`: the API every process uses for topics and services, on the robot (`Link::Local`) or off it (`Link::Remote`) |
 | `rt-ipc` | Backend: topics over iceoryx2 (zero-copy shared-memory pub/sub) |
-| `rt-devices` | Setup files, discovery, calibration files, device traits, drivers: `feetech` (serial servo bus), `uvc` (webcams) |
+| `rt-devices` | Setup files, discovery, calibration files, device traits, drivers: `feetech` (serial servo bus), `uvc` (webcams), `ldrobot` (2D lidars) |
 | `robotd` | The robot process: supervisor, RT loop, device threads |
 | `rt-net` | Backend: Zenoh services, node presence, topics that leave the host |
 | `robotctl` | Operator CLI: `status`/`enable`/`hold`/`stop` over Zenoh; `devices list`/`port`/`cameras`/`configure` |
-| `robotview` | Viewer node: the robot model posed at the measured joints, joint plots and cameras, in [Rerun](https://rerun.io) |
+| `robotview` | Viewer node: the robot model posed at the measured joints, joint plots, cameras and lidar scans, in [Rerun](https://rerun.io) |
 
 ```bash
 cd elbows_rt
@@ -55,11 +55,21 @@ its target too long faults: robotd holds where the arm is, then turns torque off
 Limits and checks are set in `[robotd.plan]` and `[robotd.safety]`. Keep the servos' power switch
 within reach: if robotd dies, the servos hold their last goal with torque on.
 
+**Lidar.** The `ldrobot` driver reads LDROBOT 2D lidars over a serial port (tested with the STL-19P, as in
+the D500 kit). It publishes each turn on `scan/<device>`: angle, range and intensity per point, and the
+rotation rate. `robotview` shows the scan coloured by intensity, with an arrow to the sensor's front. A rig
+with only sensors sets `joints = []` and needs no URDF; robotd then refuses `enable`. To run a lidar alone,
+from the repo root:
+
+```bash
+uv run robot-launch --setup hardware/setups/lidar
+```
+
 Policies in Python use the `elbows_rt` client (`elbows_rt/python/`). `uv run elbows-learn deploy RUN
 --target …` runs a trained `elbows_learn` policy on the robot, sending plans.
 
 `robotview --save FILE.rrd` records instead of opening the viewer; `--remote ENDPOINT` runs it from
-another machine (joints only: camera frames stay on the robot's host). Cameras (`driver = "uvc"`)
+another machine (joints only: camera frames and lidar scans stay on the robot's host). Cameras (`driver = "uvc"`)
 publish RGB frames on `camera/<device>`; on macOS the first run asks for camera permission for your
 terminal. RT scheduling settings go in the `[robotd]` table of the setup file; see `robotd/src/config.rs`.
 On macOS everything runs, without RT scheduling. iceoryx2's CLI (`cargo install iceoryx2-cli`, then
