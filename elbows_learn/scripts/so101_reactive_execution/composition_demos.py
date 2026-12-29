@@ -32,17 +32,21 @@ def accepted(pair: Pair, outcomes: dict[str, Tensor], replay_protected: Tensor) 
 
 
 @torch.no_grad()
-def collect_teacher(pair: Pair, seed: int, count: int, expert: nn.Module | None) -> tuple[dict, dict]:
+def collect_teacher(
+    pair: Pair, seed: int, count: int, expert: nn.Module | None, *, overhead: str | None = None
+) -> tuple[dict, dict]:
     if pair not in matrix(0, "train"):
         raise ValueError("Demonstrations are restricted to the training pairs of fold 0")
-    batch = scenarios(pair, count, seed)
+    if overhead and pair.payload != "cylinder":
+        raise ValueError("Only cylinder demonstrations use the overhead reference")
+    batch = scenarios(pair, count, seed, overhead=overhead)
     plan, trials, crossing = batch
     door = None
     if pair.task == "door":
         assert crossing is not None
         door = door_actions(plan[:, :count], trials.tick[:count], -crossing.delta[:count, 1].sign())
     if pair.payload == "cylinder":
-        reference = overhead_transfer(plan)
+        reference = plan if overhead else overhead_transfer(plan)
         controller = CarryPolicy(torch.zeros(plan.size(1), PARAMETERS), plan[0], torch.zeros(plan.size(1)))
     elif expert is None:
         raise ValueError("Expected a teacher for this task")
@@ -52,7 +56,7 @@ def collect_teacher(pair: Pair, seed: int, count: int, expert: nn.Module | None)
         if mapper is not None:
             command = controller.servo(reference[tick], obs[:, MOTION_DIM : MOTION_DIM + 6])
             # Restore the plan wrist roll as the open gripper withdraws.
-            if tick >= 629:
+            if not overhead and tick >= 629:
                 command[:, 4] = plan[-1, :, 4]
             action = mapper.action_of(command).clamp(-1, 1)
         else:
@@ -68,13 +72,19 @@ def collect_teacher(pair: Pair, seed: int, count: int, expert: nn.Module | None)
         return action
 
     with closing(world(1)) if pair.payload == "cylinder" else nullcontext() as mapper:
-        outcomes = run_policy(pair, batch, seed, record)
+        outcomes = run_policy(pair, batch, seed, record, perturb_carry=bool(overhead))
     replay_protected = torch.zeros(count, dtype=torch.bool)
     if outcomes["joint"][:count].any():
-        replay_protected = quiet_replay(pair, seed, samples[:, -count:, STATE_DIM:])
+        replay_protected = quiet_replay(
+            pair, seed, samples[:, -count:, STATE_DIM:], overhead=overhead, perturb_carry=bool(overhead)
+        )
 
     valid = accepted(pair, outcomes, replay_protected)
+    if overhead:
+        # This demonstrator only follows a plan. Never label an incidental block as a rescue.
+        valid[:count] = False
     row = dict(
+        overhead=overhead,
         **asdict(pair),
         seed=seed,
         count=count,
@@ -84,6 +94,7 @@ def collect_teacher(pair: Pair, seed: int, count: int, expert: nn.Module | None)
     )
     data = {
         "pair": asdict(pair),
+        "overhead": overhead,
         "seed": seed,
         "count": count,
         "indices": valid.nonzero().flatten(),
@@ -119,13 +130,24 @@ class Teacher(nn.Module):
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--tracker", type=Path, required=True)
-    parser.add_argument("--reach", type=Path, required=True)
-    parser.add_argument("--carry", type=Path, required=True)
+    parser.add_argument("--tracker", type=Path)
+    parser.add_argument("--reach", type=Path)
+    parser.add_argument("--carry", type=Path)
     parser.add_argument("--group", choices=("general", "door", "drawer", "box", "cylinder"), required=True)
+    parser.add_argument(
+        "--overhead", choices=("low", "high"), help="Use the perturbed overhead plan for cylinder controls"
+    )
     parser.add_argument("--seed", type=int, default=24000)
     parser.add_argument("--count", type=int, default=6)
     args = parser.parse_args()
+    if args.overhead and args.group != "cylinder":
+        parser.error("--overhead applies only to cylinder controls")
+    if args.group == "box" and not args.carry:
+        parser.error("Box demonstrations require --carry")
+    if args.group in ("door", "drawer", "general") and not args.tracker:
+        parser.error("This group requires --tracker")
+    if args.group == "general" and not args.reach:
+        parser.error("General interception requires --reach")
     torch.set_num_threads(1)
     args.out.mkdir(exist_ok=True, parents=True)
     for i, pair in enumerate(matrix(0, "train")):
@@ -135,7 +157,7 @@ def main() -> None:
         if path.exists():
             raise FileExistsError(path)
         expert = None if pair.payload == "cylinder" else Teacher(pair, args).eval()
-        data, row = collect_teacher(pair, args.seed + i, args.count, expert)
+        data, row = collect_teacher(pair, args.seed + i, args.count, expert, overhead=args.overhead)
         print(pair, row["kept"], "incidental", row["incidental"], flush=True)
         path.with_suffix(".json").write_text(json.dumps(row, indent=2) + "\n")
         torch.save(data, path)

@@ -60,19 +60,19 @@ class Inputs:
 class CompositionActor(nn.Module):
     """Preserve the pretrained motor at initialisation. A shared correction can move all six joints."""
 
-    def __init__(self, *, reach: bool = False):
+    def __init__(self, *, reach: bool = False, wide: bool = False):
         super().__init__()
         self.reach = reach
         self.norm = RunningNorm(TRACK_DIM)
         self.track = MotionActor(TRACK_DIM, MOTION_DIM, (256, 128), 6).requires_grad_(False)
         self.register_buffer("scale", torch.tensor([5.0] * 6 + [3.0] * 3 + [1.0] * 9 + [5.0] * 3 + [1.0]))
-        hidden = (256, 128) if reach else (128, 64)
+        hidden = (256, 128) if reach or wide else (128, 64)
         self.feedback = mlp(128 + 18 + STATE_DIM - TRACK_DIM, hidden, 6, 0.0, nn.SiLU)
 
     @classmethod
-    def from_tracker(cls, path: Path) -> "CompositionActor":
+    def from_tracker(cls, path: Path, *, wide: bool = False) -> "CompositionActor":
         source, _ = MLPPolicy.load(path)
-        actor = cls()
+        actor = cls(wide=wide)
         actor.track.load_state_dict(source.model.actor.state_dict())
         actor.norm.load_state_dict(source.model.norm.state_dict())
         return actor

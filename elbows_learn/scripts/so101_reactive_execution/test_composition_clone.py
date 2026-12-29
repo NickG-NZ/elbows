@@ -97,19 +97,23 @@ def test_replay_uses_still_commands_and_requires_nominal_completion(monkeypatch)
     count = 3
     actions = torch.linspace(-2, 2, 9)[:, None].expand(-1, 6)
 
-    def run(pair, batch, seed, act):
+    def run(pair, batch, seed, act, *, perturb_carry):
+        assert perturb_carry
         for tick in range(len(batch[0])):
             act(tick, actions)
         joint = torch.ones(9, dtype=torch.bool)
         joint[-1] = False
         return {"joint": joint}
 
-    def replay(pair, seed, quiet):
+    def replay(pair, seed, quiet, *, overhead, perturb_carry):
+        assert overhead == "high" and perturb_carry
         assert torch.equal(quiet, actions[-count:].clamp(-1, 1).expand_as(quiet))
         return torch.tensor([True, False, False])
 
     monkeypatch.setattr(composition_evaluate, "run_policy", run)
     monkeypatch.setattr(composition_evaluate, "quiet_replay", replay)
-    result = composition_evaluate.evaluate_pair(torch.nn.Identity(), pair, 117, count)
+    result = composition_evaluate.evaluate_pair(
+        torch.nn.Identity(), pair, 117, count, overhead="high", perturb_carry=True
+    )
     assert result["push"]["joint"].all()
     assert result["push"]["diversion_joint"].tolist() == [False, True, False]

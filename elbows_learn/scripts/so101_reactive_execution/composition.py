@@ -12,6 +12,7 @@ import torch
 from carry import HZ, PARAMETERS, SUBSTEPS, CarryPolicy, Trials, payload_outcomes, rollout, tip_outcomes, transfer
 from carry_crossing import CASES, EVENTS, Crossing, crossing_outcomes, crossing_scene, crossings, tabletop_scene
 from carry_search import launches
+from composition_cylinder import cylinder_plan
 from elbows_sim.core.sim import Sim
 from elbows_sim.tasks.so101_motions import FAMILIES, waypoints
 from torch import Tensor
@@ -162,11 +163,15 @@ def simulate(
         )
 
 
-def scenarios(pair: Pair, count: int, seed: int) -> tuple[Tensor, Trials, Crossing | None]:
+def scenarios(
+    pair: Pair, count: int, seed: int, *, overhead: str | None = None
+) -> tuple[Tensor, Trials, Crossing | None]:
     """Shared starts across nominal tasks. The same reference repeats across all matched controls."""
     if count < 1:
         raise ValueError("Expected at least one start")
     plan = nominal_plan(pair.task, count, 3 * seed)
+    if overhead and pair.payload == "cylinder":
+        plan = cylinder_plan(plan, overhead)
     # Launch while pulling or carrying, leaving time to finish after a diversion.
     tick = torch.randint(190, 251, (count,), generator=torch.Generator().manual_seed(3 * seed + 1))
     if pair.event == "tip":

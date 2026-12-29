@@ -2,6 +2,14 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-29 — Check existing skills after adding a new payload
+
+The wider shared clone fit the action labels more closely but delivered fewer boxes and
+cylinders on the development split. The smaller clone still passed the filmed door example
+while losing four other paired interceptions from the report. Replay the full paired set.
+Score pickup, unsupported release, delivery and the second object's outcome separately.
+An empty gripper can avoid a drop, and a successful transfer can still hit a passing object.
+
 ## 2026-12-29 — Replay quiet commands and perturb successful grasps
 
 The box teacher kept the post upright in seven strong trials. Replaying the matching still

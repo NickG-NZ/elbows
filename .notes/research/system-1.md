@@ -264,12 +264,6 @@ Unsafe releases fell from 30 to 15 for cylinders while rising from 3 to 18 for b
 Cylinder pickups fell from 29 to 12 and box deliveries fell from 27 to 11. Both clones
 made the same four verified diversions on the 32 strong trials. Only the first advanced to PPO.
 
-**Next experiment.** Keep the paired door rolls as a regression check. Collect varied,
-repeatable set-downs with verified support under pose and command perturbations. Test whether
-one policy can retain safe box delivery while learning cylinder transfer. Separately fill in
-door slides and carry interceptions, and test the missing combinations on fresh seeds before
-making a claim about unseen geometries.
-
 **Reproduction.** From the repository root with the local specialist checkpoints, use new
 output directories. The optional final commands reproduce the cylinder diagnostic.
 
@@ -301,6 +295,100 @@ uv run --no-sync python "$scripts/composition_demos.py" "$out/clean-mixed" \
 uv run --no-sync python "$scripts/composition_clone.py" "$out/clean-cylinder" \
     --data "$out/clean-mixed" --tracker "$tracker"
 uv run --no-sync python "$scripts/composition_evaluate.py" "$out/clean-cylinder" --clone --seed 6143
+```
+
+### Cylinder transfer and retention of existing skills (2026-12-29)
+
+**Question.** Can the same actor learn to deliver a cylindrical payload while keeping
+box delivery and goal-conditioned door interceptions? We tested two supplied overhead
+routes in place of a higher-level planner. Both preserve the initial pose, final pose,
+721 ticks, original pickup site, destination and scoring. Only the cylinder plan changes.
+Every disturbance and goal uses the same route. The high route lifts earlier and higher
+and tightens the grip. Both routes open the jaws wide and move the fixed finger aside
+before withdrawal. No route contains a rescue.
+
+**Data.** Added 36 successful low-route controls or 34 high-route controls to the same
+260 demonstrations on training combinations. Both datasets exclude all strong cylinder
+episodes. The original 21 verified rescues remain unchanged. At collection we independently
+offset each horizontal pickup coordinate uniformly within ±1 mm and add zero-mean Gaussian
+joint command noise with 1 mrad standard deviation at 50 Hz. We store the commanded action
+before noise. All matched controls and the still-command replay share the perturbations.
+The low route yielded no successful pass demonstrations. The high route yielded eight.
+
+**Comparison.** CPU MuJoCo, fold 0 training combinations only, seed 141, 10,000 cloning
+steps per variant, no additional PPO. The standard actor has 128–64 hidden units. The
+256–128 variant keeps the same observation clipping. Standard batches draw 39 examples
+from each of 13 groups. Family balancing draws 102 per family split across its groups.
+Rehearsal starts from the original clone, caches its actions on the old demonstration
+states and uses the new expert actions on cylinder states, with initial LR 0.0004 instead
+of 0.002. No teacher or switch runs at inference.
+
+The table counts **deliveries / unsafe releases** across all carry episodes for each
+payload, including controls. These are separate counts. A missed pickup can count toward
+neither. A delivery requires a supported landing at the target and a stable release.
+The full task also requires carrying at the disturbance, withdrawal and protection.
+Development uses seed 6143 with two starts per variant (30 episodes per payload).
+The stress test uses seed 62003 with four starts (60 per payload) and the same noise
+distribution as collection. Starts repeat across matched cases. The door column counts
+verified diversions on the six development interceptions.
+
+| Clone | Box, development | Cylinder, development | Door | Box, stress | Cylinder, stress |
+|---|---:|---:|---:|---:|---:|
+| Original | 27 / 3 | 0 / 30 | 3 | 49 / 11 | 0 / 56 |
+| Low | 25 / 5 | 24 / 6 | 1 | 47 / 12 | 18 / 34 |
+| Low, wide | 19 / 11 | 21 / 9 | 0 | 26 / 34 | 18 / 42 |
+| Low, family balancing | 21 / 9 | 15 / 14 | 3 | 33 / 27 | 29 / 28 |
+| Low, rehearsal | 21 / 9 | 8 / 16 | 3 | 43 / 17 | 21 / 27 |
+| High | 13 / 17 | 6 / 24 | 1 | 31 / 29 | 15 / 44 |
+| High, rehearsal | 17 / 12 | 0 / 18 | 4 | 20 / 39 | 0 / 27 |
+
+To isolate the effect of perturbations we also replayed the original and standard low
+clones on seed 62003 without noise or offsets. Both delivered 50/60 boxes with 10 unsafe
+releases. The original delivered 0/60 cylinders with 60 unsafe releases. The low clone
+delivered 40/60 with 19 unsafe releases. Its 16/16 still cylinder deliveries fell to
+7/16 with perturbations. Neither condition achieved a successful cylinder transfer
+and matching pass on any of the 12 pass trials. The original and low clones differ
+in both training data and nominal plan.
+
+On the report's 18 door starts, the standard low-route actor solved 5 paired interventions
+and all 18 passes. It retained the filmed trial. The original solved 9 pairs. No new actor
+made a verified diversion while carrying on either evaluation set. Keep the original
+reference checkpoint. The next experiment should address compatibility between clearance
+and stable grasping, then test recovery from small deviations in the learner's own states.
+
+**Reproduction.** Use the tracker, original data and original base clone above. The local
+experiment root is `runs/reactive_execution/composition/transfer`. The low and high data
+directories are `data` and `high-data`. Use fresh output directories when repeating.
+
+```sh
+base=runs/reactive_execution/composition/distill
+trial=runs/reactive_execution/composition/transfer
+for route in low high
+do
+    data="$trial/data"
+    if [ "$route" = high ]; then data="$trial/high-data"; fi
+    mkdir -p "$data"
+    cp "$base"/data/*.pt "$data/"
+    uv run --no-sync python "$scripts/composition_demos.py" "$data" --group cylinder \
+        --seed 29000 --count 6 --overhead "$route"
+    uv run --no-sync python "$scripts/composition_clone.py" "$trial/$route-retain" \
+        --data "$data" --retain "$base/base"
+done
+uv run --no-sync python "$scripts/composition_clone.py" "$trial/shared" --tracker "$tracker" --data "$trial/data"
+uv run --no-sync python "$scripts/composition_clone.py" "$trial/wide" --tracker "$tracker" --data "$trial/data" --wide
+uv run --no-sync python "$scripts/composition_clone.py" "$trial/balanced" --tracker "$tracker" --data "$trial/data" --balance-families
+uv run --no-sync python "$scripts/composition_clone.py" "$trial/high-shared" --tracker "$tracker" --data "$trial/high-data"
+for model in "$base/base" "$trial/shared" "$trial/wide" "$trial/balanced" "$trial/low-retain" "$trial/high-shared" "$trial/high-retain"
+do
+    uv run --no-sync python "$scripts/composition_evaluate.py" "$model" --clone --seed 6143
+    uv run --no-sync python "$scripts/composition_evaluate.py" "$model" --clone --seed 62003 --count 4 --perturb-carry
+done
+for model in "$base/base" "$trial/shared"
+do
+    uv run --no-sync python "$scripts/composition_evaluate.py" "$model" --clone --seed 62003 --count 4
+done
+uv run --no-sync python "$scripts/composition_evaluate.py" "$trial/shared" --clone --seed 70411
+uv run --no-sync python "$scripts/composition_evaluate.py" "$trial/shared" --clone --seed 81723 --count 4
 ```
 
 ### Transfer from free-space tracking to physical pulls (2026-12-29)

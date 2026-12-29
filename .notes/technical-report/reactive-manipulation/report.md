@@ -52,3 +52,39 @@ simulation. It leaves generalisation and the contribution of further RL open.
 *Trial record.* Fold 0, evaluation seed 70411, second of two straight-roll
 starts, final policy after PPO. See the [experiment notes and reproduction
 commands](../../research/system-1.md#shared-policy-with-a-demonstration-warm-start-2026-12-29).
+
+## Can the same policy carry a second payload shape?
+
+We changed the object in the gripper from a box to a short upright cylinder.
+The second object on the table could still tip, roll or slide. To test the
+role of the planner, we supplied a hand-designed overhead grasp and transfer
+for the cylinder and kept the original box plan. The overhead plan stays
+the same whether the controller should stop the moving object or let it pass.
+
+We added 36 successful cylinder transfers to the original 260 demonstrations
+and retrained the same 128–64 feedback network by behaviour cloning. Both
+policies below were evaluated before PPO. A delivery required the gripper
+to support the payload until it reached the table, release it in the target
+region and leave it there at rest. We scored the other object's safety separately.
+
+| Outcome | Original policy | Policy with overhead plan and demonstrations |
+|---|---:|---:|
+| Box deliveries | 50/60 | 50/60 |
+| Cylinder deliveries | 0/60 | 40/60 |
+| Box deliveries with perturbations | 49/60 | 47/60 |
+| Cylinder deliveries with perturbations | 0/60 | 18/60 |
+| Paired door interventions from Demonstration 1 | 9/18 | 5/18 |
+
+The same 60 episodes per payload were replayed with the pickup position
+offset by up to 1 mm along each horizontal axis and Gaussian noise with
+1 mrad standard deviation on each joint command. These episodes include
+matched controls and share starting conditions. The new policy made 19 unsafe
+releases of the cylinder without these perturbations and 34 with them.
+
+The policy delivered the cylinder on all 16 undisturbed trials without
+added noise. Yet it never completed a verified diversion while carrying,
+and it lost four previously successful door interventions. The plan and the
+demonstration set changed together, so this comparison measures their combined
+effect. The [full experiment](../../research/system-1.md#cylinder-transfer-and-retention-of-existing-skills-2026-12-29)
+also tests a higher route, a wider network, balanced sampling across tasks
+and rehearsal of the earlier policy’s actions.

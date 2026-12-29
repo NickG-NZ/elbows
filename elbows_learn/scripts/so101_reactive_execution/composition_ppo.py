@@ -60,11 +60,12 @@ def collect(
     count: int,
     *,
     fold: int,
+    overhead: str | None = None,
     resistance: float = 1.0,
 ) -> tuple[Rollout, dict[str, Tensor]]:
     if pair not in matrix(fold, "train"):
         raise ValueError("Pair excluded from this training fold")
-    batch = scenarios(pair, count, seed)
+    batch = scenarios(pair, count, seed, overhead=overhead)
     steps, n, _ = batch[0].shape
     data = Rollout.allocate(steps, n, STATE_DIM, 6, torch.device("cpu"))
 
@@ -89,18 +90,20 @@ def run_policy(
     seed: int,
     policy: Callable[[int, Tensor], Tensor],
     *,
+    perturb_carry: bool = False,
     resistance: float = 1.0,
 ) -> dict[str, Tensor]:
     """Apply the same action limits, initial states and sensors in training and evaluation."""
     plan, trials, crossing = batch
     n = plan.size(1)
     count = n // len(cases(pair))
+    perturbation = carry_noise(len(plan), count, n // count, seed) if perturb_carry and pair.payload else None
     fixture = pair.task in FIXTURES
     initial = None
     if fixture:
         rng = torch.Generator().manual_seed(1_000_000 + seed)
-        offset = 0.04 * torch.rand(count, 6, generator=rng) - 0.02
-        initial = plan[0] + offset.repeat(n // count, 1)
+        joint_offset = 0.04 * torch.rand(count, 6, generator=rng) - 0.02
+        initial = plan[0] + joint_offset.repeat(n // count, 1)
     inputs = Inputs(
         plan,
         size=crossing.size if crossing else (0.022, 0.15),
@@ -111,27 +114,47 @@ def run_policy(
     )
 
     def act(tick: int, sim: Sim, support: Tensor) -> tuple[Tensor, Tensor]:
+        if tick == 0 and perturbation is not None:
+            offset, _ = perturbation
+            block = sim.body_state("block").clone()
+            block[:, :2] += offset
+            sim.set_body_state("block", torch.arange(n), block)
         obs = inputs.observe(tick, sim, support)
         command = policy(tick, obs).clamp(-1, 1)
         inputs.carry.previous_action = command
+        if perturbation is not None:
+            _, noise = perturbation
+            command = sim.action_of(sim.target_of(command) + noise[tick]).clamp(-1, 1)
         return command, sim.target_of(command)[:, 0] - plan[tick, :, 0]
 
     log = simulate(pair, plan, trials, crossing, act, initial_joints=initial, resistance=resistance)
     return measure(pair, plan, trials, crossing, log)
 
 
+def carry_noise(steps: int, count: int, repeats: int, seed: int) -> tuple[Tensor, Tensor]:
+    """Match ±1 mm payload offsets and 1 mrad command noise across the intervention and controls."""
+    rng = torch.Generator().manual_seed(2_000_000 + seed)
+    offset = 0.001 * (2 * torch.rand(count, 2, generator=rng) - 1)
+    noise = 0.001 * torch.randn(steps, count, 6, generator=rng)
+    return offset.repeat(repeats, 1), noise.repeat(1, repeats, 1)
+
+
 def cases(pair: Pair) -> tuple[str, ...]:
     return TIP_CASES if pair.event == "tip" else CASES
 
 
-def quiet_replay(pair: Pair, seed: int, actions: Tensor) -> Tensor:
+def quiet_replay(
+    pair: Pair, seed: int, actions: Tensor, *, overhead: str | None = None, perturb_carry: bool = False
+) -> Tensor:
     """Replay each still world's exact commands with the strong disturbance restored."""
     count = actions.size(1)
 
     def playback(tick: int, obs: Tensor) -> Tensor:
         return actions[tick].repeat(len(cases(pair)), 1)
 
-    passive = run_policy(pair, scenarios(pair, count, seed), seed, playback)
+    passive = run_policy(
+        pair, scenarios(pair, count, seed, overhead=overhead), seed, playback, perturb_carry=perturb_carry
+    )
     return passive["protected"][:count]
 
 

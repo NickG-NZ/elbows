@@ -36,6 +36,8 @@ def main() -> None:
     torch.manual_seed(args.seed)
     groups = []
     demo_seeds = []
+    wide = False
+    overhead = None
     if args.fade < 0 or (args.fade and not args.warm):
         parser.error("A positive fade requires --warm")
     if args.warm:
@@ -43,11 +45,13 @@ def main() -> None:
         if args.fold != 0 or metadata["fold"] != args.fold:
             parser.error("This warm start requires fold 0")
         demo_seeds = sorted({v["seed"] for v in metadata["files"].values()})
-        actor = CompositionActor()
+        wide = metadata.get("wide", False)
+        overhead = metadata.get("overhead")
+        actor = CompositionActor(wide=wide)
         actor.load_state_dict(torch.load(args.warm / "warm.pt", map_location="cpu", weights_only=True))
         if args.fade:
             groups, data_info = demonstrations(Path(metadata["data"]), args.fold)
-            if data_info["files"] != metadata["files"]:
+            if data_info["files"] != metadata["files"] or data_info["overhead"] != overhead:
                 parser.error("The set of teacher trajectories has changed since cloning")
     else:
         actor = CompositionActor.from_reach(args.reach) if args.reach else CompositionActor.from_tracker(args.tracker)
@@ -61,7 +65,14 @@ def main() -> None:
     cfg = replace(configuration(args.lr, args.std, args.fade), total_steps=total)
     model, optimizer = learner(actor, cfg)
     args.out.mkdir(parents=True)
-    config = {**vars(args), "ppo": asdict(cfg), "steps_by_task": steps, "demo_seeds": demo_seeds}
+    config = {
+        **vars(args),
+        "ppo": asdict(cfg),
+        "steps_by_task": steps,
+        "demo_seeds": demo_seeds,
+        "wide": wide,
+        "overhead": overhead,
+    }
     config["ppo"]["rollout_steps"] = steps
     (args.out / "config.json").write_text(json.dumps(config, default=str, indent=2))
     torch.save(actor.state_dict(), args.out / "initial.pt")
@@ -71,7 +82,9 @@ def main() -> None:
             cycle = i // (len(batches) // args.cycles)
             resistance = (1, 4, 16)[min(cycle // 2, 2)] if pair.task in FIXTURES else 1
             seed = args.seed + i
-            data, metrics = collect(model, pair, seed, args.count, fold=args.fold, resistance=resistance)
+            data, metrics = collect(
+                model, pair, seed, args.count, fold=args.fold, resistance=resistance, overhead=overhead
+            )
             batch_cfg = replace(cfg, rollout_steps=steps[pair.task])
             stats = update(model, optimizer, data, batch_cfg, cfg.imitation_weight(i + 1), groups, rng)
             row = dict(
