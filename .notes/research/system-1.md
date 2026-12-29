@@ -13,8 +13,14 @@ as part of the policy itself.
 
 **Target.** One fast policy should handle every feasible combination of a nominal plan and an independent
 protection goal. It must know when to leave the plan, preserve any load, and resume to finish the job.
-Varying the payload and the object at risk are separate experiments. A different grasp on the same block
-doesn't establish either kind of generalisation.
+In the intended hierarchy, System 1 can adapt the nominal plan to the object's geometry by choosing
+a grasp, approach and path. The fast policy still has to execute those contacts and keep the load safe
+during a diversion. The current experiments use supplied plans in place of System 1.
+
+**All four reactive skills must generalise to unseen objects.** System 1 can specify which object to
+protect and the desired outcome. The fast policy must use live observations to decide whether, where
+and how to make contact before a new plan arrives. A successful grasp of a new payload tests a
+different capability from protecting an unfamiliar object.
 
 The target is **four nominal tasks × four reactive skills**. The shared-policy benchmark currently
 implements eight of the 16 combinations. Train and Hold out describe the fold 0 split. Planned cells
@@ -70,7 +76,19 @@ The [catch and righting task](../../elbows_learn/scripts/so101_reactive/catch_ri
 already has 11 body definitions across five families. Cylinders and boxes vary continuously.
 Cups, mugs and bottles each have three variants. Reuse these shapes for the shared policy and
 reserve distinct scanned objects for transfer tests. Split by object identity before varying
-appearance or starting pose. Test each object separately as the payload and as the object at risk.
+appearance or starting pose. Keep held-out identities out of demonstrations and checkpoint selection.
+
+**First transfer test.** Hold a working nominal plan and payload fixed. Vary the object at risk
+between familiar and unseen geometries for bracing, interception, catching and stabilisation.
+For example, keep the same drawer pull while swapping the tipping bottle. Pair a genuine tip
+with a self-recovering wobble for each bottle. Check unassisted outcomes first, since the same
+push can topple one bottle and leave another upright. Score protection, unnecessary interventions,
+load safety and nominal completion separately. Report new instances of familiar shapes separately
+from entirely unseen shape families.
+
+When the payload itself needs protection, use a suitable plan for each geometry and compare
+disturbed and undisturbed executions of that same plan. Verify clean execution before attributing
+a failure to the reactive skill. Test simultaneous novelty in the payload and a second object later.
 
 [XDen-1K-SIM](https://huggingface.co/datasets/viraatsworld/XDen-1K-SIM) provides MJCF, convex
 collision meshes and inertial properties estimated from [reconstructed X-ray density
