@@ -1,0 +1,15 @@
+# A lidar on its own, no robot: `uv run robot-launch --setup hardware/setups/lidar`. To put it on a robot, copy
+# its [devices.lidar] table into that robot's setup and add "lidar" to the setup's [robotd] devices.
+
+[robotd]
+name = "lidar"
+joints = []            # sensors only: robotd refuses enable
+devices = ["lidar"]
+
+[devices.lidar]        # LDROBOT STL-19P (D500 kit), on the kit's CP2102 USB serial adapter
+driver = "ldrobot"
+usb_serial = "0001"    # the CP2102's factory default, not unique: with another such adapter connected, use `port`
+
+[robotlog]
+output_dir = "recordings"
+topics = ["status"]    # scans aren't recorded yet

@@ -19,7 +19,9 @@ desk Mac since 2026-12-01:
   `driver`: `feetech` (position mode: goal = present before torque on, one SYNC WRITE of goals and
   one SYNC READ of position and speed per cycle, goals clamped inside the calibrated range, torque
   off when commanding stops; writes RAM settings at start, only checks EEPROM ones) and `uvc`
-  (webcams on their own threads, `camera/<device>`; local only, not bridged).
+  (webcams on their own threads, `camera/<device>`; local only, not bridged);
+  `ldrobot` (STL-19P lidar, `scan/<device>`, one message per turn; local only, not recorded by robotlog and
+  no Python subscriber yet). `hardware/setups/lidar` runs the lidar alone (`joints = []`).
 - `rt-collision`: capsule shapes per link placed by URDF kinematics, a bounding capsule per link,
   and the `Guard` robotd uses. No allocation after startup.
 - `robotd`: supervisor (services incl. `describe`, node presence, bridge, stall detection,

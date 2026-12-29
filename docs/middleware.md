@@ -189,6 +189,7 @@ sub.drain(|sample| est.update(sample))?;      // queues: every unread sample, in
 | Plan (policy → RT) | Latest | Only the newest matters; it is time-indexed |
 | Robot state (RT → policy, logger, viewer) | Latest by default | Policies/viewers take the newest; recorders request buffered delivery |
 | IMU / INS samples (driver → RT) | Queue (oldest dropped when full) | The estimator needs every sample in order |
+| Lidar scans (one message per turn) | Latest | Local only, like camera frames |
 | Camera frames | Latest, zero-copy | Large; stale frames are worthless |
 | Commands/events (enable, mode, stop request) | Queue, never silently dropped | Each one must be handled |
 | Telemetry, logs, cycle timing | Queue, overflow counted | Must never block the RT thread |
@@ -394,6 +395,10 @@ trait StreamDevice: Send {
   priority set in config. They stamp each sample with `CLOCK_MONOTONIC` at capture (or with the
   device's hardware timestamp, mapped to it) and publish. An INS can also provide the
   `DeviceTrigger`.
+- **Lidars (`ldrobot`)** are `StreamDevice`s on a serial port. Each turn is one `LaserScan` on
+  `scan/<device>`: angle, range and intensity per point, the rotation rate, and the time of the first
+  point, in the sensor's right-handed frame. Packets with a bad checksum are dropped, and so is the turn
+  they were part of. A rig with only sensors sets `joints = []`; robotd then refuses `enable`.
 - **Configuration** comes from the robot's `hardware/setups/<setup>/setup.toml` (one
   `[devices.<name>]` table per device), shared by `robotd`, `robotctl` and calibration tools. `rt-devices` finds a device's port from its
   USB serial number (`robotctl devices list/port`).

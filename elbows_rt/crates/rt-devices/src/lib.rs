@@ -8,6 +8,7 @@
 //! - [`interfaces`]: what cyclic devices exchange: per-joint state and command interfaces, sensors.
 //! - [`feetech`]: Feetech STS servos on a serial bus, position mode.
 //! - [`camera`]: USB webcams (UVC), publishing frames.
+//! - [`ldrobot`]: LDROBOT 2D lidars on a serial port, publishing scans.
 //! - [`open`]: build the driver a setup's device table names (its `driver` key).
 //!
 //! Two kinds of device, because they relate to the RT loop differently:
@@ -34,6 +35,7 @@ pub mod calibration;
 pub mod camera;
 pub mod feetech;
 pub mod interfaces;
+pub mod ldrobot;
 pub mod serial;
 pub mod serial_ports;
 pub mod setup;
@@ -99,9 +101,19 @@ pub trait CyclicDevice: Send {
     }
 }
 
+/// What a stream device publishes, and so on which topic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamKind {
+    /// Images on `camera/<device>`.
+    Camera,
+    /// Laser scans on `scan/<device>`.
+    Lidar,
+}
+
 /// A device that streams on its own thread and publishes what it reads.
 pub trait StreamDevice: Send {
     fn name(&self) -> &str;
+    fn kind(&self) -> StreamKind;
     /// Run until `stop` is set or the device fails. Called on the device's own thread, which may
     /// block on the device's fd; publishes through `node`, created on that thread. Stamp each sample
     /// with `CLOCK_MONOTONIC` at capture (or the device's hardware time mapped onto it).
@@ -119,7 +131,7 @@ pub trait StreamDevice: Send {
 pub enum Device {
     /// Exchanged in every RT cycle (motor buses).
     Cyclic(Box<dyn CyclicDevice>),
-    /// On its own thread, publishing (cameras).
+    /// On its own thread, publishing (cameras, lidars).
     Stream(Box<dyn StreamDevice>),
 }
 
@@ -136,7 +148,7 @@ pub enum OpenError {
 }
 
 /// Every `driver` a setup table can name.
-pub const DRIVERS: [&str; 2] = [feetech::DRIVER, camera::DRIVER];
+pub const DRIVERS: [&str; 3] = [feetech::DRIVER, camera::DRIVER, ldrobot::DRIVER];
 
 /// The driver for the setup's device table `name`, chosen by its `driver` key. A cyclic device's
 /// connection is opened here (e.g. its serial port; call `start` before use); a stream device opens
@@ -153,6 +165,7 @@ pub fn open(setup: &setup::Setup, name: &str) -> Result<Device, OpenError> {
             setup, name,
         )?))),
         camera::DRIVER => Ok(Device::Stream(Box::new(camera::Camera::open(setup, name)?))),
+        ldrobot::DRIVER => Ok(Device::Stream(Box::new(ldrobot::Lidar::open(setup, name)?))),
         other => Err(OpenError::Config {
             device: name.into(),
             msg: format!("no driver {other:?} (known: {DRIVERS:?})"),

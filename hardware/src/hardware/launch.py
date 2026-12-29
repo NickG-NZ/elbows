@@ -50,7 +50,9 @@ def runtime_binaries() -> dict[str, str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--setup", required=True, type=Path, help="rig directory or setup.toml")
-    parser.add_argument("--urdf", type=Path, help="viewer model (defaults to robotd.collision.urdf)")
+    parser.add_argument(
+        "--urdf", type=Path, help="viewer model (defaults to robotd.collision.urdf; not needed without joints)"
+    )
     args = parser.parse_args()
     setup = args.setup / "setup.toml" if args.setup.is_dir() else args.setup
     try:
@@ -59,10 +61,11 @@ def main() -> int:
         robot = daemon["name"]
         model = args.urdf
         if model is None:
-            if not (urdf := daemon.get("collision", {}).get("urdf")):
+            if urdf := daemon.get("collision", {}).get("urdf"):
+                model = setup.parent / urdf
+            elif daemon["joints"]:
                 parser.error("pass --urdf for a setup without robotd.collision.urdf")
-            model = setup.parent / urdf
-        if not model.is_file():
+        if model is not None and not model.is_file():
             parser.error(f"viewer model does not exist: {model}")
         binaries = runtime_binaries()
         robotd, robotlog, robotview = (binaries[name] for name in ("robotd", "robotlog", "robotview"))
@@ -101,7 +104,8 @@ def main() -> int:
                     print(f"{Path(child.args[0]).name} exited with status {code}", file=sys.stderr)
                     return code if code >= 0 else 128 - code
             if len(children) == 1 and ready.is_set():
-                for command in ([robotlog, "--setup", args.setup], [robotview, "--robot", robot, "--urdf", model]):
+                view = [robotview, "--robot", robot, *(["--urdf", model] if model else [])]
+                for command in ([robotlog, "--setup", args.setup], view):
                     children.append(subprocess.Popen(command, start_new_session=True))
             time.sleep(0.1)
         return 0

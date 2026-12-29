@@ -34,7 +34,7 @@ use rt_core::time::monotonic_ns;
 use rt_core::topics;
 
 use crate::setup::Setup;
-use crate::{DeviceError, OpenError, StreamDevice};
+use crate::{DeviceError, OpenError, StreamDevice, StreamKind};
 
 /// The `driver` of a webcam's setup table.
 pub const DRIVER: &str = "uvc";
@@ -209,6 +209,10 @@ impl Camera {
 impl StreamDevice for Camera {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn kind(&self) -> StreamKind {
+        StreamKind::Camera
     }
 
     fn run(

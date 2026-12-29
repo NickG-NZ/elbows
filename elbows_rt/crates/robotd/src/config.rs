@@ -2,7 +2,7 @@
 //! (`hardware/setups/<setup>/setup.toml`). Its `[devices.<name>]` tables belong to device drivers.
 //!
 //! The robot is described here, not in code: `joints` names its joints, in the order every message
-//! and plan uses (at most `rt_core::msgs::MAX_JOINTS`).
+//! and plan uses (at most `rt_core::msgs::MAX_JOINTS`; `joints = []` for a rig with only sensors).
 //!
 //! ```toml
 //! [robotd]
@@ -65,7 +65,7 @@ pub struct Config {
     /// The robot's name, which namespaces its topics and services. Tools given this setup use it;
     /// their `--robot` overrides it.
     pub name: Option<String>,
-    /// The robot's joints, in message order. Required.
+    /// The robot's joints, in message order. Required; explicitly empty for a rig with only sensors.
     pub joints: Vec<String>,
     /// Device tables (in the same setup file) whose drivers robotd runs in the RT loop. Together
     /// they must cover every joint. Empty: no hardware; robotd reports measured = commanded.
@@ -229,6 +229,17 @@ impl Config {
         let file: SetupFile =
             toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         let cfg = file.robotd.unwrap_or_default();
+        // Empty is a choice (only sensors); missing is a mistake.
+        let joints_given = text
+            .parse::<toml::Table>()
+            .is_ok_and(|t| t.get("robotd").is_some_and(|r| r.get("joints").is_some()));
+        if !joints_given {
+            return Err(format!(
+                "{}: robotd.joints: name the robot's joints, e.g. joints = [\"shoulder\", \"elbow\"] \
+                 (joints = [] for only sensors)",
+                path.display()
+            ));
+        }
         cfg.check()
             .map_err(|e| format!("{}: robotd.{e}", path.display()))?;
         Ok(cfg)
@@ -239,10 +250,8 @@ impl Config {
             check_robot_name(name).map_err(|e| format!("name: {e}"))?;
         }
         let n = self.joints.len();
-        if n == 0 || n > MAX_JOINTS {
-            return Err(format!(
-                "joints: name the robot's joints (1 to {MAX_JOINTS}), e.g. joints = [\"shoulder\", \"elbow\"]"
-            ));
+        if n > MAX_JOINTS {
+            return Err(format!("joints: at most {MAX_JOINTS}, not {n}"));
         }
         if let Some(dup) = self
             .joints
@@ -424,6 +433,13 @@ mod tests {
                 .unwrap_err()
                 .contains("joints")
         );
+        assert!(
+            load("nojoints", "[robotd]\nname = \"x\"\n")
+                .unwrap_err()
+                .contains("joints")
+        );
+        let sensors_only = load("sensors", "[robotd]\njoints = []\n").unwrap();
+        assert_eq!(sensors_only.plan_limits().n_joints, 0);
         assert!(
             load("dup", "[robotd]\njoints = [\"a\", \"a\"]\n")
                 .unwrap_err()

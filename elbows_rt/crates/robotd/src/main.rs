@@ -32,6 +32,7 @@ use rt_core::rt::{RT_STACK_BYTES, setup_current_thread};
 use rt_core::services::Description;
 use rt_core::spsc::channel;
 use rt_core::trigger::ClockTrigger;
+use rt_devices::StreamKind;
 use rt_node::{Link, Node};
 
 use crate::bridge::Bridge;
@@ -121,7 +122,15 @@ fn run() -> Result<(), String> {
         streams,
         observe_only,
     } = devices::open(&args.setup, &cfg.devices, &cfg.joints)?;
-    let cameras: Vec<String> = streams.iter().map(|s| s.name().to_string()).collect();
+    let streams_of = |kind: StreamKind| -> Vec<String> {
+        streams
+            .iter()
+            .filter(|s| s.kind() == kind)
+            .map(|s| s.name().to_string())
+            .collect()
+    };
+    let cameras = streams_of(StreamKind::Camera);
+    let lidars = streams_of(StreamKind::Lidar);
     let device_names: Vec<String> = devices
         .iter()
         .map(|d| d.device.name().to_string())
@@ -149,11 +158,16 @@ fn run() -> Result<(), String> {
         controller = controller
             .observe_only("some joints can't be commanded (see robotd's startup log): observing");
     }
+    if cfg.joints.is_empty() {
+        eprintln!("robotd: no joints: sensors only; enable is refused");
+        controller = controller.observe_only("this robot has no joints");
+    }
     let description = Description {
         joints: cfg.joints.clone(),
         devices: cfg.devices.clone(),
         cameras,
-        read_only: observe_only.is_some(),
+        lidars,
+        read_only: observe_only.is_some() || cfg.joints.is_empty(),
     };
     for d in &devices {
         let joints: Vec<String> = d

@@ -307,6 +307,48 @@ impl Image {
     }
 }
 
+/// Points one scan can carry.
+pub const MAX_SCAN_POINTS: usize = 1024;
+
+/// One turn of a planar lidar, in the sensor's frame: right-handed, x to its front, z up, angles
+/// counterclockwise from x. Points are in the order they were measured, evenly spaced in time.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable, ZeroCopySend)]
+#[type_name("elbows.LaserScan/1")]
+pub struct LaserScan {
+    /// `CLOCK_MONOTONIC` time of the first point.
+    pub stamp_ns: u64,
+    /// From the first point to the last.
+    pub duration_ns: u64,
+    /// Scan counter since the lidar started.
+    pub seq: u64,
+    /// Rotation rate the sensor reports (rad/s), negative clockwise.
+    pub speed_rad_s: f32,
+    /// Points in use; slots beyond are zero.
+    pub n: u32,
+    /// Radians in [0, 2π).
+    pub angle: [f32; MAX_SCAN_POINTS],
+    /// Metres; NaN where nothing came back.
+    pub range: [f32; MAX_SCAN_POINTS],
+    /// Strength of the return, in the sensor's own units.
+    pub intensity: [f32; MAX_SCAN_POINTS],
+}
+
+impl LaserScan {
+    /// The points that returned something, as ([x, y] in metres, intensity).
+    pub fn points(&self) -> impl Iterator<Item = ([f32; 2], f32)> + '_ {
+        (0..(self.n as usize).min(MAX_SCAN_POINTS))
+            .filter(|&i| self.range[i].is_finite())
+            .map(|i| {
+                let (sin, cos) = self.angle[i].sin_cos();
+                (
+                    [self.range[i] * cos, self.range[i] * sin],
+                    self.intensity[i],
+                )
+            })
+    }
+}
+
 // Raw-byte messages assume little-endian peers (x86-64 and ARM64 both are).
 const _: () = assert!(cfg!(target_endian = "little"));
 
@@ -481,6 +523,17 @@ mod tests {
                 offset_of!(Image, data)
             ),
             (32 + MAX_IMAGE_BYTES, 28, 32)
+        );
+        assert_eq!(type_name::<LaserScan>(), "elbows.LaserScan/1");
+        assert_eq!(
+            (
+                size_of::<LaserScan>(),
+                offset_of!(LaserScan, n),
+                offset_of!(LaserScan, angle),
+                offset_of!(LaserScan, range),
+                offset_of!(LaserScan, intensity)
+            ),
+            (32 + 12 * MAX_SCAN_POINTS, 28, 32, 4128, 8224)
         );
         assert_eq!(type_name::<Status>(), "elbows.Status/5");
         assert_eq!((size_of::<Status>(), offset_of!(Status, last)), (1480, 416));

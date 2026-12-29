@@ -74,6 +74,9 @@ pub struct Description {
     pub devices: Vec<String>,
     /// Those that are cameras, each publishing `camera/<name>` (`rt_core::topics::camera`).
     pub cameras: Vec<String>,
+    /// Those that are lidars, each publishing `scan/<name>` (`rt_core::topics::scan`).
+    #[serde(default)]
+    pub lidars: Vec<String>,
     /// Some device can't command its joints: robotd observes but won't enable.
     pub read_only: bool,
 }

@@ -1,19 +1,22 @@
-//! `robotview`: a viewer node. Subscribes to robotd's joint state and cameras and shows them in
+//! `robotview`: a viewer node. Subscribes to robotd's joint state, cameras and lidars and shows them in
 //! Rerun: the robot model posed at the measured joints, per joint an angle plot (measured, and commanded
-//! while robotd commands the joints; degrees), and each camera's frames. Pass `--show-velocities`
+//! while robotd commands the joints; degrees), each camera's frames, and each lidar's scan, coloured by
+//! intensity, in the lidar's own frame (the arrow points to its front). Pass `--show-velocities`
 //! to display the recorded joint velocities (deg/s) below the angles.
 //! Use it to check the robot is read correctly (move it by hand with robotd observing) before
 //! controlling it.
 //!
 //! ```text
-//! robotview --robot NAME --urdf PATH [--remote [ENDPOINT]] [--save FILE.rrd] [--hz HZ] [--show-velocities]
+//! robotview --robot NAME [--urdf PATH] [--remote [ENDPOINT]] [--save FILE.rrd] [--hz HZ] [--show-velocities]
 //! ```
 //!
 //! - On the robot's host by default (topics over shared memory); `--remote` from another machine.
 //! - Opens the Rerun viewer (`rerun` on PATH, the same version as this build: `uv tool install
 //!   rerun-sdk==0.43.2`), or with `--save` records to a file to open later (`rerun FILE.rrd`).
+//! - Without `--urdf` no robot is drawn, e.g. for a rig with only sensors.
 //! - Joints are matched to the URDF's by name; robotd's names come from its `describe` service.
 
+mod lidar;
 mod model;
 
 use std::collections::HashMap;
@@ -34,11 +37,11 @@ const VIEWER_MEMORY_LIMIT: &str = "4GB";
 /// Camera frames are sent to Rerun as JPEG: raw RGB at the view rate fills gigabytes in minutes.
 const JPEG_QUALITY: u8 = 85;
 
-const USAGE: &str = "usage: robotview --robot NAME --urdf PATH [--remote [ENDPOINT]] [--save FILE.rrd] [--hz HZ] [--show-velocities]";
+const USAGE: &str = "usage: robotview --robot NAME [--urdf PATH] [--remote [ENDPOINT]] [--save FILE.rrd] [--hz HZ] [--show-velocities]";
 
 struct Args {
     robot: String,
-    urdf: PathBuf,
+    urdf: Option<PathBuf>,
     link: Link,
     save: Option<PathBuf>,
     hz: f64,
@@ -79,7 +82,7 @@ fn parse_args() -> Result<Args, String> {
     }
     Ok(Args {
         robot: robot.ok_or("--robot is required")?,
-        urdf: urdf.ok_or("--urdf is required (the robot model to draw)")?,
+        urdf,
         link,
         save,
         hz,
@@ -99,28 +102,14 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), String> {
     let args = parse_args().map_err(|e| format!("{e}\n{USAGE}"))?;
-    let model = Model::load(&args.urdf)?;
+    let model = args.urdf.as_deref().map(Model::load).transpose()?;
 
     let node = Node::new(&args.robot, "robotview", args.link.clone()).map_err(|e| e.to_string())?;
     let robot = node
         .call(&DESCRIBE, &())
         .map_err(|e| format!("asking robotd what robot this is: {e}"))?;
-    let unmodelled: Vec<&String> = robot
-        .joints
-        .iter()
-        .filter(|j| !model.movable_joints().any(|m| m == *j))
-        .collect();
-    if !unmodelled.is_empty() {
-        eprintln!(
-            "robotview: {unmodelled:?} aren't movable joints in the URDF; plotted, not drawn"
-        );
-    }
-    let unread: Vec<&str> = model
-        .movable_joints()
-        .filter(|m| !robot.joints.iter().any(|j| j == m))
-        .collect();
-    if !unread.is_empty() {
-        eprintln!("robotview: the URDF's {unread:?} aren't robot joints; drawn at 0");
+    if let Some(model) = &model {
+        warn_of_unmatched_joints(model, &robot.joints);
     }
     eprintln!(
         "robotview: {} joints {:?}, devices {:?}{}",
@@ -130,10 +119,10 @@ fn run() -> Result<(), String> {
         if robot.read_only { " (read-only)" } else { "" }
     );
     let states = node.subscriber(&STATE, None).map_err(|e| e.to_string())?;
-    if !robot.cameras.is_empty() && args.link != Link::Local {
+    if !(robot.cameras.is_empty() && robot.lidars.is_empty()) && args.link != Link::Local {
         eprintln!(
-            "robotview: cameras {:?} are local only; not shown remotely",
-            robot.cameras
+            "robotview: cameras {:?} and lidars {:?} are local only; not shown remotely",
+            robot.cameras, robot.lidars
         );
     }
     let cameras: Vec<(String, Subscriber<_>)> = if args.link == Link::Local {
@@ -146,11 +135,24 @@ fn run() -> Result<(), String> {
     } else {
         Vec::new()
     };
+    let lidars: Vec<(String, Subscriber<_>)> = if args.link == Link::Local {
+        robot
+            .lidars
+            .iter()
+            .map(|l| Ok((l.clone(), node.subscriber(&topics::scan(l), None)?)))
+            .collect::<Result<_, rt_node::NodeError>>()
+            .map_err(|e| e.to_string())?
+    } else {
+        Vec::new()
+    };
 
     let camera_names: Vec<&str> = cameras.iter().map(|(name, _)| name.as_str()).collect();
+    let lidar_names: Vec<&str> = lidars.iter().map(|(name, _)| name.as_str()).collect();
     let builder = RecordingStreamBuilder::new("robotview").with_blueprint(layout(
+        model.is_some(),
         &robot.joints,
         &camera_names,
+        &lidar_names,
         args.show_velocities,
     ));
     let rec = match &args.save {
@@ -163,7 +165,14 @@ fn run() -> Result<(), String> {
     .map_err(|e| {
         format!("rerun: {e} (is the viewer installed? uv tool install rerun-sdk==0.43.2)")
     })?;
-    log_robot_geometry(&rec, &model)?;
+    rec.log_static("/", &rerun::ViewCoordinates::RIGHT_HAND_Z_UP())
+        .map_err(|e| e.to_string())?;
+    if let Some(model) = &model {
+        log_robot_geometry(&rec, model)?;
+    }
+    for name in &lidar_names {
+        lidar::log_front(&rec, name)?;
+    }
 
     let period = Duration::from_secs_f64(1.0 / args.hz);
     let mut mode = None;
@@ -172,6 +181,9 @@ fn run() -> Result<(), String> {
         std::thread::sleep(period);
         for (name, frames) in &cameras {
             log_camera_frame(&rec, name, frames)?;
+        }
+        for (name, scans) in &lidars {
+            lidar::log_scan(&rec, name, scans)?;
         }
         let Some(s) = states.latest().map_err(|e| e.to_string())? else {
             continue;
@@ -190,7 +202,31 @@ fn run() -> Result<(), String> {
             let name = Mode::from_u32(s.mode).map_or("unknown", Mode::name);
             log(&rec, "events", &TextLog::new(format!("mode: {name}")))?;
         }
-        log_joint_states(&rec, &model, &robot.joints[..n.min(robot.joints.len())], &s)?;
+        log_joint_states(
+            &rec,
+            model.as_ref(),
+            &robot.joints[..n.min(robot.joints.len())],
+            &s,
+        )?;
+    }
+}
+
+fn warn_of_unmatched_joints(model: &Model, joints: &[String]) {
+    let unmodelled: Vec<&String> = joints
+        .iter()
+        .filter(|j| !model.movable_joints().any(|m| m == *j))
+        .collect();
+    if !unmodelled.is_empty() {
+        eprintln!(
+            "robotview: {unmodelled:?} aren't movable joints in the URDF; plotted, not drawn"
+        );
+    }
+    let unread: Vec<&str> = model
+        .movable_joints()
+        .filter(|m| !joints.iter().any(|j| j == m))
+        .collect();
+    if !unread.is_empty() {
+        eprintln!("robotview: the URDF's {unread:?} aren't robot joints; drawn at 0");
     }
 }
 
@@ -225,8 +261,6 @@ fn log_camera_frame(
 
 /// The meshes, once: each under its link's entity, offset by its visual origin.
 fn log_robot_geometry(rec: &RecordingStream, model: &Model) -> Result<(), String> {
-    rec.log_static("/", &rerun::ViewCoordinates::RIGHT_HAND_Z_UP())
-        .map_err(|e| e.to_string())?;
     let mut count: HashMap<&str, usize> = HashMap::new();
     for v in &model.visuals {
         let i = count.entry(&v.link).or_default();
@@ -253,12 +287,13 @@ fn log_robot_geometry(rec: &RecordingStream, model: &Model) -> Result<(), String
 /// Pose the model at the measured joints and plot every joint.
 fn log_joint_states(
     rec: &RecordingStream,
-    model: &Model,
+    model: Option<&Model>,
     joints: &[String],
     s: &JointState,
 ) -> Result<(), String> {
     let q: HashMap<&str, f32> = joints.iter().map(String::as_str).zip(s.q_meas).collect();
-    for (link, pose) in model.link_poses(|j| q.get(j).copied()) {
+    let poses = model.map(|m| m.link_poses(|j| q.get(j).copied()));
+    for (link, pose) in poses.into_iter().flatten() {
         let (_, rotation, translation) = pose.to_scale_rotation_translation();
         log(
             rec,
@@ -295,11 +330,13 @@ fn log_joint_states(
     Ok(())
 }
 
-/// The viewer's layout: the model on the left, a plot per joint (in robot order) on the right, and
-/// the cameras below. Explicit, so every joint gets its plot.
+/// The viewer's layout: the model and the lidars on the left, a plot per joint (in robot order) on the
+/// right, and the cameras below. Explicit, so every joint gets its plot.
 fn layout(
+    show_model: bool,
     joints: &[String],
     cameras: &[&str],
+    lidars: &[&str],
     show_velocities: bool,
 ) -> rerun::blueprint::Blueprint {
     use rerun::blueprint::{
@@ -319,12 +356,19 @@ fn layout(
             Vertical::new([angle.into(), velocity.into()]).into()
         })
         .collect();
-    let top = Horizontal::new([
-        Spatial3DView::new("robot")
-            .with_contents(["/robot/**"])
-            .into(),
-        Grid::new(plots).with_grid_columns(2).into(),
-    ]);
+    let mut top: Vec<ContainerLike> = Vec::new();
+    if show_model {
+        top.push(
+            Spatial3DView::new("robot")
+                .with_contents(["/robot/**"])
+                .into(),
+        );
+    }
+    top.extend(lidars.iter().map(|name| lidar::panel(name)));
+    if !plots.is_empty() {
+        top.push(Grid::new(plots).with_grid_columns(2).into());
+    }
+    let top = Horizontal::new(top);
     let root: ContainerLike = if cameras.is_empty() {
         top.into()
     } else {

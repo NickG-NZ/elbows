@@ -5,7 +5,7 @@
 use std::marker::PhantomData;
 
 use crate::Message;
-use crate::msgs::{Image, JointState, Plan, Status};
+use crate::msgs::{Image, JointState, LaserScan, Plan, Status};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pattern {
@@ -79,6 +79,12 @@ pub const POLICY_PREDICTION: Topic<crate::policy_prediction::PolicyPrediction> =
 /// network (a frame is megabytes; compress first).
 pub fn camera(device: &str) -> Topic<Image> {
     Topic::latest(Box::leak(format!("camera/{device}").into_boxed_str()))
+}
+
+/// Scans from the lidar whose setup table is `device`: `scan/<device>`, one topic per lidar. Like
+/// [`camera`], call once per lidar, during setup; not bridged to the network.
+pub fn scan(device: &str) -> Topic<LaserScan> {
+    Topic::latest(Box::leak(format!("scan/{device}").into_boxed_str()))
 }
 
 /// Something that wants to see every declared topic with its type, e.g. to bridge the ones a setup

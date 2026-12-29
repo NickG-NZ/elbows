@@ -1,6 +1,6 @@
 //! The devices robotd drives (`[robotd] devices`). Cyclic devices (motor buses) are opened and
 //! started on the main thread, then handed to the RT loop with each one's joints mapped onto the
-//! robot's. Stream devices (cameras) each get a thread of their own, with its own node.
+//! robot's. Stream devices (cameras, lidars) each get a thread of their own, with its own node.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -299,6 +299,7 @@ fn map_joints(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rt_devices::StreamKind;
 
     struct FakeStream {
         name: &'static str,
@@ -312,6 +313,9 @@ mod tests {
     impl StreamDevice for FakeStream {
         fn name(&self) -> &str {
             self.name
+        }
+        fn kind(&self) -> StreamKind {
+            StreamKind::Camera
         }
         fn run(
             &mut self,

@@ -105,6 +105,14 @@ width = 640                   # requested; the closest mode the camera has is us
 height = 480
 fps = 30
 
+# An LDROBOT 2D lidar on a serial port (STL-19P / D500 kit, LD19, LD06). Publishes each turn on
+# scan/<device name>. Not in `devices` above; a rig with only sensors sets `joints = []`.
+[devices.lidar]
+driver = "ldrobot"
+usb_serial = "0001"           # required: this or port = "/dev/ttyUSB0". Many USB adapters share a default
+                              # serial like this one; use port if two are connected.
+baud = 230400
+
 # --- G0.5 policy adapter (elbows-g05 --setup this-directory) ------------------------------------------
 # Consumed by elbows-g05, not robotd. Camera names reference [devices.<name>] tables.
 # Add a scene_camera UVC device and include both cameras in robotd.devices before use.
