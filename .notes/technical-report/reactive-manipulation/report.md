@@ -265,3 +265,59 @@ forward pass on an Apple M4 CPU, including the tracker and excluding observation
 assembly, perception and actuation. The [experiment log](../../research/system-1.md#shared-controller-capacity-2026-12-30)
 includes the training budget, full outcome counts, inference measurements and
 reproduction commands.
+
+## Does a reverse curriculum preserve the catch?
+
+We started two PPO runs from identical copies of the large shared controller.
+One learned from reset throughout. The other initially let a frozen copy of the
+warm policy pull the cord. The learner took over after 112 mm, then 50 mm, then
+10 mm of rail travel in successive training cycles. We also moved the handoff
+earlier on the other four plans. In cycles four through six the learner
+controlled every tick. Only the learner's own actions contributed to PPO.
+
+Each run used 1,575,312 simulated ticks and 42 updates. The reverse curriculum
+had fewer eligible samples because we excluded the frozen actions. We took
+the final checkpoint from each run and evaluated it from reset without assistance.
+All three actors faced the same 48 new shutter pairs.
+
+![Per-pair results for fast descent, soft close and verified saves across the warm start and both PPO schedules.](media/04-curriculum.png)
+
+**The curriculum improved soft closes and lost fast catches.** The arm never
+touched a soft rail and all 48 soft shutters closed successfully. On the fast
+rail it made underside contact before impact 47 times, but 37 catches exceeded
+the 10 N contact limit. Median peak load rose from 7.3 N at the warm start to
+17.2 N. PPO from reset showed the opposite failure. It passed 36 fast descents
+but touched 35 soft rails.
+
+| Policy | Both physical trials pass | Verified with no limit on command deviation | Verified under the original rule | Mean shutter reward |
+|---|---:|---:|---:|---:|
+| Warm start | 25/48 | 20/48 | 18/48 | 0.596 |
+| PPO from reset | 7/48 | 6/48 | 4/48 | −0.338 |
+| Reverse curriculum | 10/48 | 10/48 | 0/48 | 0.662 |
+
+The original verification rule rejects a soft-close detour if the arm touches
+the rail or any joint command departs by more than 0.10 rad from the plan.
+The curriculum policy exceeded this angle on 47 soft closes. The second
+outcome column removes just the angle limit and retains the no-contact and
+replay requirements. This changes which PPO schedule ranks higher. The warm
+start remains ahead under either rule.
+
+**Average reward hid the tradeoff.** Under the outcome reward used for
+training, the curriculum earned more per trial on these 96 descents than the
+warm policy did. Its gains on the soft shutters outweighed its losses on the
+fast ones. Requiring success on both versions of the same pull exposes the
+loss even when command deviations are allowed.
+
+On the other four plans, verified diversions were 7/40 warm, 8/40 after PPO from
+reset and 7/40 after the curriculum. The unchanged curriculum total hides a
+shift. It gained two diagonal interceptions while opening a door and lost both
+drawer interceptions on withheld combinations. No checkpoint verified a rescue
+while carrying or a brace against tipping. Unsafe releases rose from 7/60 warm
+to 10/60 from reset and 11/60 after the curriculum.
+
+These results come from one training seed. The reset run differed from the
+preceding capacity experiment even on the first training batch, despite matched
+seeds and identical initial weights. The paired comparison here uses the two
+new runs. The [experiment log](../../research/system-1.md#reverse-curriculum-for-the-shared-actor-2026-12-30)
+includes the schedule, development results, checks for changes to the initial
+pull and reproduction commands.

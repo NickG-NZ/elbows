@@ -1,8 +1,9 @@
-"""Outcome-only PPO from reset with one joint controller across all five nominal plans."""
+"""Outcome-only PPO across all five nominal plans, optionally with progressively earlier handoffs."""
 
 import argparse
 import json
 import time
+from copy import deepcopy
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -20,11 +21,14 @@ SEED = 60001
 CYCLES = 6
 COUNT = 16
 SHUTTER_PAIRS = 4
+# First three cycles only. All remaining cycles start with the learner at reset.
+# (offset in ticks from disturbance, shutter displacement in metres)
+HANDOFFS = ((12, 0.112), (0, 0.050), (-90, 0.010))
 
 
 @torch.no_grad()
-def collect_shutter(model, start: int, pairs: int):
-    """Sample a continuous joint action every tick in CPU physics, using the current policy."""
+def collect_shutter(model, start: int, pairs: int, *, reference=None, handoff_m: float | None = None):
+    """Sample the suffix on policy. A missed handoff contributes no samples."""
     device = model.log_std.device
     data = Rollout.allocate(STEPS, 2 * pairs, INPUT, 6, device)
     std = model.log_std.exp()
@@ -32,7 +36,9 @@ def collect_shutter(model, start: int, pairs: int):
     results = []
     for i in range(2 * pairs):
         trial = shutters(start + i // 2)[i % 2]
-        obs, actions, _, result = shutter(trial, actor=model.actor, noise=noise[:, i])
+        obs, actions, _, result = shutter(
+            trial, actor=model.actor, noise=noise[:, i], reference=reference, handoff_m=handoff_m
+        )
         data.observations[:, i].copy_(obs)
         data.actions[:, i].copy_(actions)
         data.rewards[-1, i] = result["reward"]
@@ -40,22 +46,25 @@ def collect_shutter(model, start: int, pairs: int):
     data.dones[-1] = 1
     obs = data.observations.flatten(0, 1)
     data.values.copy_(model.value(obs).view(STEPS, -1))
-    old = torch.distributions.Normal(data.actions - noise.to(device), std)
-    data.log_probs.copy_(old.log_prob(data.actions).sum(-1))
-    if not torch.allclose(model.actor(obs).view_as(data.actions), old.mean, atol=2e-5, rtol=1e-5):
+    starts = torch.tensor([r.get("policy_start", 0) for r in results])
+    live = torch.arange(STEPS, device=device)[:, None] >= starts.to(device)
+    old = torch.distributions.Normal((data.actions - noise.to(device))[live], std)
+    data.log_probs[live] = old.log_prob(data.actions[live]).sum(-1)
+    if not torch.allclose(model.actor(obs).view_as(data.actions)[live], old.mean, atol=2e-5, rtol=1e-5):
         raise RuntimeError("Inconsistent rollout and update action means")
     if not all(torch.isfinite(t).all() for t in vars(data).values() if t is not None):
         raise RuntimeError("Non-finite shutter rollout")
-    return data, results
+    return data, results, starts
 
 
-def train(folder: Path, size: str):
+def train(folder: Path, size: str, *, reverse: bool = False, snapshots: bool = False):
     out = folder / size
     fit = json.loads((out / "fit.json").read_text())
     if fit["size"] != size or fit["data"]["overhead"] != "low":
         raise ValueError("Incompatible warm start")
     cfg = replace(configuration(1e-6, 0.003, 0), minibatches=8)
     actor = load(folder, size, "warm").cuda()
+    reference = deepcopy(actor).requires_grad_(False) if reverse else None
     torch.manual_seed(SEED)
     model, optimizer = learner(actor, cfg, obs_dim=INPUT)
     pool = WarpRollouts()
@@ -67,14 +76,17 @@ def train(folder: Path, size: str):
     try:
         with (out / "train.jsonl").open("x") as log:
             for cycle in range(CYCLES):
+                handoff, distance = HANDOFFS[cycle] if reverse and cycle < len(HANDOFFS) else (None, None)
                 for index in range(per_cycle + 1):
                     start = time.perf_counter()
                     starts = None
                     if index == per_cycle:
                         seed = TRAIN_START + cycle * SHUTTER_PAIRS
                         torch.manual_seed(seed)
-                        data, results = collect_shutter(model, seed, SHUTTER_PAIRS)
-                        row = {"task": "shutter", "outcomes": results, "sim_failed": 0}
+                        data, results, starts = collect_shutter(
+                            model, seed, SHUTTER_PAIRS, reference=reference, handoff_m=distance
+                        )
+                        row = {"task": "shutter", "outcomes": results, "sim_failed": 0, "handoff_m": distance}
                     else:
                         i = cycle * per_cycle + index
                         pair = batches[i]
@@ -92,11 +104,15 @@ def train(folder: Path, size: str):
                             resistance=resistance,
                             simulate_fn=pool.simulate,
                             obs_dim=INPUT,
+                            reference=reference,
+                            handoff=handoff,
+                            match_draws=reverse,
                         )
                         starts = metrics.pop("policy_start", None)
                         row = {
                             **asdict(pair),
                             "resistance": resistance,
+                            "handoff_ticks": handoff,
                             "cases": counts(pair, metrics),
                             "sim_failed": int(metrics["sim_failed"].sum()),
                         }
@@ -121,6 +137,7 @@ def train(folder: Path, size: str):
                         seed=seed,
                         rollout_steps=len(data.rewards),
                         steps=data.rewards.numel(),
+                        start_ticks=starts.tolist() if starts is not None else None,
                         roll_s=collected - start,
                         update_s=ended - collected,
                         **stats,
@@ -129,13 +146,16 @@ def train(folder: Path, size: str):
                     print(
                         size, cycle + 1, row["task"], row.get("event"), stats["kl"], round(ended - start, 2), flush=True
                     )
-                torch.save(actor.state_dict(), out / "latest.pt")
+                name = f"cycle-{cycle + 1}.pt" if snapshots else "latest.pt"
+                torch.save(actor.state_dict(), out / name)
+                print("Saved", name, flush=True)
         torch.save(actor.state_dict(), out / "final.pt")
         info = {
             "size": size,
             "device": torch.cuda.get_device_name(),
             "seed": SEED,
             "cycles": CYCLES,
+            "reverse": reverse,
             "total_steps": steps,
             "seconds": time.perf_counter() - started,
             "count": COUNT,
@@ -151,7 +171,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("size", choices=WIDTHS)
+    parser.add_argument("--reverse", action="store_true")
+    parser.add_argument("--snapshots", action="store_true")
     args = parser.parse_args()
     torch.set_num_threads(1)
     torch.distributions.Distribution.set_default_validate_args(False)
-    train(args.folder, args.size)
+    train(args.folder, args.size, reverse=args.reverse, snapshots=args.snapshots)

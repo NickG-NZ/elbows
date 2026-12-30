@@ -9,7 +9,7 @@ from pathlib import Path
 
 import torch
 from capacity_policy import WIDTHS, load, shutter
-from composition import matrix
+from composition import Pair, matrix
 from composition_evaluate import evaluate_pair, score
 from cord_evaluate import TEST_START, comparison
 from cord_shutter import run
@@ -18,6 +18,19 @@ from cord_trials import MAX_LOAD, measure, pair
 SEED = 70411
 STARTS = 2
 PAIRS = 48
+# Fixed ahead of the curriculum comparison. Only the development split is used between cycles.
+SPLITS = {
+    "original": (TEST_START, PAIRS, SEED, STARTS),
+    "dev": (44000, 6, 78431, 1),
+    "fresh": (45000, PAIRS, 79541, STARTS),
+}
+DEV_CELLS = (
+    Pair("general", "roll", None),
+    Pair("pick_place", "tip", "box"),
+    Pair("pick_place", "roll", "cylinder"),
+    Pair("door", "diagonal", None),
+    Pair("drawer", "tip", None),
+)
 
 
 def rail_comparison(actor, seed, *, quiet_actor=None):
@@ -42,22 +55,25 @@ def rail_scores(rows):
 
 
 def evaluate(job):
-    folder, size, stage = job
+    folder, size, stage, split = job
+    start, pairs, scene_seed, starts_per_cell = SPLITS[split]
+    cells = DEV_CELLS if split == "dev" else matrix(0, "diagnostic")
     torch.set_num_threads(1)
     actor = load(folder, size, stage)
     out = folder / size
+    label = stage if split == "original" else f"{stage}-{split}"
     rail = []
-    with (out / f"{stage}-shutter.jsonl").open("w") as f:
-        for seed in range(TEST_START, TEST_START + PAIRS):
+    with (out / f"{label}-shutter.jsonl").open("w") as f:
+        for seed in range(start, start + pairs):
             result = rail_comparison(actor, seed)
             print(json.dumps({"seed": seed, **result}, allow_nan=False), file=f, flush=True)
             rail.append(result)
-    print(size, stage, rail_scores(rail), flush=True)
+    print(size, label, rail_scores(rail), flush=True)
     hits, totals = Counter(), Counter()
-    with (out / f"{stage}-composition.jsonl").open("w") as f:
-        for cell in matrix(0, "diagnostic"):
-            values = evaluate_pair(actor, cell, SEED, STARTS, overhead="low")
-            row = {**asdict(cell), "seed": SEED, "held_out": cell.held_out(0), "results": values}
+    with (out / f"{label}-composition.jsonl").open("w") as f:
+        for cell in cells:
+            values = evaluate_pair(actor, cell, scene_seed, starts_per_cell, overhead="low")
+            row = {**asdict(cell), "seed": scene_seed, "held_out": cell.held_out(0), "results": values}
             print(json.dumps(row, default=torch.Tensor.tolist), file=f, flush=True)
             for key, (n, count) in score(cell, values, values).items():
                 if key == "requires_change_joint":
@@ -68,16 +84,17 @@ def evaluate(job):
                     hits["held_out_diversions"] += n
                     totals["held_out_diversions"] += count
     summary = {"shutter": rail_scores(rail), "composition": {k: [hits[k], n] for k, n in totals.items()}}
-    (out / f"{stage}-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    return size, stage, summary
+    (out / f"{label}-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    return size, label, summary
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
-    parser.add_argument("stage", choices=("warm", "final"))
+    parser.add_argument("stage", choices=("warm", "final", *(f"cycle-{i}" for i in range(1, 7))))
+    parser.add_argument("--split", choices=SPLITS, default="original")
     parser.add_argument("--sizes", nargs="+", choices=WIDTHS, default=list(WIDTHS))
     args = parser.parse_args()
     with ProcessPoolExecutor(len(args.sizes)) as pool:
-        for record in pool.map(evaluate, [(args.folder, size, args.stage) for size in args.sizes]):
+        for record in pool.map(evaluate, [(args.folder, size, args.stage, args.split) for size in args.sizes]):
             print(record, flush=True)

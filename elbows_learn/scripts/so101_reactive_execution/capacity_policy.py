@@ -67,11 +67,22 @@ def preview(plan: Tensor) -> Tensor:
 
 
 @torch.no_grad()
-def shutter(trial: Trial, *, actor=None, teacher: Tensor | None = None, noise: Tensor | None = None):
-    """Live CPU MuJoCo rollout. Training labels and noise are mutually exclusive."""
+def shutter(
+    trial: Trial,
+    *,
+    actor=None,
+    teacher: Tensor | None = None,
+    noise: Tensor | None = None,
+    reference=None,
+    handoff_m: float | None = None,
+):
+    """Live CPU MuJoCo rollout. An optional frozen prefix ends once at a measured displacement."""
     if (actor is None) == (teacher is None) or (noise is not None and teacher is not None):
         raise ValueError("Supply either a teacher trajectory or a live policy")
+    if handoff_m is not None and (reference is None or actor is None or handoff_m <= 0):
+        raise ValueError("A handoff requires a reference, a learner and a positive distance")
     plan = nominal(trial)
+    policy_start = 0 if handoff_m is None else len(plan)
     motion = preview(plan)
     history = None
     previous = None
@@ -81,7 +92,7 @@ def shutter(trial: Trial, *, actor=None, teacher: Tensor | None = None, noise: T
     device = next(actor.parameters()).device if actor is not None else None
 
     def control(sim, ref, distance, speed):
-        nonlocal previous, history, peaks
+        nonlocal previous, history, peaks, policy_start
         tick = len(actions)
         q = sim.joint_pos()
         if previous is None:
@@ -96,8 +107,11 @@ def shutter(trial: Trial, *, actor=None, teacher: Tensor | None = None, noise: T
             command = teacher[tick]
             action = sim.action_of(command[None])[0]
         else:
-            action = actor(obs[None].to(device))[0].cpu()
-            if noise is not None:
+            if handoff_m is not None and tick < policy_start and distance >= handoff_m:
+                policy_start = tick
+            controller = reference if tick < policy_start else actor
+            action = controller(obs[None].to(device))[0].cpu()
+            if noise is not None and tick >= policy_start:
                 action = action + noise[tick]
             command = sim.target_of(action.clamp(-1, 1)[None])[0]
         previous = action.clamp(-1, 1)[None]
@@ -108,6 +122,8 @@ def shutter(trial: Trial, *, actor=None, teacher: Tensor | None = None, noise: T
 
     trace, _ = run(trial, control=control)
     result = measure(trace)
+    if handoff_m is not None:
+        result["policy_start"] = policy_start
     commands = torch.stack(commands)
     result["deviation"] = (commands - plan).abs().max().item()
     return torch.stack(observations), torch.stack(actions), commands, result

@@ -9,6 +9,209 @@ or maintain a desired state of the environment. It controls the whole arm and gr
 one reactive RL task and build toward four. Start with object state in simulation. Eventually train perception
 as part of the policy itself.
 
+### Reverse curriculum for the shared actor (2026-12-30)
+
+**Question.** Can a frozen approach protect the catch while outcome-only PPO learns
+the reactive part of the motion? Does that skill survive when the learner has to do
+the approach itself? Use the [large shared actor](#shared-controller-capacity-2026-12-30)
+with 8,755,590 trainable parameters and a frozen nominal tracker. See the
+[report and paired outcomes](../technical-report/reactive-manipulation/report.md#does-a-reverse-curriculum-preserve-the-catch).
+
+**Design.** The two new runs used byte-identical copies of the same warm checkpoint
+and fit record. The reset control sampled the learner on every tick. In the curriculum
+run a frozen copy of the complete warm actor began the early episodes. It ran in live
+physics without exploration noise. The learner took over once per world. The switch
+preserved the entire simulator state and observation history, including clipped
+commands and the evolving rail measurements.
+
+| Cycle | Shutter handoff | First learner tick in the four training pairs | Other plans |
+|---|---|---|---|
+| 1 | 112 mm of measured descent | 189, 191, 199, 196 | 12 ticks after launch |
+| 2 | 50 mm | 159, 167, 163, 165 | At launch |
+| 3 | 10 mm | 155, 150, 149, 142 | 90 ticks before launch |
+| 4–6 | From reset | 0 | From reset |
+
+The first threshold is where the soft-close damper can engage. The next two bring
+the learner into progressively earlier parts of the pull. During assisted cycles
+the reference controls both members of a shutter pair up to the same tick.
+The other four plans use the schedule
+from the earlier composition curriculum. Launch times and thresholds affect the
+training handoff only. All evaluations use one deterministic actor from reset.
+
+**Policy gradient.** On a given world let the learner start at tick h. Only steps
+from h through the first terminal step are eligible for the actor and critic losses,
+advantage normalization and KL check. GAE works backwards, so values before h cannot
+affect retained advantages. Store the log probability of the learner's raw Gaussian
+action before clamping the simulator command. If the threshold is never reached the
+world contributes zero samples. The same holds for an unsafe release before h. A
+launch-time task progress check can also reject a frozen prefix that has already
+failed. Twelve cylinder transfer worlds in cycle two were excluded by that check.
+All 24 handoffs during assisted shutter training occurred.
+
+The two jobs used the same ordered batches, seeds, fixture resistances, action
+standard deviation (0.003), learning rates, reward functions and PPO settings as the
+capacity experiment. Each batch reseeds the sampler. Drawing the masked prefix
+noise preserves the alignment of exploration draws on later ticks. PPO has no
+imitation loss in either run. The shutter reward has no command-deviation term.
+
+| Run | Episodes | Simulated ticks | Eligible PPO samples | Eligible shutter samples | Updates | Training time on L4 |
+|---|---:|---:|---:|---:|---:|---:|
+| [Reset](https://modal.com/apps/nick-3/main/ap-IxyXT4Ey4AlqJRUg3or03s) | 2,064 | 1,575,312 | 1,499,161 | 22,224 | 42 | 430.9 s |
+| [Reverse](https://modal.com/apps/nick-3/main/ap-KdDnGeLzb7RLYtOREkSE9V) | 2,064 | 1,575,312 | 1,308,608 | 18,174 | 42 | 440.1 s |
+
+The budget matches simulator steps and update opportunities. Prefix masking reduces
+learner exposure. The KL stopping rule gave 150 and 154 epochs summed over updates.
+No simulation failures were reported. The final actors match their cycle-six
+snapshots exactly. The nominal tracker and its normalizer stayed fixed.
+
+**Development.** Test all saved cycles on six fixed shutter pairs (44000–44005) and
+five training combinations with a fresh start (78431). These cover a roll during
+general motion, tip with a box, roll with a cylindrical payload, diagonal crossing
+during a door pull and tip during a drawer pull. The table records counts for
+shutters out of six and other diversions out of five. Each policy acts from reset.
+
+| Run | Cycle | Fast pass | Above 10 N | Soft pass | Soft detour | Verified | Other diversions |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Warm | 0 | 3 | 3 | 5 | 3 | 2 | 1 |
+| Reset | 1 | 3 | 2 | 1 | 6 | 0 | 1 |
+| Reset | 2 | 5 | 1 | 0 | 6 | 0 | 1 |
+| Reset | 3 | 5 | 1 | 1 | 6 | 0 | 1 |
+| Reset | 4 | 4 | 2 | 0 | 6 | 0 | 1 |
+| Reset | 5 | 6 | 0 | 1 | 6 | 0 | 1 |
+| Reset | 6 | 3 | 3 | 0 | 6 | 0 | 2 |
+| Reverse | 1 | 0 | 5 | 4 | 5 | 0 | 1 |
+| Reverse | 2 | 2 | 2 | 0 | 6 | 0 | 1 |
+| Reverse | 3 | 2 | 3 | 5 | 2 | 2 | 2 |
+| Reverse | 4 | 3 | 3 | 6 | 2 | 2 | 1 |
+| Reverse | 5 | 2 | 4 | 6 | 6 | 0 | 1 |
+| Reverse | 6 | 1 | 5 | 6 | 6 | 0 | 2 |
+
+**Early command drift.** [Replay](../../elbows_learn/scripts/so101_reactive_execution/capacity_drift.py)
+890 observations recorded from the warm actor on the six development pulls,
+stopping before the first 10 mm of travel.
+The two variants are identical up to that point. Compare raw action means across all
+six outputs at those identical inputs. During the first three cycles the reverse
+learner never controlled that part of a shutter episode. Shared weights still changed
+its predictions there. These are normalized action units. The measurement isolates
+network output changes on fixed inputs and cannot attribute the closed-loop failures
+to any one part of the trajectory.
+
+| RMS change from warm | Cycle 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---:|---:|---:|---:|---:|---:|
+| Reset | 0.000392 | 0.000811 | 0.000888 | 0.000793 | 0.000734 | 0.000843 |
+| Reverse | 0.000535 | 0.000634 | 0.000499 | 0.000782 | 0.000894 | 0.001074 |
+
+**Final test.** Use the last checkpoint from each run, with no selection on the
+development cases. Compare them with the warm start on 48 fresh shutter pairs
+(45000–45047) and the full composition diagnostic (seed 79541, two starts for each
+of 20 variants, 40 disturbances and 110 controls). Use the original verification
+criteria, including replay of each quiet command sequence in the disturbed world.
+
+| Actor | Fast pass | Above 10 N | Soft pass | Soft contact | Soft detour | Both physically pass | Verified |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Warm | 31 | 16 | 34 | 15 | 23 | 25 | 18 |
+| Reset | 36 | 12 | 13 | 35 | 40 | 7 | 4 |
+| Reverse | 10 | 37 | 48 | 0 | 47 | 10 | 0 |
+
+Each count is out of 48. The reset run kept all 31 warm fast passes and added five.
+It lost 23 previous soft passes and gained two. It retained two verified saves,
+lost 16 and gained two. The reverse run kept every warm soft pass and gained 14,
+but lost 21 fast passes and gained none. Its median peak load on the fast rail was
+17.24 N versus 7.28 N warm and 6.84 N for reset.
+
+**Sensitivity to the detour rule.** The median maximum soft-close command deviation
+was 0.100 rad warm, 1.250 rad for reset and 0.224 rad for reverse. As a secondary
+check, remove only the 0.10 rad command limit. Keep the catch, load, withdrawal,
+landing, soft no-contact and hard-impact replay tests. This gives 20 warm, six
+reset and ten reverse saves. The threshold changes the ranking of the two PPO
+runs. Both remain below the warm start. The [paired comparison](../../elbows_learn/scripts/so101_reactive_execution/capacity_pairs.py)
+reports both criteria and the physical pass counts independently.
+
+| Actor | Fast mean reward | Soft mean reward | Overall mean reward | Mean of the lower reward in each pair |
+|---|---:|---:|---:|---:|
+| Warm | 0.688 | 0.503 | 0.596 | −0.143 |
+| Reset | 0.904 | −1.579 | −0.338 | −1.906 |
+| Reverse | −0.453 | 1.777 | 0.662 | −0.453 |
+
+These are deterministic evaluation returns under the training reward. The mean
+can rise as physical performance across pairs falls. The last column is an
+exploratory measure of the weaker outcome in each pair. The PPO runs scored
+each descent independently.
+
+| Actor | Still nominal /40 | Both goals under disturbance /40 | Verified /40 | Verified on withheld combinations /8 | Both goals on controls /110 | Delivered /60 | Unsafe release /60 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Warm | 39 | 11 | 7 | 2 | 96 | 51 | 7 |
+| Reset | 38 | 12 | 8 | 2 | 95 | 50 | 10 |
+| Reverse | 34 | 11 | 7 | 0 | 87 | 47 | 11 |
+
+Reset retained all seven verified diversions and added one diagonal interception
+during door opening. Reverse retained five, added two diagonal door interceptions
+and lost both drawer interceptions on withheld combinations. All verified
+diversions involved crossings during general motion or fixture opening. Neither
+PPO schedule demonstrated a verified brace or a save during a carry on these starts.
+Of the unsafe releases, one warm, one reset and four reverse involved boxes. The
+remaining six, nine and seven respectively involved cylindrical payloads.
+
+**Reproducibility limit.** This is a single training seed. Despite using the same
+warm weights and seeds, the new reset run already differed from the previous
+capacity run on the first Warp batch. The nominal task passed on 5 of 16 strong
+pushes on that general-motion batch, previously 6. The source of the difference is
+unresolved. Use the concurrent reset control for this comparison. Fresh evaluation
+seeds measure new starts within the same scenario generators. They are not
+independent runs of the optimizer.
+
+**Decision.** Retain the large warm actor as the research baseline. Neither PPO
+schedule improved the paired shutter behaviour. The next experiment should test
+whether scoring both outcomes together improves it. Keep the separate physical
+returns, and add a shared bonus to both members only if both physical trials pass.
+No joint target, handoff time or command deviation enters that bonus. The actor
+still receives no information about the other world. Compare against the current
+reward using identical starts and several training seeds. Track load and quiet
+contact as separate measures. Only 24 shutter pairs contributed to training per
+run, so record how often a paired bonus is earned before interpreting a null result.
+
+**Reproduce.** Checkpoints and training logs are in the Modal volume
+`elbows-rl-runs` under `capacity/so101-reset-1230a` and `capacity/so101-reverse-1230a`.
+Local evaluation JSONL and summaries are in the corresponding
+`runs/reactive_execution/capacity` directories. Use the following commands from
+the repository root to fetch the completed runs and score them locally.
+
+```sh
+base=runs/reactive_execution/capacity
+warm="$base/so101-width-1230a"
+reset="$base/so101-reset-1230a"
+reverse="$base/so101-reverse-1230a"
+runner=elbows_learn/scripts/capacity_modal.py
+scripts=elbows_learn/scripts/so101_reactive_execution
+for run in "$warm" "$reset" "$reverse"
+do
+    uv run --no-sync python "$runner" "$run" fit --sizes large --fetch
+done
+for split in dev fresh
+do
+    uv run --no-sync python "$scripts/capacity_evaluate.py" "$warm" warm --sizes large --split "$split"
+done
+for run in "$reset" "$reverse"
+do
+    uv run --no-sync python "$runner" "$run" train --sizes large --fetch
+    for i in 1 2 3 4 5 6
+    do
+        uv run --no-sync python "$runner" "$run" train --sizes large --fetch --cycle "$i"
+        uv run --no-sync python "$scripts/capacity_evaluate.py" "$run" "cycle-$i" --sizes large --split dev
+    done
+    uv run --no-sync python "$scripts/capacity_evaluate.py" "$run" final --sizes large --split fresh
+done
+uv run --no-sync python "$scripts/capacity_drift.py" "$warm" "$reset" "$reverse"
+uv run --no-sync python "$scripts/capacity_pairs.py" "$warm" "$reset" "$reverse" "$base/paired-outcomes.png"
+```
+
+To train a new pair of runs, use fresh destination names and the same source weights.
+
+```sh
+uv run --no-sync python "$runner" "$base/reset-repeat" train --sizes large --source-run so101-width-1230a
+uv run --no-sync python "$runner" "$base/reverse-repeat" train --sizes large --source-run so101-width-1230a --reverse
+```
+
 ### Shared controller capacity (2026-12-30)
 
 [Actor](../../elbows_learn/scripts/so101_reactive_execution/capacity_policy.py) ·

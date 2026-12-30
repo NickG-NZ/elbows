@@ -2,6 +2,16 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2026-12-30 — Evaluate both outcomes on the same pull
+
+After the reverse curriculum the mean shutter reward rose from 0.596 to 0.662
+on 48 fresh pairs. Success on both descents fell from 25 pairs to 10. The arm
+left every soft rail alone but exceeded 10 N on 37 fast descents. Report the
+two physical outcomes together and count soft-close contact separately from
+command deviation. A frozen prefix can generate good starting states while
+shared weights drift on those same inputs. Check the unassisted actor from
+reset throughout training.
+
 ## 2026-12-30 — Check the pull before debugging the catch
 
 The large shared actor lost all 19 verified shutter saves after PPO. On one

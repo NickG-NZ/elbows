@@ -71,6 +71,7 @@ def collect(
     handoff: int | None = None,
     simulate_fn: Callable = simulate,
     obs_dim: int = STATE_DIM,
+    match_draws: bool = False,
 ) -> tuple[Rollout, dict[str, Tensor]]:
     if pair not in matrix(fold, "train"):
         raise ValueError("Pair excluded from this training fold")
@@ -93,8 +94,9 @@ def collect(
     def sample(tick: int, obs: Tensor) -> Tensor:
         if obs_dim > STATE_DIM:
             obs = nn.functional.pad(obs, (0, obs_dim - STATE_DIM))
-        if handoff is not None and tick < first:
+        if handoff is not None and tick < first and not match_draws:
             return reference(obs)
+        # In a paired run, also draw the masked prefix so suffix noise aligns with the control.
         distribution = model.dist(obs)
         action = distribution.sample()
         data.observations[tick] = obs
