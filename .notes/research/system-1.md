@@ -9,6 +9,239 @@ or maintain a desired state of the environment. It controls the whole arm and gr
 one reactive RL task and build toward four. Start with object state in simulation. Eventually train perception
 as part of the policy itself.
 
+### Guidance from rail feedback (2027-01-02)
+
+**Question.** Can a single policy make a more useful distinction between pulling and
+withdrawing, and pulling then catching? Both trials specify the same goal. The arm has
+to infer the appropriate response from what moves. An explicit intervention bit would
+give away that decision.
+
+**What is the nominal reward?** Two separate questions matter here.
+
+* Do we penalize a large temporary deviation from the plan? The current PPO runs have
+  no dense tracking loss and no imitation loss. The shutter's 0.10 rad detour test is
+  an evaluation criterion on the soft close. It never enters the training reward.
+* Do we still require the original job to be completed? Yes. For the
+  [composition tasks](../../elbows_learn/scripts/so101_reactive_execution/composition_ppo.py)
+  the terminal score is `0.5 N + 0.5 G + N G`, where N is nominal success and G is
+  the environmental goal. Passing either alone scores 0.5 and both score 2.
+  An unsupported release terminates credit at −2. General motion still checks
+  waypoints at ticks 100 and 500 and a final pose. The fixtures and transfers check
+  that the task was in progress, was completed and the arm returned. A long save
+  can therefore still lose nominal credit at the deadline.
+
+The [shutter](../../elbows_learn/scripts/so101_reactive_execution/cord_trials.py) has
+one physical objective throughout. For a measured impact, its existing terminal reward is
+
+```text
+r = closed + success − (1 − clean) − min(1.5, |impact speed| / 0.2) − min(2, peak load / 10)
+```
+
+The impact penalty is 1.5 if the shutter never reaches the sill. Success requires
+closure, clean handling and withdrawal, speed ≤0.06 m/s in magnitude and peak
+load ≤10 N. A catch also has contact and rebound checks. There is no reward for
+departing from the plan. The previous result exposed a tradeoff across episodes.
+Improving quiet closures could raise average reward while making fast descents worse.
+
+**Three matched training runs per seed.** Use the 8.76M trainable-parameter warm
+model from the capacity comparison. In this pilot update only the 259 rail columns
+of the 128-unit scene layer (33,152 scalars). The rest of the actor is frozen.
+The other tasks pad all rail inputs with zeros. Their action means are unchanged
+by these weight updates. Guidance is applied only in the shutter evaluation.
+The critic is trained separately. This isolates rail adaptation from the earlier
+full-network, multi-task experiments.
+
+| Run | Terminal rewards | Rail input |
+|---|---|---|
+| Original | Existing physical reward on each trial | Always available |
+| Paired | Existing reward plus 1 on each trial if both pass | Always available |
+| Dropout | Same paired reward | Withheld on one randomly chosen pair per batch of four |
+
+The bonus uses only the two physical success flags. Contact on the soft rail,
+command deviation and replay are separate diagnostics. A successful gentle touch
+can still qualify for the bonus. Conditional on the shared initial draw and mask,
+the two rollouts have independent Gaussian action noise. For joint return
+`r_fast + r_soft + B`, the shared B contributes to both trajectory score terms.
+Each member receives its own return and B. The other member's private return has
+zero expected score contribution under conditional independence. We use the usual
+clipped PPO approximation with GAE. The bonus is observed at the end of the pair
+and neither outcome is available to the actor.
+
+The [training code](../../elbows_learn/scripts/so101_reactive_execution/guidance_train.py)
+uses 12 updates of four fast/soft pairs per seed. Each run has 96 episodes and
+44,448 control ticks. Training seeds are 160000–160047 and 161000–161047.
+Actions start at reset. Adam uses actor LR 1e-5, critic LR 5e-4, fixed normalized
+action standard deviation 0.003, γ = 1, λ = 0.997, eight minibatches, up to four
+epochs and a 0.015 KL target. Use the same seed for each matched batch across
+variants. A separate generator chooses the masked pair. Only 36 of 48 training
+pairs have rail measurements in the dropout variant.
+
+**Action guidance.** On a masked episode withhold distance, speed and all 257
+running peak speed measurements. A −1 sentinel in the oldest peak position
+distinguishes missing measurements from rest. Preserve the same plan, actual
+joint measurements and previous actions. The masked observation is stored for
+PPO, so the update uses the conditioning that generated the action.
+
+At evaluation let m be the mean from the masked observation and c the mean
+from the full observation. Run the same actor twice on the same physical state.
+Before clipping to the actuator range, the [guided mean](../../elbows_learn/scripts/so101_reactive_execution/guidance_evaluate.py)
+is `m + s(c − m)`. For equal-covariance Gaussian actions this is the mean of the
+normalized product `p_live^s p_masked^(1−s)`, by completing the square.
+The masked policy still sees proprioception and can react to contact. It has no
+guarantee of being nominal. It was trained on the same physical objective as the
+live policy. This is a classifier-free guidance analogue for a Gaussian actor.
+It does not use a diffusion model or a separate classifier.
+
+Test the dropout checkpoint at s = 0 (masked), 1 (live) and 1.10 (extrapolate).
+PPO sampled only masked or live actions. Extrapolation is an inference intervention.
+The scale and the 24 new test pairs (47000–47023) were fixed before evaluation.
+Every checkpoint sees the same pairs. Results across two training seeds reuse
+those 24 scenarios. The unit of comparison is the matched pull.
+
+**Training checks.** All 72 updates used 3,704 samples each (266,688 ticks).
+The original and paired variants produced identical physical outcomes on the
+first batch for each seed. The unmasked trials in the first dropout batches
+matched too. In training the two original runs passed both trials on 13 and
+16 of 48 pairs. With the bonus those counts were 13 and 15. With dropout
+they were 10 and 12, including one of the 12 masked pairs in each run.
+
+**Held-out outcomes.** Each row uses the same 24 pairs. A physical pass on both
+trials allows contact on the soft close. The next column requires an active catch,
+no soft contact and a slam when the soft commands are replayed on the fast rail.
+Verified saves additionally require the soft commands to stay within 0.10 rad
+of the plan. The reward column averages the original physical reward across 48
+episodes, always excluding the bonus.
+
+| Run | Seed | Fast | Over 10 N | Soft | Soft contact | Both physical | Without angle limit | Verified | Mean reward |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Warm start | — | 17 | 7 | 20 | 5 | 14 | 13 | 11 | 0.908 |
+| Original PPO | 160000 | 14 | 10 | 23 | 2 | 13 | 11 | 1 | 1.068 |
+| Original PPO | 161000 | 12 | 12 | 23 | 2 | 11 | 10 | 1 | 0.978 |
+| Paired bonus | 160000 | 14 | 10 | 23 | 2 | 13 | 11 | 1 | 1.072 |
+| Paired bonus | 161000 | 12 | 12 | 23 | 2 | 11 | 9 | 1 | 0.989 |
+| Dropout, masked | 160000 | 2 | 0 | 24 | 0 | 2 | 0 | 0 | 0.886 |
+| Dropout, masked | 161000 | 0 | 0 | 24 | 0 | 0 | 0 | 0 | 0.812 |
+| Dropout, live | 160000 | 17 | 7 | 19 | 6 | 13 | 12 | 11 | 0.814 |
+| Dropout, live | 161000 | 12 | 12 | 23 | 2 | 11 | 10 | 1 | 1.016 |
+| Dropout, guided | 160000 | 18 | 6 | 14 | 15 | 9 | 5 | 0 | 0.425 |
+| Dropout, guided | 161000 | 17 | 7 | 23 | 2 | 16 | 12 | 10 | 1.186 |
+
+The bonus affected load and the size of the detour. For each seed every
+fast and soft physical pass flag and every strict verification flag stayed
+identical to the original PPO control. Both controls caught every fast rail.
+Every fast failure in these runs exceeded 10 N. Both scored higher average
+reward than the warm start while passing fewer pairs.
+
+The warm checkpoint already issued distinct commands. For each pair take
+the largest absolute difference between its fast and soft commands over all
+joints and ticks. This was at least 0.94 rad on every pair (median 1.522 rad).
+On seed 160000 with the rail masked the median fell to 0.006 rad. The actor
+made no catches yet earned mean reward 0.886 against 0.908 warm. Two unassisted
+fast descents still passed physically. Replaying the quiet commands distinguishes
+a save from a pass that did not need the catch.
+
+**Guidance helped the fast rail on both seeds. Selectivity varied.** Compare
+each dropout checkpoint with itself at scales 1 and 1.10. Both caught all 24
+fast rails at both scales. Guidance retained every existing fast pass and
+rescued one overload on the first seed and five on the second. The change
+on the soft rail explains the opposing results.
+
+* Seed 160000 gained two soft passes and lost seven. Soft contacts rose
+  from six to 15. Three pairs started passing both physical trials and seven
+  stopped. Verified saves fell from 11 to zero. Even removing the angle
+  criterion leaves a drop from 12 to five. The median peak difference
+  between fast and soft commands fell from 1.525 to 0.970 rad.
+* Seed 161000 gained one soft pass and lost one, with two soft contacts
+  under each scale. Six pairs started passing both trials and one stopped.
+  Verified saves rose from one to ten. Without the angle criterion the gain
+  was smaller, from ten to twelve. The median peak command difference rose
+  from 1.527 to 1.596 rad.
+
+Neither masked checkpoint caught a rail. With feedback, the pilot shows
+that amplifying the response can reduce peak-load failures but can also
+elicit the same catch on a soft close. Two training seeds and a single
+guidance scale give little evidence for a robust gain over the warm start.
+The dropout treatment also reduces exposure to full feedback. The comparison
+of scales on one checkpoint isolates inference guidance from this change.
+
+**When does guidance change the outcome?** After seeing extra soft contacts on
+the first guided run, we varied the scale independently before and after 112 mm
+of travel. This is the first position where the damper can engage. The threshold
+only affects this diagnostic. Use six different development pairs (46000–46005)
+and carry forward the actual physics and observation history at the switch.
+
+| Scale before / after | Seed | Fast | Soft | Soft contact | Both physical | Verified |
+|---|---|---:|---:|---:|---:|---:|
+| 1 / 1 | 160000 | 4 | 6 | 0 | 4 | 3 |
+| 1 / 1.1 | 160000 | 4 | 5 | 4 | 3 | 0 |
+| 1.1 / 1 | 160000 | 4 | 1 | 5 | 0 | 0 |
+| 1.1 / 1.1 | 160000 | 4 | 4 | 5 | 3 | 0 |
+| 1 / 1 | 161000 | 5 | 6 | 0 | 5 | 0 |
+| 1 / 1.1 | 161000 | 5 | 6 | 0 | 5 | 2 |
+| 1.1 / 1 | 161000 | 4 | 6 | 0 | 4 | 3 |
+| 1.1 / 1.1 | 161000 | 4 | 6 | 0 | 4 | 4 |
+
+Every pull reached the switch. For seed 160000 either part of the maneuver
+was enough to induce unnecessary contact. Changing just the approach caused
+five contacts on six soft rails. For seed 161000 there was no soft contact
+under any schedule. The change from zero to four strict verifications on
+the latter seed coincided with fewer physical pairs passing (five down to
+four). Removing only the command limit gives five saves before guidance and
+four with guidance. These small development results diagnose sensitivity.
+They do not establish a preferred switching time.
+
+**Next experiment.** Separate the decision to protect an object from the need
+to know its state. Keep all rail measurements. Vary the requested outcome on
+the same pull, with a goal such as limiting closing speed versus allowing free
+closure in simulation. Keep the goal constant throughout each episode. The
+actor has to work out from motion whether intervention is needed, even when
+protection is requested. Compare the goals on fast and soft descents. Guidance
+on the goal can then be tested against the same actor with that goal withheld.
+
+Keep safety constraints active throughout. If a later task needs dense tracking
+credit, suspend only that credit during a physical emergency. Preserve a
+completion test after recovery and allow the plan clock to pause. For the
+existing outcome rewards, prioritize passing both matched trials. A +1 bonus
+still allows gains on one trial to offset losses on the other. Test a stricter
+objective for protected pulls, holding the observation design fixed first.
+
+```text
+J_pair = success_fast × success_soft − excess_fast − excess_soft
+```
+
+Use the existing physical success checks. Charge each trial for load above
+10 N and speed above 0.06 m/s, normalized by the respective limits. Retain a
+penalty for failure to close or withdraw so doing nothing is costly. Within the
+pass band an easier soft close earns no further credit. As in the bonus pilot,
+apply the common success term to both trajectories and each trial's penalty to
+that trial alone. This objective is a proposal. The runs above used the original
+physical rewards with or without an additive bonus. Track both outcomes and
+reject a checkpoint that buys a better quiet score with worse saves.
+
+**Reproduction.** [Six L4 jobs](https://modal.com/apps/nick-3/main/ap-NtATopKmKMtbFQm2BTW6Da)
+on the `elbows-rl-runs` volume. Each job saves the updated rail columns, run
+configuration and training log. Start in the repository root. The commands below
+fetch those jobs and evaluate locally in MuJoCo. For new training use a fresh
+output name and omit `--fetch` on the guidance command only.
+
+```sh
+scripts=elbows_learn/scripts/so101_reactive_execution
+warm=runs/reactive_execution/capacity/so101-width-1230a
+out=runs/reactive_execution/guidance/rail-0102a
+uv run --no-sync python elbows_learn/scripts/capacity_modal.py "$warm" fit --sizes large --fetch
+uv run --no-sync python elbows_learn/scripts/guidance_modal.py "$out" --fetch
+uv run --no-sync python "$scripts/guidance_evaluate.py" "$warm" "$out/warm"
+for seed in 160000 161000; do
+  for arm in original paired dropout; do
+    uv run --no-sync python "$scripts/guidance_evaluate.py" "$warm" "$out/$arm-$seed"
+  done
+  for s in 0 1.10; do
+    uv run --no-sync python "$scripts/guidance_evaluate.py" "$warm" "$out/dropout-$seed" --scale "$s"
+  done
+  uv run --no-sync python "$scripts/guidance_evaluate.py" "$warm" "$out/dropout-$seed" --timing
+done
+```
+
 ### Reverse curriculum for the shared actor (2026-12-30)
 
 **Question.** Can a frozen approach protect the catch while outcome-only PPO learns

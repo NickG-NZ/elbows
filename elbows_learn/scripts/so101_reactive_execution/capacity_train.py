@@ -27,8 +27,12 @@ HANDOFFS = ((12, 0.112), (0, 0.050), (-90, 0.010))
 
 
 @torch.no_grad()
-def collect_shutter(model, start: int, pairs: int, *, reference=None, handoff_m: float | None = None):
+def collect_shutter(
+    model, start: int, pairs: int, *, reference=None, handoff_m: float | None = None, masked_pair: int | None = None
+):
     """Sample the suffix on policy. A missed handoff contributes no samples."""
+    if masked_pair is not None and (masked_pair not in range(pairs) or handoff_m is not None):
+        raise ValueError("Mask one complete pair from reset")
     device = model.log_std.device
     data = Rollout.allocate(STEPS, 2 * pairs, INPUT, 6, device)
     std = model.log_std.exp()
@@ -37,7 +41,12 @@ def collect_shutter(model, start: int, pairs: int, *, reference=None, handoff_m:
     for i in range(2 * pairs):
         trial = shutters(start + i // 2)[i % 2]
         obs, actions, _, result = shutter(
-            trial, actor=model.actor, noise=noise[:, i], reference=reference, handoff_m=handoff_m
+            trial,
+            actor=model.actor,
+            noise=noise[:, i],
+            reference=reference,
+            handoff_m=handoff_m,
+            mask_rail=i // 2 == masked_pair,
         )
         data.observations[:, i].copy_(obs)
         data.actions[:, i].copy_(actions)

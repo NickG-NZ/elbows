@@ -1,6 +1,6 @@
 # Reactive manipulation during nominal task execution
 
-*Technical report draft · SO-101 · 30 December 2026*
+*Technical report draft · SO-101 · 2 January 2027*
 
 Can a robot interrupt a task to protect an object, then finish what it started?
 We test this by giving one controller a motion plan and a separate goal for an
@@ -321,3 +321,58 @@ seeds and identical initial weights. The paired comparison here uses the two
 new runs. The [experiment log](../../research/system-1.md#reverse-curriculum-for-the-shared-actor-2026-12-30)
 includes the schedule, development results, checks for changes to the initial
 pull and reproduction commands.
+
+## Does stronger guidance make intervention more selective?
+
+The arm has two ways to close the shutter gently. It can withdraw and let a
+damper slow the rail, or move under a fast rail and catch it. The controller
+gets the same goal and plan on both pulls. Nothing tells it which rail is
+installed. Its terminal reward scores closure, withdrawal, handling, impact
+and load. There is no running penalty for leaving the plan.
+
+We tried two changes. First we gave both trials a bonus when the arm succeeded
+on the pair. Second we trained the same actor with rail feedback withheld on
+one quarter of pairs. At evaluation we could ask what it would do with and
+without the measurements, holding robot state and plan fixed. Our analogue
+of classifier-free guidance added 10% of that difference to the live action
+mean on every tick. This amplifies any use of the measurements, including
+corrections during the initial pull.
+
+We started from the large warm policy and updated only the 33,152 weights
+that read rail measurements. All other actor weights stayed fixed. We tested
+the last checkpoint on 24 new pairs. Each cell shows counts out of 24 for
+the first and second training seeds, in that order. Both used the same pull
+scenarios. The common warm start was evaluated once.
+
+| Training and evaluation | Fast pass | Soft pass | Both pass | Soft contact | Verified save |
+|---|---:|---:|---:|---:|---:|
+| Warm start | 17 | 20 | 14 | 5 | 11 |
+| Original PPO | 14 / 12 | 23 / 23 | 13 / 11 | 2 / 2 | 1 / 1 |
+| Paired bonus | 14 / 12 | 23 / 23 | 13 / 11 | 2 / 2 | 1 / 1 |
+| Paired bonus and dropout, masked | 2 / 0 | 24 / 24 | 2 / 0 | 0 / 0 | 0 / 0 |
+| Paired bonus and dropout, live | 17 / 12 | 19 / 23 | 13 / 11 | 6 / 2 | 11 / 1 |
+| Paired bonus and dropout, guided | 18 / 17 | 14 / 23 | 9 / 16 | 15 / 2 | 0 / 10 |
+
+**The bonus left every physical pass and failure unchanged.** For each
+training seed, including the bonus gave the same result on every fast and
+soft descent as the original PPO reward. Both variants kept 23 soft passes
+and caught all 24 fast rails. Excessive load disqualified 10 catches on the
+first seed and 12 on the second. The reward improvement over the warm policy
+came with fewer successful pairs.
+
+**Guidance reduced overloads but could provoke an unnecessary catch.** With
+the rail hidden neither policy caught a single fast rail. With live feedback
+both caught all 24. Amplifying that feedback retained every existing fast
+pass and brought one extra catch under the load limit on the first seed and
+five on the second. On the first seed, soft contacts rose from six to 15.
+The number of pairs passing both trials fell from 13 to nine. On the second,
+soft contacts stayed at two and both trials passed on 16 pairs, up from 11.
+
+The controller already distinguished the two descents. The challenge is to
+soften the catch without making the arm reach under a rail that would close
+gently anyway. A single guidance scale gave opposite changes in paired
+success across seeds. We keep the warm policy as the reference.
+
+The [experiment log](../../research/system-1.md#guidance-from-rail-feedback-2027-01-02)
+includes the reward equation, action distribution, timing diagnostic, replay
+results with the angle limit removed and reproduction commands.

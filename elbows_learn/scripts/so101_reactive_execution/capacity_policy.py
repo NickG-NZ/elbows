@@ -66,6 +66,16 @@ def preview(plan: Tensor) -> Tensor:
     return motion[ticks.clamp_max(len(plan) - 1)].flatten(1)
 
 
+def without_rail(obs: Tensor) -> Tensor:
+    """Remove the entire rail stream, keeping the executed robot and plan history intact."""
+    if obs.size(-1) != INPUT:
+        raise ValueError("Expected a full observation with the rail channels")
+    masked = obs.clone()
+    masked[..., STATE_DIM:] = 0
+    masked[..., STATE_DIM + 2] = -1  # The oldest running peak is always nonnegative when observed.
+    return masked
+
+
 @torch.no_grad()
 def shutter(
     trial: Trial,
@@ -75,6 +85,7 @@ def shutter(
     noise: Tensor | None = None,
     reference=None,
     handoff_m: float | None = None,
+    mask_rail: bool = False,
 ):
     """Live CPU MuJoCo rollout. An optional frozen prefix ends once at a measured displacement."""
     if (actor is None) == (teacher is None) or (noise is not None and teacher is not None):
@@ -103,6 +114,8 @@ def shutter(
         peaks[-1] = max(float(peaks[-2]), float(speed))
         rail = ref.new_tensor([distance, speed])
         obs = torch.cat((motion[tick], history.flatten(), scene, RAIL_SCALE * rail, RAIL_SCALE * peaks))
+        if mask_rail:
+            obs = without_rail(obs)
         if teacher is not None:
             command = teacher[tick]
             action = sim.action_of(command[None])[0]

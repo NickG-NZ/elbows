@@ -2,6 +2,16 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2027-01-02 — Identify what guidance amplifies
+
+A shutter controller with rail feedback masked still sees the plan, robot
+and past actions. Its output is a guess under missing information. Taking
+a larger step away from that guess amplifies the initial pull as well as the
+catch. At 1.10 guidance the same 24 soft descents drew 15 contacts on one
+training seed and two on another. Keep the sensor stream intact when testing
+the effect of a protection goal. Check each training seed against its own
+unguided checkpoint, and compare physical success with the detour rule removed.
+
 ## 2026-12-30 — Evaluate both outcomes on the same pull
 
 After the reverse curriculum the mean shutter reward rose from 0.596 to 0.662
