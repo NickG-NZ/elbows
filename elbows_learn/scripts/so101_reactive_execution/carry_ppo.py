@@ -3,6 +3,7 @@
 import math
 
 import torch
+from arm_exploration import ArmRollout
 from carry import SUBSTEPS, transfer
 from carry_brake import brake_trials
 from carry_choice import reward
@@ -151,13 +152,17 @@ def update(
     if not adv.numel():
         return {"samples": 0, "epochs": 0, "kl": 0.0, "demo_weight": 0.0}
     x, action, old = data.observations[keep], data.actions[keep], data.log_probs[keep]
+
+    def independent(idx):
+        return model.dist(x[idx]).log_prob(action[idx]).sum(-1)
+
+    log_prob = data.likelihood(model, keep) if isinstance(data, ArmRollout) else independent
     adv = (adv - adv.mean()) / (adv.std(unbiased=False) + 1e-8)
     totals = torch.zeros(4, device=x.device)
     steps = 0
     for epoch in range(cfg.epochs):
         for idx in torch.randperm(len(x), device=x.device).chunk(cfg.minibatches):
-            dist = model.dist(x[idx])
-            delta = dist.log_prob(action[idx]).sum(-1) - old[idx]
+            delta = log_prob(idx) - old[idx]
             ratio = delta.exp()
             clipped = ratio.clamp(1 - cfg.clip, 1 + cfg.clip)
             pg = -torch.minimum(adv[idx] * ratio, adv[idx] * clipped).mean()
@@ -175,7 +180,7 @@ def update(
                 totals += torch.stack((pg, vf, bc, ((ratio - 1).abs() > cfg.clip).float().mean()))
             steps += 1
         with torch.no_grad():
-            delta = model.dist(x).log_prob(action).sum(-1) - old
+            delta = log_prob(slice(None)) - old
             kl = (delta.expm1() - delta).mean().item()
         if not math.isfinite(kl):
             raise RuntimeError("Non-finite PPO likelihood ratio")

@@ -431,3 +431,48 @@ passed both on zero and three starts. The warm policy passed both on seven.
 
 The [experiment log](../../research/system-1.md#protection-as-a-condition-for-nominal-credit-2027-01-02)
 includes the reward table, matched outcomes, training variation and reproduction commands.
+
+## Can larger exploratory movements uncover an interception?
+
+The reward comparison produced no clean stops while carrying. A possible
+explanation was that the arm barely moved away from its plan. We tested this
+by giving the first three joints an 800 ms burst of extra exploration when
+the object began moving. The wrist and gripper kept their usual noise levels.
+The same trigger applied whether the instruction was to stop the object
+or let it pass.
+
+We ran seven short PPO experiments from the same checkpoint with the
+protection requirement in place. We compared the usual action noise with
+two larger amplitudes, each sampled independently or correlated over 80 or
+240 ms. PPO accounted for that correlation when scoring the sampled actions.
+Each run saw the same 192 planned stop scenarios plus 576 controls across
+straight rolls, diagonal rolls and slides while carrying a box or cylinder.
+
+**The hand moved farther, but the forearm stayed above the roller.** In a
+separate check we froze the starting policy and repeated eight box carries.
+At the largest amplitude, increasing the correlation time from zero to
+240 ms raised the median peak hand displacement from 32 to 110 mm relative
+to the usual noise. Even then, the forearm cleared the roller by at least
+122 mm at the sampled control ticks during the burst.
+
+| Training condition | Box trials with contact /96 | Cylinder trials with contact /96 | Unsafe releases /192 | Clean stops /192 |
+|---|---:|---:|---:|---:|
+| Usual noise | 2 | 94 | 72 | 0 |
+| Largest amplitude, 240 ms | 20 | 73 | 116 | 0 |
+
+Contact includes collisions with the carried object. Those accounted for
+83 of the 94 cylinder contacts with usual noise and 18 of the 20 box contacts
+with the strongest sustained exploration.
+
+**Across all seven runs, 398 objects settled on the table and zero qualified
+as clean stops.** Of 1,344 scheduled stop attempts, one simulation failed.
+All 1,343 valid attempts began with the payload in hand. None recorded
+forearm contact. With exploration switched off, every final policy also
+scored zero clean stops on the same 192 fresh starts.
+
+This was a six-update discovery test with one seed schedule. It leaves open
+whether the arm can reach the crossing safely while carrying. A useful next
+test is to establish where the arm can make contact without losing support,
+including whether there is time to put the payload down and free the jaws.
+The [experiment log](../../research/system-1.md#correlated-exploration-during-carrying-2027-01-02)
+includes all seven conditions, the likelihood calculation and the clearance check.

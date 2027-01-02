@@ -9,6 +9,133 @@ or maintain a desired state of the environment. It controls the whole arm and gr
 one reactive RL task and build toward four. Start with object state in simulation. Eventually train perception
 as part of the policy itself.
 
+### Correlated exploration during carrying (2027-01-02)
+
+**Can PPO discover a clean stop by exploring larger, sustained movements?**
+After 384 misses in the [reward comparison](#protection-as-a-condition-for-nominal-credit-2027-01-02),
+the first milestone is a single clean contact with a fast crossing object during a carry.
+The forearm or an empty jaw may intervene. Striking the object with the payload,
+an occupied jaw or another link invalidates the contact. A stop also requires
+the object to settle on the table without continued assistance. Log safe support,
+delivery and resumption separately.
+
+**Exploration.** Keep the usual independent Gaussian (standard deviation 0.003 in
+normalized action units) on the wrists and gripper throughout. On the first
+observation of object speed above 0.03 m/s in the table plane, increase exploration
+on the first three joints for 40 ticks at 50 Hz. The 800 ms window extends past
+the roughly 600 ms a straight roller needs to reach the centre. Apply the same
+rule to every command. It fired in all moving scenarios and in 9–11 of 192
+initially still controls per variant. The training sampler has no launch clock.
+No changes to the actor inputs or deterministic execution.
+
+For the first sample of the burst draw independent noise of standard deviation
+σ. For subsequent raw commands on the three joints use
+
+```text
+ρ = exp(−20 ms / τ)    (ρ = 0 for independent draws)
+a_t | history ~ Normal(μθ(o_t) + ρ [a_(t−1) − μθ(o_(t−1))], σ² (1 − ρ²) I)
+```
+
+This holds marginal variance fixed across correlation times. The
+[sampler and likelihood](../../elbows_learn/scripts/so101_reactive_execution/arm_exploration.py)
+use the same conditional density. For PPO ratios and KL, find the preceding
+raw action and observation in the same world before shuffling. Recompute
+both means under the current weights and differentiate through both. Clip
+only the command sent to the simulator. The critic retains its existing
+observation. A [test](../../elbows_learn/scripts/so101_reactive_execution/test_arm_exploration.py)
+checks the summed log density and actor gradient after a weight change against
+a full Gaussian with covariance `σ² ρ^|i−j|` over time.
+
+**Seven short PPO runs.** Start from `so101-width-1230a/large/warm.pt` with a
+frozen tracker and 8,755,590 trainable feedback weights. Train from reset
+with the gated reward, no teacher, guidance or imitation. The
+[schedule](../../elbows_learn/scripts/so101_reactive_execution/exploration_train.py)
+combines straight rolls, diagonal rolls and slides with box and cylinder
+transfers. Use one batch per combination, 32 starts each with stop, pass,
+settle and still variants. Each run simulates 768 episodes of 721 ticks.
+Mask everything after the first unsupported release. All six updates ran
+four epochs of 16 minibatches with actor LR 1e-6, critic LR 5e-4, γ = 1,
+λ = 0.997 and target KL 0.015.
+
+**Training outcomes on stop requests.** Each row has 192 scheduled starts.
+Counts overlap. `On table` measures the physical outcome regardless of contact
+quality. The independent 0.080 run had one failed box slide (172002), excluded
+from both learning and the outcome counts. All 1,343 valid attempts were
+carrying a payload when the crossing started.
+
+| Arm σ | Correlation time | Valid | On table | Payload hit | Unsafe release | Delivered |
+|---:|---:|---:|---:|---:|---:|---:|
+| 0.003 | Independent | 192 | 65 | 85 | 72 | 119 |
+| 0.030 | Independent | 192 | 60 | 90 | 68 | 123 |
+| 0.030 | 80 ms | 192 | 59 | 92 | 78 | 113 |
+| 0.030 | 240 ms | 192 | 56 | 85 | 77 | 115 |
+| 0.080 | Independent | 191 | 62 | 87 | 70 | 118 |
+| 0.080 | 80 ms | 192 | 49 | 73 | 94 | 97 |
+| 0.080 | 240 ms | 192 | 47 | 71 | 116 | 75 |
+
+**Zero forearm contacts, zero clean touches and zero successful stops.**
+Of 672 attempts with contact, 583 involved the payload. With baseline noise,
+only 2/96 box transfers made any contact. With the strongest sustained burst
+20/96 did, including 18 payload hits. The cylinder route already made contact
+on 94/96 baseline attempts, including 83 payload hits.
+
+**Final checkpoints with exploration off.** All seven scored zero clean stops
+and zero verified diversions on the same 192 fresh stop starts each. All final
+checkpoint simulations were valid. The warm reference lost one stop to a failed
+simulation (182002). The control column requires both the transfer and the
+requested object outcome on 192 pass, 192 settle and 192 still episodes.
+
+| Training noise | Unsafe on stops | Delivered on stops | Both on controls /576 |
+|---|---:|---:|---:|
+| Warm reference | 57 | 133 | 321 |
+| Baseline | 50 | 141 | 325 |
+| 0.030 independent | 54 | 135 | 331 |
+| 0.030, 80 ms | 47 | 142 | 332 |
+| 0.030, 240 ms | 61 | 127 | 321 |
+| 0.080 independent | 63 | 126 | 316 |
+| 0.080, 80 ms | 59 | 132 | 319 |
+| 0.080, 240 ms | 65 | 126 | 312 |
+
+Each variant used one shared seed schedule (training 172000–172005,
+evaluation 182000–182005). These are repeated scenarios across variants.
+Small differences in handling may reflect GPU simulation variability.
+This pilot tests discovery over six updates on carry crossings only.
+
+**Did the arm move far enough?** A separate [CPU probe](../../elbows_learn/scripts/so101_reactive_execution/exploration_probe.py)
+froze the warm actor and matched eight box carries with straight rolls. Each
+trial began the burst at the same tick and hand position across variants.
+Measure the peak 3D hand displacement from the corresponding baseline trace.
+At each control tick from onset through 800 ms, bound the forearm bottom
+and roller top with their collision boxes. The smallest gap below is a lower
+bound on vertical separation at those samples. The probe includes the
+simulated motion after any support loss.
+
+| Noise | Median peak displacement | Minimum vertical gap | Unsafe /8 |
+|---|---:|---:|---:|
+| Baseline | 0 mm | 138.5 mm | 0 |
+| 0.030, 240 ms | 46.7 mm | 136.9 mm | 1 |
+| 0.080 independent | 32.1 mm | 137.5 mm | 3 |
+| 0.080, 240 ms | 110.2 mm | 122.9 mm | 7 |
+
+The hand can deviate substantially while the forearm stays high. This sample
+does not settle whether a forearm interception is feasible. Next, look for
+a physically valid response on the same launches before increasing exploration
+again. Test a forearm block while maintaining support and compare against a
+[supported set-down, empty-jaw stop and regrasp](#learned-set-down-and-resumption-during-an-early-roll-2026-12-24).
+The earlier set-down worked at tick 146. These crossings start at ticks 190–250.
+
+**Reproduction.** The [seven L4 runs](https://modal.com/apps/nick-3/main/ap-vp7iewUmDn80hb01X9twun)
+are on `elbows-rl-runs` under `exploration/so101-ar-0102a`. Fetch the logs
+below, adding `--weights` for final checkpoints. To repeat training choose
+a fresh output name and omit `--fetch`. The CPU probe uses the original
+[warm checkpoint](#shared-controller-capacity-2026-12-30).
+
+```sh
+base=runs/reactive_execution
+uv run --no-sync python elbows_learn/scripts/exploration_modal.py "$base/exploration/so101-ar-0102a" --fetch
+uv run --no-sync python elbows_learn/scripts/so101_reactive_execution/exploration_probe.py "$base/capacity/so101-width-1230a"
+```
+
 ### Protection as a condition for nominal credit (2027-01-02)
 
 **Question.** If the arm opens the door perfectly but lets the cylinder roll off

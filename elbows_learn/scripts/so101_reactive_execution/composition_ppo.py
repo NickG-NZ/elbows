@@ -4,6 +4,7 @@ from collections import defaultdict
 from collections.abc import Callable
 
 import torch
+from arm_exploration import ArmNoise, ArmRollout
 from carry import SUBSTEPS, Trials
 from carry_crossing import CASES, Crossing
 from composition import FIXTURES, TIP_CASES, Pair, matrix, measure, scenarios, simulate
@@ -74,6 +75,7 @@ def collect(
     obs_dim: int = STATE_DIM,
     match_draws: bool = False,
     gate_nominal: bool = False,
+    exploration: ArmNoise | None = None,
 ) -> tuple[Rollout, dict[str, Tensor]]:
     if pair not in matrix(fold, "train"):
         raise ValueError("Pair excluded from this training fold")
@@ -83,6 +85,10 @@ def collect(
     if obs_dim < STATE_DIM:
         raise ValueError("The policy must retain the full composition observation")
     data = Rollout.allocate(steps, n, obs_dim, 6, device)
+    if exploration is not None:
+        if handoff is not None:
+            raise ValueError("Arm exploration requires a rollout from reset")
+        data = ArmRollout.from_reset(data, exploration)
     starts = torch.zeros_like(batch[1].tick)
     if handoff is not None:
         if reference is None:
@@ -100,7 +106,10 @@ def collect(
             return reference(obs)
         # In a paired run, also draw the masked prefix so suffix noise aligns with the control.
         distribution = model.dist(obs)
-        action = distribution.sample()
+        if isinstance(data, ArmRollout):
+            action, distribution = data.sample(tick, obs, distribution)
+        else:
+            action = distribution.sample()
         data.observations[tick] = obs
         data.actions[tick] = action
         data.log_probs[tick] = distribution.log_prob(action).sum(-1)

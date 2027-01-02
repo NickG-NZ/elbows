@@ -2,6 +2,16 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2027-01-02 — Measure exploration at the intended contact surface
+
+During eight matched box carries, sustained arm noise moved the hand a
+median 110 mm off its baseline path at peak deviation. The forearm still
+cleared the roller by at least 122 mm at the sampled control ticks. The
+[PPO sweep](research/system-1.md#correlated-exploration-during-carrying-2027-01-02)
+recorded 583 payload hits and zero forearm contacts on 1,343 valid stop
+attempts. Check which surface can reach the object while preserving support
+before spending another run on larger joint perturbations.
+
 ## 2027-01-02 — Separate skill retention from new saves
 
 Requiring the object goal for nominal credit preserved a box transfer that
