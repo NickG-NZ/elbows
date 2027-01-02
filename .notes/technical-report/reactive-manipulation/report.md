@@ -376,3 +376,58 @@ success across seeds. We keep the warm policy as the reference.
 The [experiment log](../../research/system-1.md#guidance-from-rail-feedback-2027-01-02)
 includes the reward equation, action distribution, timing diagnostic, replay
 results with the angle limit removed and reproduction commands.
+
+## Should a perfect door opening earn credit if the cylinder falls?
+
+We tried paying for completion only when the robot also achieved the requested
+object outcome. A clean save without finishing the plan still earned 0.5, and
+doing both still earned 2. Completing only the plan now earned zero. A dropped
+payload still incurred −2 at the first unsupported release.
+
+On 80 disturbances the warm policy finished its plan but failed protection
+36 times. Rescoring the same behavior removed 18 points of credit. To see
+whether that changed what the robot learned, we ran PPO from the same warm
+checkpoint under each rule on two seeds. We tested the final policies on
+the same 80 disturbances and 220 controls. The table separates task completion,
+success on both goals, and a verified diversion that the quiet plan could
+not have achieved.
+
+| Rule | Seed | Nominal /80 | Both /80 | Verified /80 | Both on controls /220 | Unsafe releases /120 |
+|---|---:|---:|---:|---:|---:|---:|
+| Warm | — | 53 | 17 | 9 | 190 | 15 |
+| Original | 60001 | 45 | 15 | 11 | 150 | 74 |
+| Gated | 60001 | 42 | 16 | 7 | 173 | 21 |
+| Original | 61001 | 34 | 6 | 2 | 134 | 69 |
+| Gated | 61001 | 51 | 15 | 7 | 191 | 15 |
+
+**The gate preserved box handling without fixing the targeted misses.**
+On the 36 disturbances where the common warm policy completed only the
+plan, both reward rules recovered the same one save on seed 60001 and none
+on 61001. Verified diversions moved in opposite directions across seeds.
+Some first-batch outcomes differed even before the first update despite
+matched scenario seeds, so these counts describe two runs per rule.
+
+On 60 box transfers including controls, the original PPO runs made two
+and one deliveries. Gated PPO made 49 and 57. The warm policy made 57.
+The base test repeats the pickup geometry. In a follow-up on 12 quiet box
+starts with small position and command perturbations, all five policies
+picked up every box. Both original PPO checkpoints then made an unsafe
+release on all 12 starts. Both gated checkpoints and the warm policy
+delivered every box. This was a skill the warm policy already had.
+
+**A gap in experience.** None of the 384 training attempts to stop a crossing
+object during a transfer produced a valid stop. The arm picked up its payload
+every time. It usually missed the crossing while carrying a box and often
+hit the crossing with the payload while carrying a cylinder. We recorded no
+forearm contact. Removing credit for finishing the transfer could discourage
+a miss, but PPO never sampled a clean stop to reinforce in those episodes.
+
+**The shutter showed the limit of a per-episode rule.** We withheld the point
+for closure whenever the shutter failed its physical checks, retaining impact,
+handling and load penalties. One gated run passed 20 fast descents and three
+soft closes. The other passed zero fast descents and 18 soft closes. Neither
+passed both descents on any of the 24 starts. The two original-reward runs
+passed both on zero and three starts. The warm policy passed both on seven.
+
+The [experiment log](../../research/system-1.md#protection-as-a-condition-for-nominal-credit-2027-01-02)
+includes the reward table, matched outcomes, training variation and reproduction commands.

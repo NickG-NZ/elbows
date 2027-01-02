@@ -31,6 +31,7 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=1e-5)
     parser.add_argument("--std", type=float, default=0.012)
     parser.add_argument("--mjwarp", action="store_true", help="Batched CUDA simulation and PPO")
+    parser.add_argument("--gate-nominal", action="store_true", help="Withhold nominal credit on failed protection")
     parser.add_argument(
         "--reverse",
         action="store_true",
@@ -118,6 +119,7 @@ def main() -> None:
                 handoff=handoff,
                 reference=reference,
                 simulate_fn=simulate_fn,
+                gate_nominal=args.gate_nominal,
             )
             batch_cfg = replace(cfg, rollout_steps=steps[pair.task])
             starts = metrics.pop("policy_start", None)

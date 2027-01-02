@@ -23,6 +23,7 @@ SPLITS = {
     "original": (TEST_START, PAIRS, SEED, STARTS),
     "dev": (44000, 6, 78431, 1),
     "fresh": (45000, PAIRS, 79541, STARTS),
+    "credit": (48000, 24, 81541, 4),
 }
 DEV_CELLS = (
     Pair("general", "roll", None),

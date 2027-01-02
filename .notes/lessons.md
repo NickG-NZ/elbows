@@ -2,6 +2,16 @@
 
 Things we learned the hard way. Newest first. Each: what happened, why, and what to do about it.
 
+## 2027-01-02 — Separate skill retention from new saves
+
+Requiring the object goal for nominal credit preserved a box transfer that
+both original PPO runs lost. On 12 perturbed quiet starts all policies picked
+up the box. The original runs then had an unsafe release every time, while
+the gated runs and warm policy delivered all 12. Across all four training
+runs there were zero valid stops in 384 carry interceptions. Compare
+pickup, support and delivery against the warm policy. Replay quiet commands
+under disturbance before counting a joint success as a new reactive skill.
+
 ## 2027-01-02 — Identify what guidance amplifies
 
 A shutter controller with rail feedback masked still sees the plan, robot

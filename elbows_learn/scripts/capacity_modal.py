@@ -13,7 +13,15 @@ SIZES = ("small", "medium", "large")
 @app.function(
     image=runtime, gpu="L4", cpu=4, timeout=1800, volumes={"/runs": runs, "/cache": kernel_cache}, serialized=True
 )
-def execute(name: str, size: str, phase: str, source_run: str | None = None, reverse: bool = False) -> str:
+def execute(
+    name: str,
+    size: str,
+    phase: str,
+    source_run: str | None = None,
+    reverse: bool = False,
+    gate_nominal: bool = False,
+    seed_offset: int = 0,
+) -> str:
     import os
     import shutil
     import subprocess
@@ -35,6 +43,9 @@ def execute(name: str, size: str, phase: str, source_run: str | None = None, rev
         options = ["--snapshots"] if source_run else []
         if reverse:
             options.append("--reverse")
+        if gate_nominal:
+            options.append("--gate-nominal")
+        options.extend(["--seed-offset", str(seed_offset)])
     try:
         command = [sys.executable, "-u", f"{SCRIPTS}/capacity_{phase}.py", str(folder), size, *options]
         if source_run:
@@ -75,6 +86,8 @@ if __name__ == "__main__":
     parser.add_argument("--cycle", type=int, choices=range(1, 7), help="Fetch one saved training cycle")
     parser.add_argument("--fetch", action="store_true")
     parser.add_argument("--sizes", choices=SIZES, nargs="+", default=SIZES)
+    parser.add_argument("--gate-nominal", action="store_true", help="Withhold nominal credit on failed protection")
+    parser.add_argument("--seed-offset", type=int, default=0, help="Shift PPO and both scenario seed ranges together")
     args = parser.parse_args()
     if not args.out.name or args.out.name.startswith("."):
         parser.error("Choose a unique directory name")
@@ -84,6 +97,8 @@ if __name__ == "__main__":
         parser.error("Use a single source run name with train")
     if args.reverse and (args.phase != "train" or not args.source_run):
         parser.error("Provide a source run to start a new reverse experiment")
+    if (args.gate_nominal or args.seed_offset) and args.phase != "train":
+        parser.error("Reward and seed options apply only to PPO training")
     if args.cycle and (not args.fetch or args.phase != "train"):
         parser.error("Use --cycle with train --fetch")
     if args.fetch:
@@ -96,6 +111,9 @@ if __name__ == "__main__":
             with runs.batch_upload() as batch:
                 batch.put_file(args.data, f"/capacity/{args.out.name}/shared.pt")
         with modal.enable_output(), app.run(detach=True):
-            jobs = [(args.out.name, size, args.phase, args.source_run, args.reverse) for size in args.sizes]
+            jobs = [
+                (args.out.name, size, args.phase, args.source_run, args.reverse, args.gate_nominal, args.seed_offset)
+                for size in args.sizes
+            ]
             for size in execute.starmap(jobs, order_outputs=False):
                 fetch(args.out, size, args.phase)

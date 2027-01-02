@@ -26,9 +26,22 @@ SHUTTER_PAIRS = 4
 HANDOFFS = ((12, 0.112), (0, 0.050), (-90, 0.010))
 
 
+def shutter_reward(result: dict, *, gate_nominal: bool) -> float:
+    """Remove only the closure point on a failed descent. Preserve all physical penalties."""
+    missed_goal = result["closed"] and not result["success"]
+    return result["reward"] - float(gate_nominal and missed_goal)
+
+
 @torch.no_grad()
 def collect_shutter(
-    model, start: int, pairs: int, *, reference=None, handoff_m: float | None = None, masked_pair: int | None = None
+    model,
+    start: int,
+    pairs: int,
+    *,
+    reference=None,
+    handoff_m: float | None = None,
+    masked_pair: int | None = None,
+    gate_nominal: bool = False,
 ):
     """Sample the suffix on policy. A missed handoff contributes no samples."""
     if masked_pair is not None and (masked_pair not in range(pairs) or handoff_m is not None):
@@ -50,7 +63,7 @@ def collect_shutter(
         )
         data.observations[:, i].copy_(obs)
         data.actions[:, i].copy_(actions)
-        data.rewards[-1, i] = result["reward"]
+        data.rewards[-1, i] = shutter_reward(result, gate_nominal=gate_nominal)
         results.append(result)
     data.dones[-1] = 1
     obs = data.observations.flatten(0, 1)
@@ -66,7 +79,15 @@ def collect_shutter(
     return data, results, starts
 
 
-def train(folder: Path, size: str, *, reverse: bool = False, snapshots: bool = False):
+def train(
+    folder: Path,
+    size: str,
+    *,
+    reverse: bool = False,
+    snapshots: bool = False,
+    gate_nominal: bool = False,
+    seed_offset: int = 0,
+):
     out = folder / size
     fit = json.loads((out / "fit.json").read_text())
     if fit["size"] != size or fit["data"]["overhead"] != "low":
@@ -74,7 +95,7 @@ def train(folder: Path, size: str, *, reverse: bool = False, snapshots: bool = F
     cfg = replace(configuration(1e-6, 0.003, 0), minibatches=8)
     actor = load(folder, size, "warm").cuda()
     reference = deepcopy(actor).requires_grad_(False) if reverse else None
-    torch.manual_seed(SEED)
+    torch.manual_seed(SEED + seed_offset)
     model, optimizer = learner(actor, cfg, obs_dim=INPUT)
     pool = WarpRollouts()
     batches = schedule(0, CYCLES)
@@ -90,16 +111,21 @@ def train(folder: Path, size: str, *, reverse: bool = False, snapshots: bool = F
                     start = time.perf_counter()
                     starts = None
                     if index == per_cycle:
-                        seed = TRAIN_START + cycle * SHUTTER_PAIRS
+                        seed = TRAIN_START + seed_offset + cycle * SHUTTER_PAIRS
                         torch.manual_seed(seed)
                         data, results, starts = collect_shutter(
-                            model, seed, SHUTTER_PAIRS, reference=reference, handoff_m=distance
+                            model,
+                            seed,
+                            SHUTTER_PAIRS,
+                            reference=reference,
+                            handoff_m=distance,
+                            gate_nominal=gate_nominal,
                         )
                         row = {"task": "shutter", "outcomes": results, "sim_failed": 0, "handoff_m": distance}
                     else:
                         i = cycle * per_cycle + index
                         pair = batches[i]
-                        seed = SEED + i
+                        seed = SEED + seed_offset + i
                         # Networks consume different numbers of draws at construction.
                         torch.manual_seed(seed)
                         resistance = (1, 4, 16)[cycle // 2] if pair.task in FIXTURES else 1
@@ -116,6 +142,7 @@ def train(folder: Path, size: str, *, reverse: bool = False, snapshots: bool = F
                             reference=reference,
                             handoff=handoff,
                             match_draws=reverse,
+                            gate_nominal=gate_nominal,
                         )
                         starts = metrics.pop("policy_start", None)
                         row = {
@@ -126,6 +153,7 @@ def train(folder: Path, size: str, *, reverse: bool = False, snapshots: bool = F
                             "sim_failed": int(metrics["sim_failed"].sum()),
                         }
                     torch.cuda.synchronize()
+                    row["reward_sum"] = data.rewards.sum().item()
                     collected = time.perf_counter()
                     stats = update(
                         model,
@@ -162,7 +190,9 @@ def train(folder: Path, size: str, *, reverse: bool = False, snapshots: bool = F
         info = {
             "size": size,
             "device": torch.cuda.get_device_name(),
-            "seed": SEED,
+            "seed": SEED + seed_offset,
+            "shutter_seed": TRAIN_START + seed_offset,
+            "gate_nominal": gate_nominal,
             "cycles": CYCLES,
             "reverse": reverse,
             "total_steps": steps,
@@ -182,7 +212,16 @@ if __name__ == "__main__":
     parser.add_argument("size", choices=WIDTHS)
     parser.add_argument("--reverse", action="store_true")
     parser.add_argument("--snapshots", action="store_true")
+    parser.add_argument("--gate-nominal", action="store_true", help="Withhold nominal credit on failed protection")
+    parser.add_argument("--seed-offset", type=int, default=0, help="Shift PPO and both scenario seed ranges together")
     args = parser.parse_args()
     torch.set_num_threads(1)
     torch.distributions.Distribution.set_default_validate_args(False)
-    train(args.folder, args.size, reverse=args.reverse, snapshots=args.snapshots)
+    train(
+        args.folder,
+        args.size,
+        reverse=args.reverse,
+        snapshots=args.snapshots,
+        gate_nominal=args.gate_nominal,
+        seed_offset=args.seed_offset,
+    )

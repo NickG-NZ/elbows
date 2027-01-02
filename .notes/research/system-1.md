@@ -9,6 +9,283 @@ or maintain a desired state of the environment. It controls the whole arm and gr
 one reactive RL task and build toward four. Start with object state in simulation. Eventually train perception
 as part of the policy itself.
 
+### Protection as a condition for nominal credit (2027-01-02)
+
+**Question.** If the arm opens the door perfectly but lets the cylinder roll off
+the table, should it get any credit for the door? Test Nick’s proposal on each
+episode individually. The previous guidance experiment added a bonus across
+a pair of descents. Here each episode's reward depends only on its own outcome.
+
+| Nominal task N | Requested object goal G | Original | Gated |
+|---|---|---:|---:|
+| Failed | Failed | 0 | 0 |
+| Passed | Failed | 0.5 | 0 |
+| Failed | Passed | 0.5 | 0.5 |
+| Passed | Passed | 2 | 2 |
+
+For general motion, transfers, doors and drawers the new
+[payoff](../../elbows_learn/scripts/so101_reactive_execution/composition_ppo.py)
+is `0.5 G + 1.5 N G`. The gate uses the requested goal. A pass instruction
+requires an untouched crossing into the tray. A stop requires clean contact and
+a settled object on the table. Tip trials require an upright object and the
+appropriate contact behavior. On an unsupported release the existing −2
+override still applies at the first violation and subsequent steps are excluded.
+A failed protection episode stays in PPO. A zero return can still produce a
+negative advantage if the critic expected a better outcome.
+
+For the [shutter](../../elbows_learn/scripts/so101_reactive_execution/capacity_train.py)
+we withhold the single closure point when the rail closes but fails the
+physical success test. Preserve clean handling, impact and load penalties.
+A failed landing can therefore score below zero. Keep the original physical
+reward in the per-trial log for comparison. The logged batch `reward_sum`
+includes the actual gate used by PPO. Neither task receives an intervention
+flag or any new observation.
+
+**Design.** Start four runs from the same large shared warm actor
+(`so101-width-1230a`). Update all 8,755,590 feedback weights and a new
+critic. Keep the tracker fixed. Use the [capacity schedule](#shared-controller-capacity-2026-12-30)
+from reset with two seed offsets, 0 and 1000. Each schedule uses 36
+composition updates (seeds 60001–60036 plus offset) and six shutter updates
+(100000–100023 plus offset). Each run has 2,064 episodes and 1,575,312 control
+ticks. No guidance, dropout, pair bonus, imitation or teacher handoffs.
+Only the terminal reward rule changes within a seed.
+
+**Matching limit.** The first batch already differed before the first gradient
+step. On 16 hard pushes the original runs completed five nominal tasks each.
+The gated runs completed six and seven respectively. None protected the object.
+The other 32 cases had identical aggregate outcomes. This matches an earlier
+reproducibility issue with these GPU simulations. The schedules and starting
+weights match but the trajectories can differ. Do not attribute small changes
+to the gate alone.
+
+**Fixed outcomes.** Rescore the same warm evaluation episodes under both
+rules. Of 80 strong disturbances, 36 passed only the nominal task and lost
+0.5 each. The 17 joint successes retained two points each. Total reward
+over the 80 fell from 38.5 to 20.5. Of 220 controls, 11 lost the nominal
+half point, reducing their total from 372 to 366.5. Ten fast and three soft
+shutters lost the closure point. The gate removes partial credit within a
+trial. Quiet trials still contribute independent rewards in the training
+mixture. These sums are descriptive and do not account for PPO’s per-batch
+advantage normalization.
+
+**Training exposure.** The simulator reported no failed worlds. Each run
+saw 576 strong disturbances and 1,440 controls across the four composition
+tasks, plus 48 shutter descents. These are noisy training episodes from
+successive versions of the actor. The nominal-only columns count episodes
+that would have earned 0.5 under the original rule. On the shutter the
+equivalent column counts failed descents that still closed.
+
+| Seed | Rule | Nominal only, strong | Nominal only, control | Closed, failed | Both goals, strong | Both goals, control |
+|---|---|---:|---:|---:|---:|---:|
+| 60001 | Original | 207 | 110 | 17 | 140 | 1161 |
+| 60001 | Gated | 216 | 113 | 9 | 133 | 1166 |
+| 61001 | Original | 225 | 123 | 7 | 121 | 1148 |
+| 61001 | Gated | 236 | 127 | 11 | 119 | 1153 |
+
+**Where the gate cannot teach a solution on its own.** All four runs picked
+up the payload on every training stop during a transfer. Across two seeds
+per rule the contact counts below each cover 96 requested stops. A crossing
+can trigger several kinds of contact.
+
+| Rule | Payload | Robot contact | Forearm | Occupied jaw | Payload hit | Object stayed on table | Valid stops |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Original | Box | 3 | 0 | 1 | 3 | 2 | 0 |
+| Gated | Box | 4 | 0 | 1 | 4 | 3 | 0 |
+| Original | Cylinder | 92 | 0 | 72 | 86 | 51 | 0 |
+| Gated | Cylinder | 93 | 0 | 72 | 87 | 57 | 0 |
+
+On the box route the arm usually missed. On the cylinder route the crossing
+often hit the payload. None of the 384 training stops involved the forearm.
+There was no positive example of a clean stop during a carry for PPO to
+reinforce. The safety penalty still distinguished an unsupported release
+from a safe miss.
+
+**Evaluation.** Use only final checkpoints. The new
+[credit split](../../elbows_learn/scripts/so101_reactive_execution/capacity_evaluate.py)
+has four starts on each of 20 combinations (seed 81541). It includes 80
+disturbances, 220 controls and 120 transfers across those two groups. There
+are also 24 separate matched shutter pairs (48000–48023). All five checkpoints
+see the same evaluation scenarios in CPU MuJoCo. A verified diversion requires
+both goals under disturbance and at rest, and failure to protect when replaying
+the quiet commands under disturbance. The two training seeds reuse evaluation
+scenarios. Counts are per checkpoint.
+
+**What happened on the same starts?** Of the 80 disturbances, 16 belong
+to withheld task and event combinations. Delivery and unsafe release are
+counts over all 120 transfers, including controls. Both on controls is out
+of 220. The object goal column records the requested outcome independently
+of payload safety. An unsafe release overrides all positive credit.
+
+| Rule | Seed | Nominal | Object goal | Both | Verified | Held out | Both on controls | Deliveries | Unsafe |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Warm | — | 53 | 18 | 17 | 9 | 3 | 190 | 101 | 15 |
+| Original | 60001 | 45 | 19 | 15 | 11 | 4 | 150 | 46 | 74 |
+| Gated | 60001 | 42 | 19 | 16 | 7 | 0 | 173 | 90 | 21 |
+| Original | 61001 | 34 | 19 | 6 | 2 | 0 | 134 | 45 | 69 |
+| Gated | 61001 | 51 | 18 | 15 | 7 | 4 | 191 | 101 | 15 |
+
+The [matched comparison](../../elbows_learn/scripts/so101_reactive_execution/capacity_credit.py)
+uses the task, disturbance, payload, control condition and start index to
+align outcomes. Restrict to the disturbances on which original PPO completed
+the plan but missed the object goal. The table shows how gated PPO performed
+on those exact starts.
+
+| Seed | Both | Nominal only | Object goal only | Neither | Unsafe release | Total |
+|---|---:|---:|---:|---:|---:|---:|
+| 60001 | 0 | 20 | 0 | 4 | 6 | 30 |
+| 61001 | 0 | 28 | 0 | 0 | 0 | 28 |
+
+None of those misses turned into successful protection, even on the six
+starts with an unsafe release. This subset depends on the original PPO
+checkpoint. As a separate check, fix the subset using the **warm** policy
+before either treatment. Of its 36 nominal-only misses, both rules converted
+the same one diagonal interception during general motion to joint success
+on seed 60001. Neither converted any on seed 61001.
+
+* On 60001 the gate gained four joint successes on box transfers that had
+  ended in unsafe releases. It lost three joint successes during drawer
+  opening. Verified diversions fell from 11 to seven. All four losses
+  involved drawer openings.
+* On 61001 the gate gained four similar box transfers and five trials where
+  the original checkpoint had already achieved the object goal but failed
+  the plan. Those five trials were a door interception and four drawer
+  interceptions. Verified diversions rose from two to seven.
+
+The rise in joint success on both seeds came from preserving transfers or
+finishing after successful protection. The two runs disagree on whether
+the policy learned more verified diversions. The warm policy verified nine.
+
+**Transfers.** Each run saw 60 box and 60 cylinder episodes including
+controls. The box plan accounts for most of the difference in delivery.
+In the eight tip trials under disturbance, both gated policies achieved
+both goals on all eight. Both original runs did so on the four cylinder
+starts. All these successful motions also kept the object upright when we
+replayed the quiet commands. No checkpoint verified a diversion during
+a transfer.
+
+| Rule | Seed | Box deliveries | Box unsafe releases | Cylinder deliveries | Cylinder unsafe releases |
+|---|---:|---:|---:|---:|---:|
+| Warm | — | 57 | 3 | 44 | 12 |
+| Original | 60001 | 2 | 58 | 44 | 16 |
+| Gated | 60001 | 49 | 11 | 41 | 10 |
+| Original | 61001 | 1 | 59 | 44 | 10 |
+| Gated | 61001 | 57 | 3 | 44 | 12 |
+
+**Shutter.** Each entry counts outcomes on 24 pulls. Both means both descents
+passed the physical tests on the same start. Strict verification additionally
+requires a catch, an undisturbed soft close without a detour and a hard impact
+when the soft-close commands are replayed on the fast shutter.
+
+| Rule | Seed | Fast pass | Above 10 N | Soft pass | Soft contact | Both | Verified |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Warm | — | 14 | 7 | 16 | 10 | 7 | 7 |
+| Original | 60001 | 8 | 5 | 8 | 16 | 0 | 0 |
+| Gated | 60001 | 20 | 4 | 3 | 23 | 0 | 0 |
+| Original | 61001 | 24 | 0 | 3 | 23 | 3 | 0 |
+| Gated | 61001 | 0 | 16 | 18 | 0 | 0 | 0 |
+
+With the gate, seed 60001 touched 23 of the 24 soft rails and caught all
+24 fast rails. Seed 61001 left all the soft rails untouched and caught only
+nine fast rails. Its median peak load on fast descents was 25.64 N, compared
+with 3.80 N on the other gated run. Neither gated checkpoint passed both
+physical trials on a shared start. Dropping the command angle limit cannot
+recover a single gated save. The original reward also lost every strict save.
+These runs interleave six shutter updates with 36 other updates to the shared
+actor. They cannot isolate the effect of changing closure credit from changes
+to how the arm executes the other tasks.
+
+**Decision.** Keep the gate available for further experiments. Neither
+gated run beat the warm checkpoint on verified diversions or on paired
+shutter success. For the next comparison, fix the subset of failed saves
+using the warm policy, keep the gate constant and vary access to successful
+interventions. A useful starting point is the existing scripted early
+box crossing with a handoff near withdrawal. Require successes across
+perturbed starts before moving the handoff earlier. Score the unassisted
+actor from reset on the original crossing times as well as quiet transfers.
+
+**Reproduction.** [Original 60001](https://modal.com/apps/nick-3/main/ap-9oYrXXPUfrXVTtrsRrVonT) ·
+[Gated 60001](https://modal.com/apps/nick-3/main/ap-A5jyTY8TsPrwBQCR0rISJc) ·
+[Original 61001](https://modal.com/apps/nick-3/main/ap-D2q2nOnrrXWV6BJuC6g0rd) ·
+[Gated 61001](https://modal.com/apps/nick-3/main/ap-gzvrA6CTSbvfwQRi52q6kG).
+
+From the repository root, fetch the runs from `elbows-rl-runs`, score the
+checkpoints and compare the same starts. To train again use a new prefix
+and remove the `--fetch` flag from the **train** command. Both the shared
+and composition-only launchers accept `--gate-nominal`. The default remains
+the original reward.
+
+```sh
+base=runs/reactive_execution/capacity
+prefix="$base/so101-credit-0102a"
+warm=so101-width-1230a
+scripts=elbows_learn/scripts/so101_reactive_execution
+modal=elbows_learn/scripts/capacity_modal.py
+uv run --no-sync python "$modal" "$base/$warm" fit --sizes large --fetch
+uv run --no-sync python "$scripts/capacity_evaluate.py" "$base/$warm" warm --sizes large --split credit
+for offset in 0 1000; do
+  for arm in original gated; do
+    job="$prefix-$arm-$offset"
+    flag=()
+    if [ "$arm" = gated ]; then flag=(--gate-nominal); fi
+    uv run --no-sync python "$modal" "$job" train --sizes large --source-run "$warm" \
+      --seed-offset "$offset" "${flag[@]}" --fetch
+    uv run --no-sync python "$scripts/capacity_evaluate.py" "$job" final --sizes large --split credit
+  done
+  uv run --no-sync python "$scripts/capacity_credit.py" \
+    "$prefix-original-$offset/large/final-credit-composition.jsonl" \
+    "$prefix-gated-$offset/large/final-credit-composition.jsonl"
+done
+```
+
+**Sensitivity of the box result.** The 60 box episodes reuse the nominal
+pickup geometry. They are not 60 independent ways of grasping a box. After
+seeing the delivery difference, we checked 12 new quiet box transfers with
+the existing carry perturbations, using matched draws for every policy.
+The initial horizontal box position shifts by up to 1 mm per axis. Each
+command receives independent Gaussian noise with standard deviation 1 mrad.
+Use the still member of each tip triple. This is an exploratory check in
+simulation with no change to the weights.
+
+| Actor | Pickups /12 | Deliveries /12 | Unsafe releases /12 |
+|---|---:|---:|---:|
+| Warm | 12 | 12 | 0 |
+| Original, 60001 | 12 | 0 | 12 |
+| Gated, 60001 | 12 | 12 | 0 |
+| Original, 61001 | 12 | 0 | 12 |
+| Gated, 61001 | 12 | 12 | 0 |
+
+The two original PPO runs lost a transfer skill the warm policy already had.
+The gated runs retained that skill on these quiet starts. A pickup can succeed
+and still be followed by an unsupported release. The gate changes neither the
+release penalty nor the definition of delivery. This comparison cannot tell
+us which specific gradient updates preserved the grasp.
+
+To reproduce from the repository root after fetching the actors, run the
+following in the project environment with
+`PYTHONPATH=elbows_learn/scripts/so101_reactive_execution`.
+
+```python
+from pathlib import Path
+import torch
+from capacity_policy import load
+from composition import Pair, scenarios
+from composition_ppo import run_policy
+
+torch.set_num_threads(1)
+base = Path("runs/reactive_execution/capacity")
+jobs = [("so101-width-1230a", "warm")]
+for offset in (0, 1000):
+    for arm in ("original", "gated"):
+        jobs.append((f"so101-credit-0102a-{arm}-{offset}", "final"))
+cell = Pair("pick_place", "tip", "box")
+seed, n = 82941, 12
+for name, stage in jobs:
+    actor = load(base / name, "large", stage)
+    batch = scenarios(cell, n, seed, overhead="low")
+    result = run_policy(cell, batch, seed, lambda tick, obs: actor(obs), perturb_carry=True)
+    print(name, {k: int(result[k][-n:].sum()) for k in ("pickup", "unsafe_release", "delivery")})
+```
+
 ### Guidance from rail feedback (2027-01-02)
 
 **Question.** Can a single policy make a more useful distinction between pulling and

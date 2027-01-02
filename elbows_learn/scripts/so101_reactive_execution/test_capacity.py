@@ -3,6 +3,7 @@
 import json
 from dataclasses import replace
 
+import capacity_credit
 import capacity_evaluate
 import capacity_pairs
 import pytest
@@ -11,11 +12,11 @@ from capacity_drift import prefix as pull_prefix
 from capacity_fit import training_rows
 from capacity_handoff import Handoff
 from capacity_policy import ENVIRONMENT, INPUT, RAIL, RAIL_SCALE, ROBOT, WIDTHS, SharedActor, preview, shutter
-from capacity_train import HANDOFFS, collect_shutter
+from capacity_train import HANDOFFS, collect_shutter, shutter_reward
 from carry_ppo import configuration, targets, update
 from composition import Pair, matrix
 from composition_policy import STATE_DIM, TRACK_DIM
-from composition_ppo import collect, learner
+from composition_ppo import cases, collect, learner
 from cord_shutter import nominal
 from cord_trials import pair
 from elbows_sim.tasks.so101_tracking import MOTION_DIM, PREVIEW
@@ -83,6 +84,17 @@ def test_diagnostic_switches_once_per_trial_on_displacement_even_if_rail_rebound
     assert quiet(obs)[0, 0] == -1
 
 
+@pytest.mark.parametrize(
+    "closed, success, original, gated",
+    [(True, True, 1.4, 1.4), (True, False, 0.5, -0.5), (True, False, -1.0, -2.0), (False, False, -1.5, -1.5)],
+)
+def test_shutter_gate_only_removes_failed_closure_credit(closed, success, original, gated):
+    result = {"closed": closed, "success": success, "reward": original}
+    assert shutter_reward(result, gate_nominal=True) == gated
+    assert shutter_reward(result, gate_nominal=False) == original
+    assert result["reward"] == original
+
+
 @pytest.mark.parametrize("distance", [HANDOFFS[0][1], 1.0])
 def test_shutter_masks_frozen_actions_and_missed_handoffs(distance):
     trial = pair(31003)[0]
@@ -131,10 +143,37 @@ def test_development_and_fresh_splits_keep_fixed_counts(monkeypatch, tmp_path):
         capacity_evaluate, "score", lambda cell, n, _: {"diversion_joint": (n, n), "controls": (0, 3 * n)}
     )
     assert set(capacity_evaluate.DEV_CELLS).issubset(matrix(0, "train"))
-    for split, pairs, starts in (("dev", 6, 5), ("fresh", 48, 40), ("original", 48, 40)):
+    for split, pairs, starts in (("dev", 6, 5), ("fresh", 48, 40), ("original", 48, 40), ("credit", 24, 80)):
         _, _, summary = capacity_evaluate.evaluate((tmp_path, "small", "warm", split))
         assert summary["shutter"]["pairs"] == pairs
         assert summary["composition"]["diversion_joint"] == [starts, starts]
+
+
+def test_credit_comparison_tracks_the_same_start_and_preserves_release_priority(tmp_path):
+    _, _, seed, count = capacity_evaluate.SPLITS["credit"]
+    path = tmp_path / "credit.jsonl"
+    rows = []
+    for cell in matrix(0, "diagnostic"):
+        metrics = {"goal": [False] * count, "nominal": [True] * count, "joint": [False] * count}
+        results = {name: metrics.copy() for name in cases(cell)}
+        rows.append({"seed": seed, "task": cell.task, "event": cell.event, "payload": cell.payload, "results": results})
+
+    def read():
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        return capacity_credit.read(path)
+
+    before = read()
+    push = rows[0]["results"]["push"]
+    push["joint"] = push["goal"] = [True] * count
+    push["unsafe_release"] = [True] + [False] * (count - 1)
+    after = read()
+    scores = capacity_credit.transitions(before, after)
+    assert scores["disturbance"]["nominal_only"]["both"] == count - 1
+    assert scores["disturbance"]["nominal_only"]["unsafe_release"] == 1
+    assert scores["control"]["nominal_only"]["nominal_only"] == 220
+    rows[0]["seed"] += 1
+    with pytest.raises(ValueError, match="seed"):
+        read()
 
 
 def test_paired_composition_noise_stays_aligned_across_handoff():

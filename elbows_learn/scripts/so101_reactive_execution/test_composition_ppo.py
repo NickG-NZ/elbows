@@ -27,7 +27,8 @@ def test_balanced_batches_cover_training_variants_only():
             collect(None, next(matrix(fold, "held_out")), 1, 1, fold=fold)
 
 
-def test_terminal_credit_and_unsafe_release():
+@pytest.mark.parametrize("gate_nominal", [False, True])
+def test_terminal_credit_and_unsafe_release(gate_nominal):
     data = Rollout.allocate(5, 5, STATE_DIM, 6, torch.device("cpu"))
     nominal = torch.tensor([True, False, True, False, True])
     goal = torch.tensor([True, True, False, False, True])
@@ -40,9 +41,11 @@ def test_terminal_credit_and_unsafe_release():
             "joint": nominal & goal,
             "first_unsafe_step": failure,
             "unsafe_release": failure >= 0,
+            "protected": torch.ones_like(goal),  # The object can survive while the requested goal fails.
         },
+        gate_nominal=gate_nominal,
     )
-    assert data.rewards.sum(0).tolist() == [2, 0.5, 0.5, 0, -2]
+    assert data.rewards.sum(0).tolist() == [2, 0.5, 0 if gate_nominal else 0.5, 0, -2]
     assert data.rewards[2, -1] == -2
     assert data.dones[:, -1].tolist() == [0, 0, 1, 1, 1]
     assert data.dones[:-1, :-1].sum() == 0 and data.dones[-1].all()

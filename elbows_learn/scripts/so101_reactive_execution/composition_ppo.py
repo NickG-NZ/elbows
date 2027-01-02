@@ -40,9 +40,10 @@ def learner(
     return model, optimizer
 
 
-def finish(data: Rollout, metrics: dict[str, Tensor]) -> None:
+def finish(data: Rollout, metrics: dict[str, Tensor], *, gate_nominal: bool = False) -> None:
     """Full credit needs both jobs. Stop all credit at the first unsupported release."""
-    payoff = 0.5 * metrics["nominal"].float() + 0.5 * metrics["goal"].float() + metrics["joint"].float()
+    nominal_credit = metrics["joint"] if gate_nominal else metrics["nominal"]
+    payoff = 0.5 * nominal_credit.float() + 0.5 * metrics["goal"].float() + metrics["joint"].float()
     terminal = torch.full_like(payoff, len(data.rewards) - 1, dtype=torch.long)
     if "unsafe_release" in metrics:
         unsafe = metrics["unsafe_release"]
@@ -72,6 +73,7 @@ def collect(
     simulate_fn: Callable = simulate,
     obs_dim: int = STATE_DIM,
     match_draws: bool = False,
+    gate_nominal: bool = False,
 ) -> tuple[Rollout, dict[str, Tensor]]:
     if pair not in matrix(fold, "train"):
         raise ValueError("Pair excluded from this training fold")
@@ -108,7 +110,7 @@ def collect(
         return action
 
     metrics = run_policy(pair, batch, seed, sample, resistance=resistance, device=device, simulate_fn=simulate_fn)
-    finish(data, metrics)
+    finish(data, metrics, gate_nominal=gate_nominal)
     # Check progress at launch only if that point was still in the frozen prefix.
     if handoff is not None and handoff >= 0 and "in_progress" in metrics:
         starts = torch.where(metrics["in_progress"], starts, steps)

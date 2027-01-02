@@ -75,8 +75,11 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=1e-6)
     parser.add_argument("--std", type=float, default=0.003)
     parser.add_argument("--from-reset", action="store_true", help="Control run with no assisted prefixes")
+    parser.add_argument("--gate-nominal", action="store_true", help="Withhold nominal credit on failed protection")
     args = parser.parse_args()
     options = [] if args.from_reset else ["--reverse"]
+    if args.gate_nominal:
+        options.append("--gate-nominal")
     for key in ("cycles", "count", "seed", "lr", "std"):
         options.extend([f"--{key}", str(getattr(args, key))])
     name = args.out.name
